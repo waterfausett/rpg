@@ -259,6 +259,16 @@
   function skillDetail(box, d) {
     box.replaceChildren();
     box.appendChild(earnedLine(d.earned));
+    if (d.lines) {
+      // Lines in this skill's files across the commits that trained it (lockfiles left out).
+      const p = el("p", "slines");
+      p.appendChild(el("b", "add", "+" + num(d.lines.added)));
+      p.appendChild(document.createTextNode(" lines written · "));
+      p.appendChild(el("b", "del", "−" + num(d.lines.removed)));
+      p.appendChild(document.createTextNode(" removed"));
+      p.title = "Lines in files this skill matches, across the commits that trained it. Lockfiles are left out.";
+      box.appendChild(p);
+    }
     const grid = el("div", "sgrid");
     grid.appendChild(activity(d.weekly || []));
     grid.appendChild(topRepos(d.repos || []));

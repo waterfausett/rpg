@@ -11,6 +11,18 @@ use std::path::{Path, PathBuf};
 /// Skill XP per matching event when a skill file does not set `xp`.
 pub const DEFAULT_SKILL_XP: u64 = 10;
 
+/// Lockfiles: generated, so left out of a skill's lines written (they still earn XP).
+const LOCKFILES: &[&str] = &[
+    "Cargo.lock", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock",
+    "poetry.lock", "Pipfile.lock", "uv.lock", "Gemfile.lock", "composer.lock", "go.sum", "flake.lock",
+    "packages.lock.json",
+];
+
+fn is_lockfile(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    LOCKFILES.iter().any(|l| l.eq_ignore_ascii_case(name))
+}
+
 #[derive(Debug, Clone)]
 pub struct Skill {
     pub id: String,
@@ -95,6 +107,23 @@ impl Skill {
     }
 }
 
+impl Skill {
+    /// Lines (added, removed) in this skill's files across commit events' `data`, lockfiles
+    /// left out. None for a skill without `globs`: it has no files of its own to count.
+    pub fn lines<'a>(&self, commits: impl IntoIterator<Item = &'a serde_json::Value>) -> Option<(u64, u64)> {
+        let globs = self.globs.as_ref()?;
+        let mut total = (0, 0);
+        for f in commits.into_iter().flat_map(|d| d["files"].as_array().into_iter().flatten()) {
+            let Some(path) = f["path"].as_str() else { continue };
+            if globs.is_match(path) && !is_lockfile(path) {
+                total.0 += f["added"].as_u64().unwrap_or(0);
+                total.1 += f["removed"].as_u64().unwrap_or(0);
+            }
+        }
+        Some(total)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SkillError {
     pub file: PathBuf,
@@ -158,6 +187,24 @@ globs = ["*.ts", "*.tsx"]
         assert!(!s.matches(&commit("C:/w/app", &[])));
         let push = Event::new(EventKind::Push, Source::Git, Some("C:/w/app".into()), json!({}));
         assert!(!s.matches(&push));
+    }
+
+    #[test]
+    fn lines_count_matching_files_without_lockfiles() {
+        let cfg = parse_skill("id = \"config\"
+name = \"Config\"
+globs = [\"*.json\", \"*.toml\"]
+").unwrap();
+        let f = |p: &str, a: u64, r: u64| json!({ "path": p, "added": a, "removed": r });
+        let a = json!({ "files": [f("Cargo.toml", 3, 1), f("web/package-lock.json", 900, 400), f("src/main.rs", 50, 5)] });
+        let b = json!({ "files": [f("C:\\w\\PACKAGE-LOCK.JSON", 7, 7), f("app.json", 10, 0), { "path": "bin.json" }] });
+        assert_eq!(cfg.lines([&a, &b]), Some((13, 1)), "lockfiles skipped, missing counts are 0");
+        assert_eq!(cfg.lines([]), Some((0, 0)));
+        let review = parse_skill("id = \"review\"
+name = \"Review\"
+events = [\"review_submitted\"]
+").unwrap();
+        assert_eq!(review.lines([&a]), None, "no globs, no lines");
     }
 
     #[test]
