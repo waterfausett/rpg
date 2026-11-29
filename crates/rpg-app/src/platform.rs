@@ -8,22 +8,127 @@ pub fn configure_app(app: &mut tauri::App) {
 }
 
 /// Make an overlay window never take focus: showing or clicking it leaves the
-/// foreground window (e.g. the terminal) active. Windows: `WS_EX_NOACTIVATE`.
-/// macOS: stub for now (#4).
+/// foreground window (e.g. the terminal) active, and keep it out of the taskbar and
+/// Alt-Tab. Windows: `WS_EX_NOACTIVATE` and `WS_EX_TOOLWINDOW`, without `WS_EX_APPWINDOW`.
+/// tao rewrites the extended style from its own flags on every show, hide, click-through
+/// or focusable change (dropping the tool-window bit and adding the app-window bit), so a
+/// subclass fixes up each such change as it happens. macOS: stub for now (#4).
 #[allow(unused_variables)]
 pub fn make_non_activating(window: &tauri::WebviewWindow) -> anyhow::Result<()> {
     #[cfg(windows)]
     {
+        use windows_sys::Win32::UI::Shell::SetWindowSubclass;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE,
         };
         let hwnd = window.hwnd()?.0 as windows_sys::Win32::Foundation::HWND;
-        // SAFETY: `hwnd` is the live window handle Tauri just gave us; these calls only
-        // read and update its extended style bits.
+        // SAFETY: `hwnd` is the live window handle Tauri just gave us, and this runs on the
+        // thread that created it (app setup), as `SetWindowSubclass` requires. The subclass
+        // proc only edits the style change it is handed, then defers to the next proc.
         unsafe {
+            if SetWindowSubclass(hwnd, Some(keep_tool_window), 1, 0) == 0 {
+                anyhow::bail!("SetWindowSubclass failed");
+            }
+            // Goes through the subclass, which adds the tool-window bit.
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE as isize);
         }
     }
     Ok(())
+}
+
+/// The extended style an overlay window keeps whatever else changes: a tool window, never
+/// an app window.
+#[cfg(any(windows, test))]
+fn tool_window_style(ex: u32) -> u32 {
+    const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+    const WS_EX_APPWINDOW: u32 = 0x0004_0000;
+    (ex | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn keep_tool_window(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+    _id: usize,
+    _data: usize,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::Shell::DefSubclassProc;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, STYLESTRUCT, WM_STYLECHANGING};
+    if msg == WM_STYLECHANGING && wparam as i32 == GWL_EXSTYLE {
+        // SAFETY: for WM_STYLECHANGING, lparam points to the STYLESTRUCT being applied.
+        let s = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
+        s.styleNew = tool_window_style(s.styleNew);
+    }
+    // SAFETY: passes the message on unchanged to the next window proc.
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+/// Reads where the pointer is relative to an overlay window, for the click-through
+/// polling threads. On Windows it asks the OS directly (cursor, window rect, DPI), so a
+/// poll never round-trips through the event loop: Tauri's getters post a message to the
+/// main thread and block on a channel, and doing that dozens of times a second for a whole
+/// quest went with intermittent crashes. Elsewhere it falls back to those getters.
+/// The cursor and an overlay window's top-left, in physical desktop pixels, and the
+/// window's scale factor.
+pub struct Pointer {
+    pub cursor: (f64, f64),
+    pub window: (f64, f64),
+    pub scale: f64,
+}
+
+pub struct PointerProbe {
+    #[cfg(windows)]
+    hwnd: isize,
+    #[cfg(not(windows))]
+    win: tauri::WebviewWindow,
+}
+
+impl PointerProbe {
+    /// One getter call (for the window handle); `None` if the window is gone.
+    pub fn new(win: &tauri::WebviewWindow) -> Option<PointerProbe> {
+        #[cfg(windows)]
+        return win.hwnd().ok().map(|h| PointerProbe { hwnd: h.0 as isize });
+        #[cfg(not(windows))]
+        return Some(PointerProbe { win: win.clone() });
+    }
+
+    /// Where the pointer is now; `None` if the OS can't say.
+    pub fn read(&self) -> Option<Pointer> {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+            use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+            let hwnd = self.hwnd as HWND;
+            let mut p = POINT { x: 0, y: 0 };
+            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            // SAFETY: plain reads into local out-params. The overlay windows live as long as
+            // the app, and a stale handle only makes these calls fail, which we check.
+            let (ok_p, ok_r, dpi) = unsafe { (GetCursorPos(&mut p), GetWindowRect(hwnd, &mut r), GetDpiForWindow(hwnd)) };
+            if ok_p == 0 || ok_r == 0 || dpi == 0 {
+                return None;
+            }
+            Some(Pointer { cursor: (p.x as f64, p.y as f64), window: (r.left as f64, r.top as f64), scale: dpi as f64 / 96.0 })
+        }
+        #[cfg(not(windows))]
+        match (self.win.cursor_position(), self.win.outer_position(), self.win.scale_factor()) {
+            (Ok(c), Ok(p), Ok(s)) => Some(Pointer { cursor: (c.x, c.y), window: (p.x as f64, p.y as f64), scale: s }),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlays_stay_tool_windows() {
+        // tao's rewrite: WS_EX_APPWINDOW on, no WS_EX_TOOLWINDOW; NOACTIVATE/LAYERED/TRANSPARENT kept.
+        assert_eq!(tool_window_style(0x080C_0138), 0x0808_01B8);
+        assert_eq!(tool_window_style(0x0000_0080), 0x0000_0080);
+    }
 }
