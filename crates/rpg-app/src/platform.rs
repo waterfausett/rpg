@@ -66,6 +66,28 @@ unsafe extern "system" fn keep_tool_window(
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
+/// Move and size `window` (physical pixels) in one step, so a window anchored by its
+/// bottom-right corner doesn't jump for a frame between a move and a resize. Call on the
+/// main thread. Windows: one `SetWindowPos`. Elsewhere: Tauri's size then position.
+pub fn set_bounds(window: &tauri::WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+        let hwnd = window.hwnd()?.0 as windows_sys::Win32::Foundation::HWND;
+        // SAFETY: `hwnd` is the live handle Tauri gave us; SetWindowPos only reads its arguments.
+        let ok = unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w as i32, h as i32, SWP_NOZORDER | SWP_NOACTIVATE) };
+        if ok == 0 {
+            anyhow::bail!("SetWindowPos failed");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        window.set_size(tauri::PhysicalSize::new(w, h))?;
+        window.set_position(tauri::PhysicalPosition::new(x, y))?;
+    }
+    Ok(())
+}
+
 /// Reads where the pointer is relative to an overlay window, for the click-through
 /// polling threads. On Windows it asks the OS directly (cursor, window rect, DPI), so a
 /// poll never round-trips through the event loop: Tauri's getters post a message to the

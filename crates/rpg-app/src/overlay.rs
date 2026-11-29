@@ -37,6 +37,9 @@ const BANNER_TOP: f64 = 42.0;
 const CLICK_POLL: Duration = Duration::from_millis(40);
 /// Margin from the screen edge, in logical pixels.
 const MARGIN: f64 = 16.0;
+/// Room around the quest pill in its window, for its glow and animations. Must match the
+/// `.pillbox` `right` / `bottom` in `ui/overlay/overlay.css`.
+const PILL_MARGIN: f64 = 8.0;
 /// Hide the toast window this long after the last toast (pills fade over 3s),
 /// unless the quest pill is up.
 const TOAST_HIDE_AFTER: Duration = Duration::from_millis(3600);
@@ -483,22 +486,50 @@ fn build_window(
     Ok(win)
 }
 
+/// A monitor's work area, in physical desktop pixels.
+#[derive(Debug, Clone, Copy)]
+struct Area {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+/// The primary monitor's work area and scale factor.
+fn primary_area(app: &AppHandle) -> Option<(Area, f64)> {
+    let mon = app.primary_monitor().ok()??;
+    let a = mon.work_area();
+    let area = Area { x: a.position.x as f64, y: a.position.y as f64, w: a.size.width as f64, h: a.size.height as f64 };
+    Some((area, mon.scale_factor()))
+}
+
+/// The toast window's bottom-right corner (physical pixels): `MARGIN` in from the work area's.
+/// The pill window shares it.
+fn toast_corner(area: Area, scale: f64) -> (f64, f64) {
+    (area.x + area.w - MARGIN * scale, area.y + area.h - MARGIN * scale)
+}
+
+/// The pill window's physical x, y, width and height for a pill of `rect`'s size (CSS pixels):
+/// the pill plus `PILL_MARGIN` on every side, its bottom-right corner on the toast window's.
+fn pill_bounds(area: Area, scale: f64, rect: &Rect) -> (i32, i32, u32, u32) {
+    let (cx, cy) = toast_corner(area, scale);
+    let (cx, cy) = (cx.round() as i32, cy.round() as i32);
+    let w = ((rect.w + 2.0 * PILL_MARGIN) * scale).round() as u32;
+    let h = ((rect.h + 2.0 * PILL_MARGIN) * scale).round() as u32;
+    (cx - w as i32, cy - h as i32, w, h)
+}
+
 /// Toast bottom-right and banner top-center of the primary monitor's work area.
 fn place_windows(app: &AppHandle) {
-    let Ok(Some(mon)) = app.primary_monitor() else { return };
-    let s = mon.scale_factor();
-    let area = mon.work_area();
-    let (ax, ay) = (area.position.x as f64, area.position.y as f64);
-    let (aw, ah) = (area.size.width as f64, area.size.height as f64);
+    let Some((area, s)) = primary_area(app) else { return };
     let at = |x: f64, y: f64| PhysicalPosition::new(x.round() as i32, y.round() as i32);
     if let Some(w) = app.get_webview_window(TOAST) {
-        let x = ax + aw - (TOAST_SIZE.0 + MARGIN) * s;
-        let y = ay + ah - (TOAST_SIZE.1 + MARGIN) * s;
-        let _ = w.set_position(at(x, y));
+        let (cx, cy) = toast_corner(area, s);
+        let _ = w.set_position(at(cx - TOAST_SIZE.0 * s, cy - TOAST_SIZE.1 * s));
     }
     if let Some(w) = app.get_webview_window(BANNER) {
-        let x = ax + (aw - BANNER_SIZE.0 * s) / 2.0;
-        let y = ay + (BANNER_TOP - BANNER_INSET) * s;
+        let x = area.x + (area.w - BANNER_SIZE.0 * s) / 2.0;
+        let y = area.y + (BANNER_TOP - BANNER_INSET) * s;
         let _ = w.set_position(at(x, y));
     }
 }
@@ -1079,6 +1110,30 @@ fallback = "LADDER"
         let sel = r#".qp.won:is([data-tier="Platinum"], [data-tier="Legendary"], [data-tier="Celestial"])::after"#;
         assert!(css[..css.len() - reduced.len()].contains(sel), "base sweep rule moved");
         assert!(reduced.contains(&format!("{sel} {{ animation: none; }}")), "reduced motion leaves the completed pill sweeping");
+    }
+
+    #[test]
+    fn pill_bounds_on_150_percent() {
+        let area = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 };
+        let rect = Rect { x: 8.0, y: 8.0, w: 270.0, h: 34.0 };
+        // (270 + 16) × 1.5 = 429, (34 + 16) × 1.5 = 75; corner = (1920 − 24, 1040 − 24).
+        assert_eq!(pill_bounds(area, 1.5, &rect), (1467, 941, 429, 75));
+    }
+
+    #[test]
+    fn pill_bounds_on_a_secondary_origin() {
+        let area = Area { x: -1280.0, y: 200.0, w: 1280.0, h: 984.0 };
+        let rect = Rect { x: 8.0, y: 8.0, w: 300.0, h: 150.0 };
+        // Right edge 0, bottom 1184; corner (−16, 1168); size 316 × 166.
+        assert_eq!(pill_bounds(area, 1.0, &rect), (-332, 1002, 316, 166));
+    }
+
+    #[test]
+    fn pill_window_shares_the_toast_corner() {
+        let area = Area { x: 0.0, y: 0.0, w: 2560.0, h: 1400.0 };
+        let (cx, cy) = toast_corner(area, 1.25);
+        let (x, y, w, h) = pill_bounds(area, 1.25, &Rect { x: 0.0, y: 0.0, w: 270.0, h: 34.0 });
+        assert_eq!(((x + w as i32) as f64, (y + h as i32) as f64), (cx.round(), cy.round()));
     }
 
     #[test]
