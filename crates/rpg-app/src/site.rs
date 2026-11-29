@@ -1,5 +1,5 @@
 //! Localhost "character sheet": a JSON API plus the embedded vanilla page in `ui/site/`.
-use axum::extract::{Query, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::HeaderValue;
 use axum::middleware::{self, Next};
 use axum::http::{header, StatusCode, Uri};
@@ -51,6 +51,7 @@ fn internal(e: impl std::fmt::Display) -> ApiError {
 pub fn router(state: SiteState) -> Router {
     Router::new()
         .route("/api/character", get(character))
+        .route("/api/skills/{id}", get(skill_detail))
         .route("/api/achievements", get(achievements))
         .route("/api/events", get(events))
         .route("/api/quests", get(quests))
@@ -210,6 +211,65 @@ fn achievement_json(
     v
 }
 
+/// A `skill_level` rule's entry for one skill (`s` is a `skills_json` row).
+fn skill_ladder_json(r: &Rule, s: &Value, unlocks: &[UnlockRow]) -> Value {
+    let (sid, sname) = (s["id"].as_str().unwrap_or_default(), s["name"].as_str().unwrap_or_default());
+    let key = |t: Tier| format!("{}.{}.{}", r.id, sid, t.as_str());
+    let name = format!("{}: {}", r.name, sname);
+    achievement_json(r, &format!("{}.{sid}", r.id), key, &name, s["level"].as_u64(), unlocks)
+}
+
+/// Weeks of history in a skill's activity chart.
+const SKILL_WEEKS: usize = 12;
+/// Repos listed under a skill.
+const SKILL_REPOS: u32 = 3;
+
+/// One skill in detail: how it is earned (`earned` is null once its file is gone), XP per
+/// 7-day week for the last `SKILL_WEEKS` weeks (oldest first, the last is the current
+/// week), its top repos, and its entry in each `skill_level` achievement ladder.
+async fn skill_detail(State(st): State<SiteState>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let rules = st.rules.read().unwrap_or_else(|p| p.into_inner()).clone();
+    let cfg = st.cfg.read().unwrap_or_else(|p| p.into_inner()).clone();
+    let def = rules.skills.iter().find(|s| s.id == id);
+    let mut v = match skills_json(&st, &cfg)?.into_iter().find(|s| s["id"] == id.as_str()) {
+        Some(v) => v,
+        None => {
+            let Some(d) = def else { return Err((StatusCode::NOT_FOUND, format!("unknown skill: {id}"))) };
+            let (level, into_level, level_span) = xp::progress(0, &cfg.skill_levels.curve());
+            json!({ "id": d.id, "name": d.name, "xp": 0, "level": level, "into_level": into_level, "level_span": level_span, "last_at": null })
+        }
+    };
+    v["earned"] = def.map_or(Value::Null, |d| {
+        json!({
+            "xp": d.xp, "events": d.events.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
+            "globs": d.glob_patterns, "repos": d.repo_patterns,
+        })
+    });
+    let now = Utc::now();
+    let week = chrono::Duration::days(7);
+    let mut weekly = [0u64; SKILL_WEEKS];
+    for (ts, amount) in st.store.skill_xp_since(&id, now - week * SKILL_WEEKS as i32).map_err(internal)? {
+        let ago = ((now - ts).num_seconds().max(0) / week.num_seconds()) as usize;
+        if ago < SKILL_WEEKS {
+            weekly[SKILL_WEEKS - 1 - ago] += amount;
+        }
+    }
+    v["weekly"] = json!(weekly);
+    let repos = st.store.skill_top_repos(&id, SKILL_REPOS).map_err(internal)?;
+    v["repos"] = Value::Array(repos.into_iter().map(|(repo, xp)| json!({ "repo": repo, "xp": xp })).collect());
+    let unlocks = st.store.list_unlocks().map_err(internal)?;
+    v["ladders"] = Value::Array(
+        rules
+            .list
+            .iter()
+            .filter(|r| matches!(r.counter, Counter::SkillLevel))
+            .filter(|r| !r.hidden || unlocks.iter().any(|u| owns(r, &u.rule_id)))
+            .map(|r| skill_ladder_json(r, &v, &unlocks))
+            .collect(),
+    );
+    Ok(Json(v))
+}
+
 async fn achievements(State(st): State<SiteState>) -> Result<Json<Value>, ApiError> {
     let rules = st.rules.read().unwrap_or_else(|p| p.into_inner()).clone();
     let cfg = st.cfg.read().unwrap_or_else(|p| p.into_inner()).clone();
@@ -226,10 +286,7 @@ async fn achievements(State(st): State<SiteState>) -> Result<Json<Value>, ApiErr
         if matches!(r.counter, Counter::SkillLevel) && !skills.is_empty() {
             // One entry per skill with XP; its progress is the skill's level.
             for s in &skills {
-                let (sid, sname) = (s["id"].as_str().unwrap_or_default(), s["name"].as_str().unwrap_or_default());
-                let key = |t: Tier| format!("{}.{}.{}", r.id, sid, t.as_str());
-                let name = format!("{}: {}", r.name, sname);
-                out.push(achievement_json(r, &format!("{}.{sid}", r.id), key, &name, s["level"].as_u64(), &unlocks));
+                out.push(skill_ladder_json(r, s, &unlocks));
             }
         } else {
             let progress = counters::progress(r, &st.store, tz).map_err(internal)?;
@@ -661,6 +718,54 @@ fallback = "A skill, levelled."
         assert_eq!(docs["name"], "???");
         assert_eq!((docs["progress"].clone(), docs["unlocked"].clone(), docs["count"].clone()), (json!(1), json!(false), json!(0)));
         assert_eq!(docs["steps"][0]["at"], 2);
+    }
+
+    #[tokio::test]
+    async fn skill_detail_shape() {
+        let rule = parse_rule(
+            "id = \"skill_master\"\nname = \"Skill Master\"\ntrigger = [\"commit\"]\ncounter = { type = \"skill_level\" }\n\
+             tiers = [{ tier = \"bronze\", at = 2 }, { tier = \"silver\", at = 5 }]\nfallback = \"x\"\n",
+        )
+        .unwrap();
+        let skill = |s: &str| rpg_core::skills::parse_skill(s).unwrap();
+        let rules = Rules {
+            list: vec![rule],
+            skills: vec![
+                skill("id = \"rust\"\nname = \"Rust\"\nglobs = [\"*.rs\"]\nrepos = [\"**/rpg\"]\nxp = 150\n"),
+                skill("id = \"idle\"\nname = \"Idle\"\nevents = [\"pr_merged\"]\n"),
+            ],
+            ..Default::default()
+        };
+        let st = state_with(rules);
+        for (id, days) in [("c1", 0), ("c2", 8), ("c3", 200)] {
+            let mut c = ev(id, EventKind::Commit);
+            c.repo = Some("C:/w/rpg".into());
+            c.ts = Utc::now() - chrono::Duration::days(days);
+            c.data = json!({ "files": [{ "path": "src/main.rs" }] });
+            process(&st, &c);
+        }
+        st.store.add_skill_xp("old", "gone", "Old Skill", 5, Utc::now()).unwrap();
+
+        let v = get_json(&st, "/api/skills/rust").await;
+        assert_eq!((v["name"].clone(), v["xp"].clone()), (json!("Rust"), json!(450)));
+        assert_eq!(v["earned"], json!({ "xp": 150, "events": ["commit"], "globs": ["*.rs"], "repos": ["**/rpg"] }));
+        let weekly = v["weekly"].as_array().unwrap();
+        assert_eq!(weekly.len(), SKILL_WEEKS);
+        assert_eq!((weekly[SKILL_WEEKS - 1].clone(), weekly[SKILL_WEEKS - 2].clone()), (json!(150), json!(150)), "this week, last week");
+        assert_eq!(weekly.iter().filter_map(Value::as_u64).sum::<u64>(), 300, "older than 12 weeks is left out");
+        assert_eq!(v["repos"], json!([{ "repo": "C:/w/rpg", "xp": 450 }]));
+        let ladders = v["ladders"].as_array().unwrap();
+        assert_eq!(ladders.len(), 1);
+        assert_eq!((ladders[0]["id"].clone(), ladders[0]["tier"].clone()), (json!("skill_master.rust"), json!("bronze")));
+
+        let idle = get_json(&st, "/api/skills/idle").await;
+        assert_eq!((idle["xp"].clone(), idle["level"].clone()), (json!(0), json!(1)), "a defined skill with no xp yet");
+        assert_eq!(idle["earned"]["globs"], Value::Null);
+        let gone = get_json(&st, "/api/skills/gone").await;
+        assert_eq!((gone["name"].clone(), gone["earned"].clone()), (json!("Old Skill"), Value::Null), "removed skill keeps its history");
+
+        let res = router(st).oneshot(Request::get("/api/skills/nope").header(header::HOST, TEST_HOST).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

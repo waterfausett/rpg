@@ -457,6 +457,28 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Each skill XP award to `skill_id` at or after `since`, oldest first.
+    pub fn skill_xp_since(&self, skill_id: &str, since: DateTime<Utc>) -> Result<Vec<(DateTime<Utc>, u64)>> {
+        let conn = self.conn();
+        let mut st = conn.prepare("SELECT ts, amount FROM skill_xp WHERE skill_id=?1 AND ts>=?2 ORDER BY ts, id")?;
+        let rows = st.query_map(params![skill_id, ts_str(since)], |r| {
+            Ok((parse_ts(&r.get::<_, String>(0)?)?, r.get::<_, i64>(1)?.max(0) as u64))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The repos `skill_id` earned the most XP in, biggest first (events without a repo are left out).
+    pub fn skill_top_repos(&self, skill_id: &str, limit: u32) -> Result<Vec<(String, u64)>> {
+        let conn = self.conn();
+        let mut st = conn.prepare(
+            "SELECT e.repo, SUM(s.amount) FROM skill_xp s JOIN events e ON e.id=s.event_id
+             WHERE s.skill_id=?1 AND e.repo IS NOT NULL AND e.repo<>''
+             GROUP BY e.repo ORDER BY SUM(s.amount) DESC, e.repo LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![skill_id, limit], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?.max(0) as u64)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn record(&self, metric: &str) -> Result<Option<f64>> {
         Ok(self.conn().query_row("SELECT value FROM records WHERE metric=?1", params![metric], |r| r.get(0)).optional()?)
     }
@@ -781,6 +803,25 @@ mod tests {
         s.set_record("m", 3.5, Utc::now()).unwrap();
         s.set_record("m", 7.0, Utc::now()).unwrap();
         assert_eq!(s.record("m").unwrap(), Some(7.0));
+    }
+
+    #[test]
+    fn skill_history_and_top_repos() {
+        let s = Store::open_in_memory().unwrap();
+        let now = Utc::now();
+        for (id, repo, days) in [("a", Some("r1"), 30), ("b", Some("r2"), 2), ("c", Some("r2"), 1), ("d", None, 0)] {
+            let mut e = ev(id, EventKind::Commit, now - Duration::days(days));
+            e.repo = repo.map(Into::into);
+            s.insert_event(&e).unwrap();
+            s.add_skill_xp(id, "rust", "Rust", 10, e.ts).unwrap();
+        }
+        s.add_skill_xp("a", "docs", "Docs", 99, now).unwrap();
+        let since = s.skill_xp_since("rust", now - Duration::days(7)).unwrap();
+        assert_eq!(since.iter().map(|(_, a)| *a).collect::<Vec<_>>(), vec![10, 10, 10], "only the last week, this skill");
+        assert!(since.windows(2).all(|w| w[0].0 <= w[1].0), "oldest first");
+        assert_eq!(s.skill_top_repos("rust", 5).unwrap(), vec![("r2".into(), 20), ("r1".into(), 10)]);
+        assert_eq!(s.skill_top_repos("rust", 1).unwrap().len(), 1);
+        assert!(s.skill_top_repos("nope", 5).unwrap().is_empty());
     }
 
     #[test]
