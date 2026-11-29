@@ -23,7 +23,7 @@ Quest files are TOML, like rules. This page is the format reference. For the eve
 
 ## Where quest files live
 
-`<config>/rules/quests/`. The folder is seeded with six starter quests when it has no `*.toml` file, and reloaded when files change. Tray **Open rules folder** opens `rules/`, and `quests/` is inside it. As with rules: files load in filename order, unknown fields are errors, a bad file is skipped with a line in `rpg.log`, and on a duplicate `id` the first file wins.
+`<config>/rules/quests/`. The folder is seeded with seven starter quests when it has no `*.toml` file, and reloaded when files change. Tray **Open rules folder** opens `rules/`, and `quests/` is inside it. As with rules: files load in filename order, unknown fields are errors, a bad file is skipped with a line in `rpg.log`, and on a duplicate `id` the first file wins.
 
 ## File format
 
@@ -114,7 +114,7 @@ steps = [{ kind = "pr_merged", label = "Get it merged" }]
 fallback = "A PR sits open, circling the airfield. Merge it within two hours."
 ```
 
-The six starters (in `crates/rpg-core/assets/quests/`) are Hot Streak (bronze), Mop-Up Duty (silver), Review Bounty (silver), Ship It (Speedrun) (gold), Land the Plane (gold) and Friday Gambit (legendary).
+The seven starters (in `crates/rpg-core/assets/quests/`) are Hot Streak (bronze), Mop-Up Duty (silver), Review Bounty (silver), Ship It (Speedrun) (gold), Land the Plane (gold), Trust Issues (gold) and Friday Gambit (legendary). Trust Issues is offered for a PR that changes code but no tests, using a `not` filter, and completes when that PR merges with tests in it.
 
 ## `[quests]` config
 

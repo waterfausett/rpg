@@ -261,6 +261,6 @@ fallback = "You committed. Bold."
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/quests");
         let (q, errs) = load_dir(&dir);
         assert!(errs.is_empty(), "{errs:?}");
-        assert_eq!(q.len(), 6);
+        assert_eq!(q.len(), 7);
     }
 }

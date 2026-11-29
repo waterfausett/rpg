@@ -150,15 +150,19 @@ fn review_bounty() {
 #[test]
 fn ship_it_speedrun() {
     let def = starter("ship_it_speedrun");
+    let feat = json!({ "branch": "feat/x" });
     let r = Run::new(MON);
-    r.trigger(&def, EventKind::Commit, plain()).expect("offer");
+    r.trigger(&def, EventKind::Commit, feat.clone()).expect("offer");
     let run = [(2, EventKind::Push, plain()), (6, EventKind::PrOpened, json!({ "url": "u/2" }))];
     assert_eq!(r.steps(&run), Some(QuestStatus::Completed));
     assert_eq!(r.store.total_xp().unwrap(), 10 + 25 + 50 + 500, "commit, push, PR opened, quest");
 
+    // No offer for a commit straight to the default branch.
+    assert!(Run::new(MON).trigger(&def, EventKind::Commit, json!({ "branch": "main" })).is_none());
+
     // Near miss: the PR opens at minute 16.
     let r = Run::new(MON);
-    r.trigger(&def, EventKind::Commit, plain()).expect("offer");
+    r.trigger(&def, EventKind::Commit, feat).expect("offer");
     let slow = [(2, EventKind::Push, plain()), (16, EventKind::PrOpened, json!({ "url": "u/2" }))];
     assert_eq!(r.steps(&slow), Some(QuestStatus::Active));
     assert_eq!(r.expire(), Some(QuestStatus::Failed));
@@ -176,6 +180,35 @@ fn land_the_plane() {
     r.trigger(&def, EventKind::PrOpened, json!({ "url": "u/3" })).expect("offer");
     assert_eq!(r.steps(&[(90, EventKind::PrMerged, json!({ "url": "u/4" }))]), None);
     assert_eq!(r.completed(), 0);
+}
+
+fn files(paths: &[&str]) -> Value {
+    json!(paths.iter().map(|p| json!({ "path": p, "added": 1, "removed": 0 })).collect::<Vec<_>>())
+}
+
+#[test]
+fn trust_issues() {
+    let def = starter("trust_issues");
+    let pr = |url: &str, paths: &[&str]| json!({ "url": url, "files": files(paths) });
+    let r = Run::new(MON);
+    r.trigger(&def, EventKind::PrOpened, pr("u/6", &["src/lib.rs"])).expect("offer");
+    // Merged with tests added: done.
+    assert_eq!(r.steps(&[(90, EventKind::PrMerged, pr("u/6", &["src/lib.rs", "tests/lib.rs"]))]), Some(QuestStatus::Completed));
+
+    // Near miss: merged still without tests.
+    let r = Run::new(MON);
+    r.trigger(&def, EventKind::PrOpened, pr("u/6", &["src/lib.rs"])).expect("offer");
+    assert_eq!(r.steps(&[(90, EventKind::PrMerged, pr("u/6", &["src/lib.rs"]))]), None);
+    assert_eq!(r.expire(), Some(QuestStatus::Failed));
+
+    // No offer: the PR already has tests, touches no code, or has no file list.
+    for data in [
+        pr("u/6", &["src/app.ts", "src/app.test.ts"]),
+        pr("u/6", &["README.md"]),
+        json!({ "url": "u/6" }),
+    ] {
+        assert!(Run::new(MON).trigger(&def, EventKind::PrOpened, data.clone()).is_none(), "{data}");
+    }
 }
 
 #[test]

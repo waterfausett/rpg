@@ -221,7 +221,7 @@ mod tests {
         for f in STARTER_QUESTS.files() {
             assert!(p.quests().join(f.path().file_name().unwrap()).is_file());
         }
-        assert_eq!(STARTER_QUESTS.files().count(), 6);
+        assert_eq!(STARTER_QUESTS.files().count(), 7);
         std::fs::remove_file(p.quests().join("hot_streak.toml")).unwrap();
         p.ensure().unwrap();
         assert!(!p.quests().join("hot_streak.toml").exists());

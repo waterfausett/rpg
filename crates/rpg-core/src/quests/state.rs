@@ -439,7 +439,11 @@ mod tests {
         t0() + Duration::minutes(m)
     }
 
-    fn ev(kind: EventKind, repo: &str, ts: DateTime<Utc>, data: Value) -> Event {
+    /// Commits default to a feature branch (Ship It, the sample quest, skips the default branch).
+    fn ev(kind: EventKind, repo: &str, ts: DateTime<Utc>, mut data: Value) -> Event {
+        if kind == EventKind::Commit && data["branch"].is_null() {
+            data["branch"] = json!("feat/x");
+        }
         let source = if matches!(kind, EventKind::Commit | EventKind::Push) { Source::Git } else { Source::Github };
         let mut e = Event::new(kind, source, Some(repo.into()), data);
         e.ts = ts;
