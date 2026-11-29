@@ -1,11 +1,14 @@
 # Push a `v*` tag matching [workspace.package] version in Cargo.toml to publish a release.
 # The app's updater reads latest.json from the newest published release.
 # A pull request that touches the release setup runs the builds as a dry run (no release).
+# So does a manual run, for a test build of any branch: `gh workflow run release.yml --ref <branch>`;
+# the installers are the run's artifacts.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
   pull_request:
     paths:
       - .github/workflows/release.yml

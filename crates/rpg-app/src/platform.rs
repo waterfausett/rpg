@@ -210,9 +210,104 @@ impl PointerProbe {
     }
 }
 
+/// macOS: an app started from Finder, the Dock or at login gets launchd's minimal `PATH`
+/// (`/usr/bin:/bin:/usr/sbin:/sbin`), so `gh` and `claude` (and the `node` it runs on) from
+/// Homebrew, npm or `~/.local/bin` aren't found. Take `PATH` from the user's login shell, as
+/// a terminal has it, plus the usual install dirs. Call in `main` before any thread starts;
+/// not on the hooks' `emit` path, which runs from a terminal and must stay fast.
+pub fn inherit_shell_path() {
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let fallback = ["/opt/homebrew/bin".to_string(), "/usr/local/bin".into(), format!("{home}/.local/bin")];
+        let current = std::env::var("PATH").unwrap_or_default();
+        let shell = shell_path().unwrap_or_default();
+        std::env::set_var("PATH", merge_paths(&[&shell, &current, &fallback.join(":")]));
+    }
+}
+
+/// `PATH` as the user's login shell sets it, or `None` if the shell fails or takes over 5s.
+#[cfg(target_os = "macos")]
+fn shell_path() -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
+    // Interactive too: many people set PATH in ~/.zshrc (nvm, for one). `printenv` prints the
+    // exported, colon-joined value in any shell, fish included. Markers skip rc-file chatter.
+    let mut child = Command::new(shell)
+        .args(["-ilc", &format!("echo {PATH_MARK}; /usr/bin/printenv PATH; echo {PATH_MARK}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    marked_path(&out)
+}
+
+#[cfg(any(target_os = "macos", test))]
+const PATH_MARK: &str = "__RPG_PATH__";
+
+/// The line between the first two `PATH_MARK` lines of `out`.
+#[cfg(any(target_os = "macos", test))]
+fn marked_path(out: &str) -> Option<String> {
+    let mut lines = out.lines().skip_while(|l| l.trim() != PATH_MARK).skip(1);
+    let path = lines.next()?.trim();
+    (lines.next()?.trim() == PATH_MARK && !path.is_empty()).then(|| path.to_string())
+}
+
+/// Join `PATH`-style lists in order, dropping empty and repeated entries.
+#[cfg(any(target_os = "macos", test))]
+fn merge_paths(lists: &[&str]) -> String {
+    let mut seen = Vec::new();
+    for dir in lists.iter().flat_map(|l| l.split(':')).filter(|d| !d.is_empty()) {
+        if !seen.contains(&dir) {
+            seen.push(dir);
+        }
+    }
+    seen.join(":")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_path_is_read_between_the_markers() {
+        let out = "Last login: today\n__RPG_PATH__\n/opt/homebrew/bin:/usr/bin\n__RPG_PATH__\n";
+        assert_eq!(marked_path(out).as_deref(), Some("/opt/homebrew/bin:/usr/bin"));
+        // rc files that print, or a shell that dies before the closing marker
+        assert_eq!(marked_path("oh-my-zsh!\n__RPG_PATH__\n/usr/bin\n"), None);
+        assert_eq!(marked_path("__RPG_PATH__\n\n__RPG_PATH__\n"), None);
+        assert_eq!(marked_path("no markers"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn login_shell_path_is_read() {
+        let path = shell_path().expect("no PATH from the login shell");
+        assert!(path.split(':').any(|d| d == "/usr/bin"), "{path}");
+    }
+
+    #[test]
+    fn paths_merge_in_order_without_repeats() {
+        let got = merge_paths(&["/opt/homebrew/bin:/usr/bin", "", "/usr/bin:/bin::/usr/sbin", "/opt/homebrew/bin:/usr/local/bin"]);
+        assert_eq!(got, "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/usr/local/bin");
+    }
 
     #[test]
     fn overlays_stay_tool_windows() {
