@@ -1152,6 +1152,18 @@ fallback = "LADDER"
     }
 
     #[test]
+    fn pill_stays_inside_its_window_margin() {
+        let css = include_str!("../../../ui/overlay/overlay.css");
+        assert!(css.contains(&format!(".pillbox {{ position: fixed; right: {PILL_MARGIN}px; bottom: {PILL_MARGIN}px; }}")));
+        assert!(css.contains("box-shadow: 0 0 6px color-mix(in srgb, var(--q) 55%, transparent)"), "resting glow");
+        assert!(css.contains("@keyframes qp-hurry { 50% { box-shadow: 0 0 7px 1px var(--q);"), "hurry glow");
+        assert!(css.contains(".qp.won { box-shadow: 0 0 7px 1px var(--tier); }"), "completed glow (split out of the shared .xp.ach rule)");
+        assert!(css.contains("@keyframes qp-pop { 50% { transform: scale(1.03); } }"));
+        assert!(css.contains("@keyframes qp-in { from { opacity: 0; transform: scale(.96); }"));
+        assert!(!css.contains("calc(var(--glow) * .7)"), "the old glow reach is gone");
+    }
+
+    #[test]
     fn pill_rect_report_may_be_null() {
         assert_eq!(serde_json::from_str::<Option<Rect>>("null").unwrap(), None);
         let r = serde_json::from_str::<Option<Rect>>(r#"{"x":1,"y":2.5,"w":3,"h":4}"#).unwrap();
