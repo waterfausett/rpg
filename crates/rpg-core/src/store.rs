@@ -467,6 +467,20 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The `data` of every commit event that earned `skill_id` XP.
+    pub fn skill_commit_data(&self, skill_id: &str) -> Result<Vec<serde_json::Value>> {
+        let conn = self.conn();
+        let mut st = conn.prepare(
+            "SELECT data FROM events WHERE kind='commit' AND id IN (SELECT event_id FROM skill_xp WHERE skill_id=?1)",
+        )?;
+        let rows = st.query_map(params![skill_id], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for text in rows {
+            out.push(serde_json::from_str(&text?)?);
+        }
+        Ok(out)
+    }
+
     /// The repos `skill_id` earned the most XP in, biggest first (events without a repo are left out).
     pub fn skill_top_repos(&self, skill_id: &str, limit: u32) -> Result<Vec<(String, u64)>> {
         let conn = self.conn();
@@ -822,6 +836,14 @@ mod tests {
         assert_eq!(s.skill_top_repos("rust", 5).unwrap(), vec![("r2".into(), 20), ("r1".into(), 10)]);
         assert_eq!(s.skill_top_repos("rust", 1).unwrap().len(), 1);
         assert!(s.skill_top_repos("nope", 5).unwrap().is_empty());
+        assert_eq!(s.skill_commit_data("rust").unwrap().len(), 4);
+        let mut push = ev("p", EventKind::Push, now);
+        push.data = serde_json::json!({ "files": [] });
+        s.insert_event(&push).unwrap();
+        s.add_skill_xp("p", "rust", "Rust", 10, now).unwrap();
+        s.add_skill_xp("a", "rust", "Rust", 10, now).unwrap();
+        assert_eq!(s.skill_commit_data("rust").unwrap().len(), 4, "commits only, each once");
+        assert!(s.skill_commit_data("nope").unwrap().is_empty());
     }
 
     #[test]

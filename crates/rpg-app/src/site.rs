@@ -257,6 +257,13 @@ async fn skill_detail(State(st): State<SiteState>, Path(id): Path<String>) -> Re
     v["weekly"] = json!(weekly);
     let repos = st.store.skill_top_repos(&id, SKILL_REPOS).map_err(internal)?;
     v["repos"] = Value::Array(repos.into_iter().map(|(repo, xp)| json!({ "repo": repo, "xp": xp })).collect());
+    v["lines"] = match def {
+        Some(d) => {
+            let data = st.store.skill_commit_data(&id).map_err(internal)?;
+            d.lines(&data).map_or(Value::Null, |(added, removed)| json!({ "added": added, "removed": removed }))
+        }
+        None => Value::Null,
+    };
     let unlocks = st.store.list_unlocks().map_err(internal)?;
     v["ladders"] = Value::Array(
         rules
@@ -741,7 +748,7 @@ fallback = "A skill, levelled."
             let mut c = ev(id, EventKind::Commit);
             c.repo = Some("C:/w/rpg".into());
             c.ts = Utc::now() - chrono::Duration::days(days);
-            c.data = json!({ "files": [{ "path": "src/main.rs" }] });
+            c.data = json!({ "files": [{ "path": "src/main.rs", "added": 20, "removed": 2 }, { "path": "README.md", "added": 9, "removed": 9 }] });
             process(&st, &c);
         }
         st.store.add_skill_xp("old", "gone", "Old Skill", 5, Utc::now()).unwrap();
@@ -754,15 +761,17 @@ fallback = "A skill, levelled."
         assert_eq!((weekly[SKILL_WEEKS - 1].clone(), weekly[SKILL_WEEKS - 2].clone()), (json!(150), json!(150)), "this week, last week");
         assert_eq!(weekly.iter().filter_map(Value::as_u64).sum::<u64>(), 300, "older than 12 weeks is left out");
         assert_eq!(v["repos"], json!([{ "repo": "C:/w/rpg", "xp": 450 }]));
+        assert_eq!(v["lines"], json!({ "added": 60, "removed": 6 }), "3 commits x (20 added, 2 removed)");
         let ladders = v["ladders"].as_array().unwrap();
         assert_eq!(ladders.len(), 1);
         assert_eq!((ladders[0]["id"].clone(), ladders[0]["tier"].clone()), (json!("skill_master.rust"), json!("bronze")));
 
         let idle = get_json(&st, "/api/skills/idle").await;
         assert_eq!((idle["xp"].clone(), idle["level"].clone()), (json!(0), json!(1)), "a defined skill with no xp yet");
-        assert_eq!(idle["earned"]["globs"], Value::Null);
+        assert_eq!((idle["earned"]["globs"].clone(), idle["lines"].clone()), (Value::Null, Value::Null), "no globs: no lines");
         let gone = get_json(&st, "/api/skills/gone").await;
         assert_eq!((gone["name"].clone(), gone["earned"].clone()), (json!("Old Skill"), Value::Null), "removed skill keeps its history");
+        assert_eq!(gone["lines"], Value::Null, "no patterns left to count with");
 
         let res = router(st).oneshot(Request::get("/api/skills/nope").header(header::HOST, TEST_HOST).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(res.status(), StatusCode::NOT_FOUND);

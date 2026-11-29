@@ -96,6 +96,8 @@ h2:first-child { margin-top: 0; }
   border-radius: 0 0 8px 8px; background: linear-gradient(180deg, #2a2100, var(--panel)); }
 .skills .searned { margin: 0 0 12px; color: var(--dim); font-size: 14px; overflow-wrap: anywhere; }
 .skills .searned b { color: var(--gold); }
+.skills .slines { margin: -6px 0 12px; color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
+.skills .slines b { font-weight: 600; } .skills .slines .add { color: var(--text); } .skills .slines .del { color: var(--dim); }
 .skills code { font: 12px ui-monospace, Consolas, monospace; color: var(--text); padding: 0 4px; border-radius: 3px;
   background: var(--well); box-shadow: 0 0 0 1px var(--line); }
 .skills .sgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 14px 24px; }
