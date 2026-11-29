@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Context, Result};
 use include_dir::{include_dir, Dir};
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 static STARTER_RULES: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/rules");
 static STARTER_SKILLS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/skills");
@@ -69,76 +70,120 @@ impl Paths {
     pub fn seeded_manifest(&self) -> PathBuf {
         self.data.join("seeded-rules.txt")
     }
+    /// Starter skill file names already seeded, one per line (like `seeded_manifest`).
+    pub fn seeded_skills_manifest(&self) -> PathBuf {
+        self.data.join("seeded-skills.txt")
+    }
+    /// Starter quest file names already seeded, one per line (like `seeded_manifest`).
+    pub fn seeded_quests_manifest(&self) -> PathBuf {
+        self.data.join("seeded-quests.txt")
+    }
     pub fn sounds(&self) -> PathBuf {
         self.config.join("sounds")
     }
 
-    /// Seed starter rules not yet in the manifest, so new starters arrive on upgrade while
-    /// deleted ones stay deleted. A missing manifest starts from the starters already in `rules/`.
-    /// A `rules/` folder with no `*.toml` file at all (subfolders such as `skills/` don't count)
-    /// is a fresh install whatever the manifest says: every starter is seeded and the manifest
-    /// rewritten. Never overwrites an existing file.
-    fn seed_starter_rules(&self) -> Result<()> {
-        let rules = self.rules();
-        let manifest_path = self.seeded_manifest();
-        let starters: Vec<(String, &[u8])> = STARTER_RULES
-            .files()
-            .filter_map(|f| Some((f.path().file_name()?.to_string_lossy().into_owned(), f.contents())))
-            .collect();
-        let before = std::fs::read_to_string(&manifest_path).ok();
-        let mut seeded: std::collections::BTreeSet<String> = if !has_rule_file(&rules)? {
-            Default::default()
-        } else {
-            match std::fs::read_to_string(&manifest_path) {
-                Ok(text) => text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect(),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    starters.iter().filter(|(n, _)| rules.join(n).is_file()).map(|(n, _)| n.clone()).collect()
-                }
-                Err(e) => return Err(e).with_context(|| format!("reading {}", manifest_path.display())),
-            }
-        };
-        for (name, contents) in &starters {
-            if seeded.contains(name) {
-                continue;
-            }
-            let dest = rules.join(name);
-            if !dest.exists() {
-                std::fs::write(&dest, contents).with_context(|| format!("seeding rule {name}"))?;
-            }
-            seeded.insert(name.clone());
-        }
-        let text: String = seeded.iter().map(|n| format!("{n}
-")).collect();
-        if before.as_deref() != Some(text.as_str()) {
-            std::fs::write(&manifest_path, text).with_context(|| format!("writing {}", manifest_path.display()))?;
-        }
-        Ok(())
-    }
-
-    /// Create dirs, write the default config if missing, seed starter rules not yet seeded
-    /// (see `seed_starter_rules`) and starter skills if `rules/skills/` is empty (so existing installs get skills too).
+    /// Create dirs, write the default config if missing, and seed the starter rules, skills and
+    /// quests not yet seeded (see `seed_starters`).
     pub fn ensure(&self) -> Result<()> {
-        for d in [self.data.clone(), self.inbox(), self.git_hooks(), self.config.clone(), self.rules(), self.sounds()] {
+        let dirs = [
+            self.data.clone(),
+            self.inbox(),
+            self.git_hooks(),
+            self.config.clone(),
+            self.rules(),
+            self.skills(),
+            self.quests(),
+            self.sounds(),
+        ];
+        for d in dirs {
             std::fs::create_dir_all(&d).with_context(|| format!("creating {}", d.display()))?;
         }
         if !self.config_file().exists() {
             std::fs::write(self.config_file(), DEFAULT_CONFIG).context("writing default config")?;
         }
-        self.seed_starter_rules()?;
-        std::fs::create_dir_all(self.skills()).with_context(|| format!("creating {}", self.skills().display()))?;
-        if std::fs::read_dir(self.skills())?.next().is_none() {
-            seed(&STARTER_SKILLS, &self.skills(), "skill")?;
-        }
-        std::fs::create_dir_all(self.quests()).with_context(|| format!("creating {}", self.quests().display()))?;
-        if !has_rule_file(&self.quests())? {
-            seed(&STARTER_QUESTS, &self.quests(), "quest")?;
-        }
+        seed_starters(&STARTER_RULES, &self.rules(), &self.seeded_manifest(), &[], "rule")?;
+        seed_starters(&STARTER_SKILLS, &self.skills(), &self.seeded_skills_manifest(), SKILLS_BEFORE_MANIFEST, "skill")?;
+        seed_starters(&STARTER_QUESTS, &self.quests(), &self.seeded_quests_manifest(), QUESTS_BEFORE_MANIFEST, "quest")?;
         Ok(())
     }
 }
 
+/// The starter skills that shipped before skills had a manifest (they were seeded only into an
+/// empty folder). A missing skills manifest starts from these, so one the user deleted stays deleted.
+const SKILLS_BEFORE_MANIFEST: &[&str] = &[
+    "claude.toml",
+    "config.toml",
+    "csharp.toml",
+    "docs.toml",
+    "go.toml",
+    "javascript.toml",
+    "python.toml",
+    "review.toml",
+    "rust.toml",
+    "shell.toml",
+    "shipping.toml",
+    "sql.toml",
+    "testing.toml",
+    "typescript.toml",
+    "web.toml",
+    "yaml.toml",
+];
+
+/// The starter quests that shipped in 0.11.0, before quests had a manifest. A missing quests
+/// manifest starts from these, so one the user deleted stays deleted.
+const QUESTS_BEFORE_MANIFEST: &[&str] = &[
+    "friday_gambit.toml",
+    "hot_streak.toml",
+    "land_the_plane.toml",
+    "mop_up_duty.toml",
+    "review_bounty.toml",
+    "ship_it_speedrun.toml",
+];
+
+/// Seed the starters in `from` not yet in the manifest at `manifest_path`, so new starters arrive
+/// on upgrade while deleted ones stay deleted. A missing manifest starts from `before_manifest`
+/// (the starters that shipped before `dir` had a manifest) plus the starters already in `dir`.
+/// A `dir` with no `*.toml` file at all (subfolders such as `skills/` don't count) is a fresh
+/// install whatever the manifest says: every starter is seeded and the manifest rewritten.
+/// Never overwrites an existing file.
+fn seed_starters(from: &Dir, dir: &Path, manifest_path: &Path, before_manifest: &[&str], what: &str) -> Result<()> {
+    let starters: Vec<(String, &[u8])> = from
+        .files()
+        .filter_map(|f| Some((f.path().file_name()?.to_string_lossy().into_owned(), f.contents())))
+        .collect();
+    let before = std::fs::read_to_string(manifest_path).ok();
+    let mut seeded: BTreeSet<String> = if !has_rule_file(dir)? {
+        Default::default()
+    } else {
+        match std::fs::read_to_string(manifest_path) {
+            Ok(text) => text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => before_manifest
+                .iter()
+                .map(|n| n.to_string())
+                .chain(starters.iter().filter(|(n, _)| dir.join(n).is_file()).map(|(n, _)| n.clone()))
+                .collect(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", manifest_path.display())),
+        }
+    };
+    for (name, contents) in &starters {
+        if seeded.contains(name) {
+            continue;
+        }
+        let dest = dir.join(name);
+        if !dest.exists() {
+            std::fs::write(&dest, contents).with_context(|| format!("seeding {what} {name}"))?;
+        }
+        seeded.insert(name.clone());
+    }
+    let text: String = seeded.iter().map(|n| format!("{n}\n")).collect();
+    if before.as_deref() != Some(text.as_str()) {
+        std::fs::write(manifest_path, text).with_context(|| format!("writing {}", manifest_path.display()))?;
+    }
+    Ok(())
+}
+
 /// Whether `dir` directly holds a `*.toml` file (subfolders are not looked into).
-fn has_rule_file(dir: &std::path::Path) -> Result<bool> {
+fn has_rule_file(dir: &Path) -> Result<bool> {
     for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let path = entry?.path();
         if path.is_file() && path.extension().is_some_and(|x| x.eq_ignore_ascii_case("toml")) {
@@ -146,14 +191,6 @@ fn has_rule_file(dir: &std::path::Path) -> Result<bool> {
         }
     }
     Ok(false)
-}
-
-fn seed(from: &Dir, to: &std::path::Path, what: &str) -> Result<()> {
-    for f in from.files() {
-        let name = f.path().file_name().ok_or_else(|| anyhow!("bad embedded {what} path"))?;
-        std::fs::write(to.join(name), f.contents()).with_context(|| format!("seeding {what} {}", name.to_string_lossy()))?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -207,7 +244,7 @@ mod tests {
         p.ensure().unwrap();
         assert_eq!(std::fs::read_to_string(p.rules().join("mine.toml")).unwrap(), "x");
         assert!(std::fs::read_dir(p.skills()).unwrap().count() >= 10);
-        // Deleting one starter skill sticks (only an empty folder is reseeded, as with rules).
+        // Deleting one starter skill sticks (the skills manifest remembers it, as with rules).
         std::fs::remove_file(p.skills().join("rust.toml")).unwrap();
         p.ensure().unwrap();
         assert!(!p.skills().join("rust.toml").exists());
@@ -325,5 +362,149 @@ mod tests {
         p.ensure().unwrap();
         assert!(p.rules().join("hat_trick.toml").is_file());
         assert!(std::fs::read_to_string(p.seeded_manifest()).unwrap().contains("hat_trick.toml"));
+    }
+
+    fn quest_names() -> Vec<String> {
+        STARTER_QUESTS.files().map(|f| f.path().file_name().unwrap().to_string_lossy().into_owned()).collect()
+    }
+
+    fn manifest_lines(path: &Path) -> Vec<String> {
+        std::fs::read_to_string(path).unwrap().lines().map(String::from).collect()
+    }
+
+    /// An existing quests folder holding the 0.11.0 starters, with no quests manifest yet.
+    fn upgraded_install(p: &Paths) {
+        std::fs::create_dir_all(p.quests()).unwrap();
+        std::fs::create_dir_all(&p.data).unwrap();
+        for n in QUESTS_BEFORE_MANIFEST {
+            std::fs::write(p.quests().join(n), STARTER_QUESTS.get_file(n).unwrap().contents()).unwrap();
+        }
+    }
+
+    #[test]
+    fn quests_before_manifest_are_all_starters() {
+        let names = quest_names();
+        for n in QUESTS_BEFORE_MANIFEST {
+            assert!(names.iter().any(|s| s == n), "{n} is not a starter quest");
+        }
+        for f in STARTER_SKILLS.files() {
+            let n = f.path().file_name().unwrap().to_string_lossy();
+            // Today every starter skill predates the manifest; a new one is left out of this list.
+            assert!(SKILLS_BEFORE_MANIFEST.contains(&n.as_ref()), "{n}");
+        }
+    }
+
+    #[test]
+    fn existing_quests_folder_writes_the_manifest_on_upgrade() {
+        let (_t, p) = setup();
+        upgraded_install(&p);
+        p.ensure().unwrap();
+        let mut names = quest_names();
+        names.sort();
+        for n in &names {
+            assert!(p.quests().join(n).is_file(), "{n}");
+        }
+        assert_eq!(manifest_lines(&p.seeded_quests_manifest()), names);
+    }
+
+    /// A starter shipped after the manifest-less 0.11.0 set reaches an existing install. Main's
+    /// starters all date from 0.11.0, so the test treats the last one as the new starter.
+    #[test]
+    fn new_starter_quest_reaches_an_existing_install() {
+        let (_t, p) = setup();
+        upgraded_install(&p);
+        let (new, old) = QUESTS_BEFORE_MANIFEST.split_last().unwrap();
+        std::fs::remove_file(p.quests().join(new)).unwrap();
+        seed_starters(&STARTER_QUESTS, &p.quests(), &p.seeded_quests_manifest(), old, "quest").unwrap();
+        assert_eq!(std::fs::read(p.quests().join(new)).unwrap(), STARTER_QUESTS.get_file(new).unwrap().contents());
+        assert!(manifest_lines(&p.seeded_quests_manifest()).contains(&new.to_string()));
+
+        // And with a manifest written by an earlier version that lacks the new starter.
+        let (_t, p) = setup();
+        p.ensure().unwrap();
+        std::fs::remove_file(p.quests().join(new)).unwrap();
+        let m: Vec<String> = manifest_lines(&p.seeded_quests_manifest()).into_iter().filter(|n| n != new).collect();
+        std::fs::write(p.seeded_quests_manifest(), m.iter().map(|n| format!("{n}\n")).collect::<String>()).unwrap();
+        p.ensure().unwrap();
+        assert!(p.quests().join(new).is_file());
+        assert!(manifest_lines(&p.seeded_quests_manifest()).contains(&new.to_string()));
+    }
+
+    #[test]
+    fn deleted_original_quest_is_not_brought_back_without_a_manifest() {
+        let (_t, p) = setup();
+        upgraded_install(&p);
+        std::fs::remove_file(p.quests().join("hot_streak.toml")).unwrap();
+        p.ensure().unwrap();
+        assert!(!p.quests().join("hot_streak.toml").exists());
+        assert!(manifest_lines(&p.seeded_quests_manifest()).contains(&"hot_streak.toml".to_string()));
+        p.ensure().unwrap();
+        assert!(!p.quests().join("hot_streak.toml").exists());
+    }
+
+    #[test]
+    fn deleted_quest_in_the_manifest_stays_deleted() {
+        let (_t, p) = setup();
+        p.ensure().unwrap();
+        assert!(p.seeded_quests_manifest().is_file());
+        std::fs::remove_file(p.quests().join("friday_gambit.toml")).unwrap();
+        p.ensure().unwrap();
+        assert!(!p.quests().join("friday_gambit.toml").exists());
+        assert!(manifest_lines(&p.seeded_quests_manifest()).contains(&"friday_gambit.toml".to_string()));
+    }
+
+    #[test]
+    fn user_quest_with_a_starter_name_is_not_overwritten() {
+        // Upgrade with a manifest that lacks the starter: it is due to be seeded, but the file exists.
+        let (_t, p) = setup();
+        upgraded_install(&p);
+        std::fs::write(p.quests().join("hot_streak.toml"), "mine").unwrap();
+        std::fs::write(p.seeded_quests_manifest(), "mop_up_duty.toml\n").unwrap();
+        p.ensure().unwrap();
+        assert_eq!(std::fs::read_to_string(p.quests().join("hot_streak.toml")).unwrap(), "mine");
+        assert!(manifest_lines(&p.seeded_quests_manifest()).contains(&"hot_streak.toml".to_string()));
+        // And on the no-manifest path.
+        let (_t, p) = setup();
+        upgraded_install(&p);
+        std::fs::write(p.quests().join("land_the_plane.toml"), "mine").unwrap();
+        p.ensure().unwrap();
+        assert_eq!(std::fs::read_to_string(p.quests().join("land_the_plane.toml")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn emptied_quests_folder_reseeds_everything() {
+        let (_t, p) = setup();
+        p.ensure().unwrap();
+        for n in quest_names() {
+            std::fs::remove_file(p.quests().join(n)).unwrap();
+        }
+        p.ensure().unwrap();
+        for n in quest_names() {
+            assert!(p.quests().join(&n).is_file(), "{n}");
+        }
+    }
+
+    #[test]
+    fn new_starter_skill_reaches_an_existing_install() {
+        let (_t, p) = setup();
+        p.ensure().unwrap();
+        std::fs::remove_file(p.skills().join("go.toml")).unwrap();
+        let m: Vec<String> = manifest_lines(&p.seeded_skills_manifest()).into_iter().filter(|n| n != "go.toml").collect();
+        std::fs::write(p.seeded_skills_manifest(), m.iter().map(|n| format!("{n}\n")).collect::<String>()).unwrap();
+        p.ensure().unwrap();
+        assert!(p.skills().join("go.toml").is_file());
+        assert!(manifest_lines(&p.seeded_skills_manifest()).contains(&"go.toml".to_string()));
+    }
+
+    /// A skills folder from before the skills manifest: a skill the user deleted stays deleted.
+    #[test]
+    fn deleted_skill_is_not_brought_back_without_a_manifest() {
+        let (_t, p) = setup();
+        p.ensure().unwrap();
+        std::fs::remove_file(p.seeded_skills_manifest()).unwrap();
+        std::fs::remove_file(p.skills().join("sql.toml")).unwrap();
+        p.ensure().unwrap();
+        assert!(!p.skills().join("sql.toml").exists());
+        assert!(manifest_lines(&p.seeded_skills_manifest()).contains(&"sql.toml".to_string()));
     }
 }

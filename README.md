@@ -129,13 +129,13 @@ The starter rules in `rules/` (copied from `crates/rpg-core/assets/rules/` on fi
 
 ## Quests
 
-Now and then something you just did raises a quest offer: a crimson banner with Accept and Pass. Accept and a timer pill appears bottom-right; finish the steps before it runs out for exp times a growing chain multiplier. Fail and the chain resets (no exp is lost). Quests are TOML files in `rules/quests/` (six starters are seeded, reloaded on change; tray **Open rules folder** reaches them). Turn them off with `[quests] enabled = false` or the tray **Quests** item (saved to `[quests] enabled`; the Settings window has it too). Format and config: [docs/quests.md](docs/quests.md).
+Now and then something you just did raises a quest offer: a crimson banner with Accept and Pass. Accept and a timer pill appears bottom-right; finish the steps before it runs out for exp times a growing chain multiplier. Fail and the chain resets (no exp is lost). Quests are TOML files in `rules/quests/` (starters are seeded the same way as rules, reloaded on change; tray **Open rules folder** reaches them). Turn them off with `[quests] enabled = false` or the tray **Quests** item (saved to `[quests] enabled`; the Settings window has it too). Format and config: [docs/quests.md](docs/quests.md).
 
 ## Skills
 
 Skills show where your time goes: *Rust Lv 12*, *YAML Wrangling Lv 7*, *Code Review Lv 4*. Each event that earns character exp also gives skill exp to every skill it matches. Skill exp is kept apart from your character exp (nothing counts twice), and skills start from zero (history is not replayed). The character sheet lists them biggest first, and a level-up shows a small `▲ Rust Lv 12` pop-up.
 
-Skills are TOML files in `rules/skills/`, one per file, hot-reloaded like achievements. A starter set (languages, YAML, config, docs, tests, reviews, Claude sessions, merged PRs) is copied from `crates/rpg-core/assets/skills/` whenever that folder is empty, so deleting a single file sticks.
+Skills are TOML files in `rules/skills/`, one per file, hot-reloaded like achievements. A starter set (languages, YAML, config, docs, tests, reviews, Claude sessions, merged PRs) is copied from `crates/rpg-core/assets/skills/` on first run. As with rules, starters added by later versions are copied on upgrade, one you delete stays deleted, and a folder with no skill files left is reseeded in full.
 
 ```toml
 id = "typescript"              # unique; first file wins on duplicates
