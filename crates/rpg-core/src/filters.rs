@@ -60,6 +60,8 @@ pub struct RawFilter {
     pub open_sessions: Option<RawMin>,
     pub chain: Option<RawRange>,
     pub quest: Option<Vec<String>>,
+    /// Matches when this inner filter does not (see `Filter::not`).
+    pub not: Option<Box<RawFilter>>,
 }
 
 /// Compiled filter. The default matches everything.
@@ -87,6 +89,9 @@ pub struct Filter {
     open_sessions: Option<u64>,
     chain: Option<RawRange>,
     quest: Option<GlobSet>,
+    /// Matches when the inner filter doesn't. Like every other condition it needs the fields it
+    /// reads: an event without them matches neither the filter nor its `not`.
+    not: Option<Box<Filter>>,
 }
 
 /// `branch` globs. A `!` prefix excludes: a branch matches when it matches no exclusion and
@@ -183,6 +188,16 @@ impl TryFrom<RawFilter> for Filter {
                     .collect::<Result<Vec<_>, String>>()?,
             ),
         };
+        let not = match r.not {
+            None => None,
+            Some(inner) => {
+                let inner = Filter::try_from(*inner).map_err(|e| format!("`not`: {e}"))?;
+                if inner.is_empty() {
+                    return Err("`not` is empty (it would never match)".into());
+                }
+                Some(Box::new(inner))
+            }
+        };
         Ok(Filter {
             message: regex("message", r.message)?,
             title: regex("title", r.title)?,
@@ -206,6 +221,7 @@ impl TryFrom<RawFilter> for Filter {
             open_sessions: r.open_sessions.map(|o| o.min),
             chain: r.chain,
             quest: glob_set("quest", r.quest)?,
+            not,
         })
     }
 }
@@ -232,6 +248,94 @@ fn data_time(ev: &Event, key: &str) -> Option<DateTime<FixedOffset>> {
 }
 
 impl Filter {
+    /// True for the default filter, which matches everything.
+    fn is_empty(&self) -> bool {
+        let Filter {
+            message,
+            title,
+            hash,
+            branch,
+            repo,
+            files_any,
+            files_only,
+            min_files,
+            max_files,
+            min_extensions,
+            lines,
+            hash_palindrome,
+            weekdays,
+            hours,
+            time,
+            dates,
+            pr_open_minutes,
+            session_minutes,
+            message_length,
+            open_sessions,
+            chain,
+            quest,
+            not,
+        } = self;
+        message.is_none()
+            && title.is_none()
+            && hash.is_none()
+            && branch.is_none()
+            && repo.is_none()
+            && files_any.is_none()
+            && files_only.is_none()
+            && min_files.is_none()
+            && max_files.is_none()
+            && min_extensions.is_none()
+            && lines.is_none()
+            && hash_palindrome.is_none()
+            && weekdays.is_none()
+            && hours.is_none()
+            && time.is_none()
+            && dates.is_none()
+            && pr_open_minutes.is_none()
+            && session_minutes.is_none()
+            && message_length.is_none()
+            && open_sessions.is_none()
+            && chain.is_none()
+            && quest.is_none()
+            && not.is_none()
+    }
+
+    fn wants_files(&self) -> bool {
+        self.files_any.is_some()
+            || self.files_only.is_some()
+            || self.min_files.is_some()
+            || self.max_files.is_some()
+            || self.min_extensions.is_some()
+    }
+
+    /// Whether `ev` has every field this filter reads, so a non-match is a real "no" and not
+    /// missing data. Time conditions read `ts` and always apply.
+    fn has_fields(&self, ev: &Event) -> bool {
+        let data = &ev.data;
+        let text = |k: &str| data[k].is_string();
+        let num = |k: &str| data[k].is_number();
+        let lines_keys = match ev.kind {
+            EventKind::Commit => Some(("lines_added", "lines_removed")),
+            EventKind::PrOpened | EventKind::PrMerged => Some(("additions", "deletions")),
+            _ => None,
+        };
+        let branch_kind = matches!(ev.kind, EventKind::Commit | EventKind::MergeConflictResolved | EventKind::Push);
+        (self.message.is_none() && self.message_length.is_none() || text("message"))
+            && (self.title.is_none() || text("title"))
+            && (self.hash.is_none() && self.hash_palindrome.is_none() || text("hash"))
+            && (self.branch.is_none() || branch_kind && text("branch"))
+            && (self.repo.is_none() || ev.repo.is_some())
+            && (!self.wants_files() || data["files"].is_array())
+            && (self.lines.is_none() || lines_keys.is_some_and(|(a, r)| num(a) && num(r)))
+            && (self.session_minutes.is_none() || num("session_minutes"))
+            && (self.chain.is_none() || num("chain"))
+            && (self.quest.is_none() || text("quest_id"))
+            && (self.open_sessions.is_none() || num("open_sessions"))
+            && (self.pr_open_minutes.is_none()
+                || data_time(ev, "created_at").is_some() && data_time(ev, "merged_at").is_some())
+            && self.not.as_ref().is_none_or(|n| n.has_fields(ev))
+    }
+
     pub fn matches(&self, ev: &Event, tz: FixedOffset) -> bool {
         let data = &ev.data;
         let text = |k: &str| data[k].as_str();
@@ -254,12 +358,7 @@ impl Filter {
                 return false;
             }
         }
-        let wants_files = self.files_any.is_some()
-            || self.files_only.is_some()
-            || self.min_files.is_some()
-            || self.max_files.is_some()
-            || self.min_extensions.is_some();
-        if wants_files {
+        if self.wants_files() {
             if !data["files"].is_array() {
                 return false;
             }
@@ -366,23 +465,22 @@ impl Filter {
                 return false;
             }
         }
+        if let Some(n) = &self.not {
+            if !n.has_fields(ev) || n.matches(ev, tz) {
+                return false;
+            }
+        }
         true
     }
 
     /// Reject filters that can never match one of the rule's trigger kinds.
     pub fn kinds_ok(&self, kinds: &[EventKind]) -> Result<(), String> {
         use EventKind::*;
-        let commit_only = self.message.is_some()
-            || self.files_any.is_some()
-            || self.files_only.is_some()
-            || self.min_files.is_some()
-            || self.max_files.is_some()
-            || self.min_extensions.is_some()
-            || self.hash.is_some()
-            || self.hash_palindrome.is_some()
-            || self.message_length.is_some();
-        let checks: [(&str, bool, &[EventKind]); 7] = [
-            ("message/files/hash/message_length", commit_only, &[Commit]),
+        let commit_only =
+            self.message.is_some() || self.hash.is_some() || self.hash_palindrome.is_some() || self.message_length.is_some();
+        let checks: [(&str, bool, &[EventKind]); 8] = [
+            ("message/hash/message_length", commit_only, &[Commit]),
+            ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
             ("pr_open_minutes", self.pr_open_minutes.is_some(), &[PrMerged]),
             ("session_minutes", self.session_minutes.is_some(), &[ClaudeSessionEnd]),
@@ -396,6 +494,9 @@ impl Filter {
                     return Err(format!("filter `{name}` does not apply to `{}` events", k.as_str()));
                 }
             }
+        }
+        if let Some(n) = &self.not {
+            n.kinds_ok(kinds).map_err(|e| format!("`not`: {e}"))?;
         }
         Ok(())
     }
@@ -577,6 +678,61 @@ mod tests {
         assert!(filt("pr_open_minutes = {max = 5}").kinds_ok(&[EventKind::PrOpened]).is_err());
         assert!(filt("title = 'x'").kinds_ok(&[EventKind::PrOpened, EventKind::PrMerged]).is_ok());
         assert!(Filter::default().kinds_ok(&[EventKind::ReviewSubmitted]).is_ok());
+    }
+
+    fn with_files(kind: EventKind, ps: &[&str]) -> Event {
+        ev(kind, "2026-01-05T12:00:00Z", json!({"files": ps.iter().map(|p| json!({"path": p})).collect::<Vec<_>>()}))
+    }
+
+    const UNTESTED: &str = "files_any = ['src/**']
+not = { files_any = ['tests/**', '*.test.*'] }";
+
+    #[test]
+    fn not_inverts_the_inner_filter() {
+        let f = filt(UNTESTED);
+        assert!(f.matches(&with_files(EventKind::Commit, &["src/a.rs"]), utc()));
+        assert!(!f.matches(&with_files(EventKind::Commit, &["src/a.rs", "tests/a.rs"]), utc()));
+        assert!(!f.matches(&with_files(EventKind::Commit, &["src/a.rs", "web/b.test.ts"]), utc()));
+        assert!(!f.matches(&with_files(EventKind::Commit, &["docs/a.md"]), utc()));
+        assert!(f.matches(&with_files(EventKind::PrOpened, &["src/a.rs"]), utc()));
+        assert!(!f.matches(&with_files(EventKind::PrMerged, &["src/a.rs", "tests/a.rs"]), utc()));
+        let pr = |title: &str| ev(EventKind::PrOpened, "2026-01-05T12:00:00Z", json!({"title": title}));
+        let not_wip = filt("not = { title = '^wip' }");
+        assert!(not_wip.matches(&pr("Add x"), utc()));
+        assert!(!not_wip.matches(&pr("WIP x"), utc()));
+        // 2026-01-05 is a Monday.
+        assert!(!filt("not = { weekdays = ['mon'] }").matches(&commit(json!({})), utc()));
+        assert!(filt("not = { weekdays = ['tue'] }").matches(&commit(json!({})), utc()));
+    }
+
+    #[test]
+    fn not_never_matches_missing_fields() {
+        let f = filt("not = { files_any = ['tests/**'] }");
+        assert!(!f.matches(&commit(json!({})), utc()));
+        assert!(f.matches(&commit(json!({"files": []})), utc()));
+        assert!(!filt("not = { title = 'x' }").matches(&commit(json!({})), utc()));
+        let push = ev(EventKind::Push, "2026-01-05T12:00:00Z", json!({}));
+        assert!(!filt("not = { lines = { min = 10 } }").matches(&push, utc()));
+        assert!(!filt("not = { branch = ['main'] }").matches(&push, utc()));
+        // `not not` is the filter again, and still needs its fields.
+        let twice = filt("not = { not = { title = 'x' } }");
+        let pr = |data: Value| ev(EventKind::PrOpened, "2026-01-05T12:00:00Z", data);
+        assert!(twice.matches(&pr(json!({"title": "x"})), utc()));
+        assert!(!twice.matches(&pr(json!({"title": "y"})), utc()));
+        assert!(!twice.matches(&pr(json!({})), utc()));
+    }
+
+    #[test]
+    fn not_is_validated() {
+        let err = |src: &str| Filter::try_from(toml::from_str::<RawFilter>(src).unwrap()).unwrap_err();
+        assert!(err("not = {}").contains("`not` is empty"));
+        assert!(err("not = { not = {} }").starts_with("`not`: `not` is empty"));
+        assert!(err("not = { files_any = ['['] }").starts_with("`not`: bad"));
+        assert!(toml::from_str::<RawFilter>("not = { bogus = 1 }").is_err());
+        let kinds = filt("not = { message = 'x' }").kinds_ok(&[EventKind::PrOpened]).unwrap_err();
+        assert!(kinds.starts_with("`not`: filter `message"), "{kinds}");
+        assert!(filt(UNTESTED).kinds_ok(&[EventKind::Commit, EventKind::PrOpened, EventKind::PrMerged]).is_ok());
+        assert!(filt(UNTESTED).kinds_ok(&[EventKind::Push]).is_err());
     }
 
     #[test]

@@ -53,7 +53,7 @@ Unknown fields are a load error, so a typo is reported rather than silently igno
 | `commit` | git hook | `message`, `hash`, `branch`, `files` (`path`, `added`, `removed`), `lines_added`, `lines_removed`, `github_repo` |
 | `merge_conflict_resolved` | git hook | `hash`, `branch`, `files` (`path`), `file_count`, `github_repo` |
 | `push` | git hook | `branch`, `remote`, `github_repo` |
-| `pr_opened` | GitHub | `number`, `title`, `url`, `additions`, `deletions`, `created_at` |
+| `pr_opened` | GitHub | `number`, `title`, `url`, `additions`, `deletions`, `created_at`, `files` (`path`, `added`, `removed`; left out when the PR changes more than 100 files) |
 | `pr_merged` | GitHub | as `pr_opened`, plus `merged_at` |
 | `review_submitted` | GitHub | `url` (of the PR) |
 | `claude_session_start` | Claude Code hook | `session_id`, `open_sessions` |
@@ -79,10 +79,10 @@ A filter that can never match one of the rule's `trigger` kinds is a load error 
 | `hash_palindrome` | integer N | `commit` | the first N hash characters read the same backwards |
 | `branch` | list of globs | `commit`, `merge_conflict_resolved`, `push` (never matches other kinds) | the branch matches one glob. A glob starting with `!` excludes instead: the branch must match none of those and, if there are any plain globs, one of them (`["!main", "!master"]` is any other branch) |
 | `repo` | list of globs | any | the repo matches one glob (local path with `/` separators for git events, `owner/name` for GitHub events) |
-| `files_any` | list of globs | `commit` | at least one changed file matches |
-| `files_only` | list of globs | `commit` | there is at least one file and every one matches |
-| `min_files` / `max_files` | integer | `commit` | the number of changed files is within the bound |
-| `min_extensions` | integer | `commit` | the changed files have at least this many distinct extensions |
+| `files_any` | list of globs | `commit`, `pr_opened`, `pr_merged` | at least one changed file matches |
+| `files_only` | list of globs | `commit`, `pr_opened`, `pr_merged` | there is at least one file and every one matches |
+| `min_files` / `max_files` | integer | `commit`, `pr_opened`, `pr_merged` | the number of changed files is within the bound |
+| `min_extensions` | integer | `commit`, `pr_opened`, `pr_merged` | the changed files have at least this many distinct extensions |
 | `lines` | `{ min, max, min_delete_ratio }` | `commit`, `pr_opened`, `pr_merged` (never matches other kinds) | lines added plus removed is within `min`..`max`, and removed / total is at least `min_delete_ratio` (needs at least one line). Events without line counts never match. |
 | `message_length` | `{ min, max }` | `commit` | the message's character count is within the range |
 | `weekdays` | list of `"mon"`..`"sun"` | any | the local weekday is listed |
@@ -94,8 +94,9 @@ A filter that can never match one of the rule's `trigger` kinds is a load error 
 | `open_sessions` | `{ min }` | `claude_session_start` | at least this many Claude sessions are open, this one included |
 | `chain` | `{ min, max }` | `quest_completed` | the chain level reached is within the range |
 | `quest` | list of globs | `quest_completed`, `quest_failed` | the quest id matches one of the globs |
+| `not` | a filter table | as its inner filters | the inner filter does **not** match. It takes the same fields as `filter` (`not = { files_any = ["tests/*"] }` is "touches no tests") and is checked against the trigger kinds the same way. An event missing a field the inner filter reads matches neither: "touches no tests" never matches an event without a file list. |
 
-The `files` filters (`files_any`, `files_only`, `min_files`, `max_files`, `min_extensions`) never match an event that has no file list.
+The `files` filters (`files_any`, `files_only`, `min_files`, `max_files`, `min_extensions`) never match an event that has no file list. PR events only have one when GitHub returned every file (100 or fewer), and the list is what the PR held when the app first saw it: at the first poll after it opened for `pr_opened`, and after it merged for `pr_merged`.
 
 ## Counters
 
