@@ -143,7 +143,10 @@
       const done = s.have >= s.need;
       const dot = document.createElement("i");
       const li = document.createElement("li");
-      li.textContent = s.need > 1 ? s.label + " " + Math.min(s.have, s.need) + "/" + s.need : s.label;
+      // A counted step's label ends in " ×N" (the offer's goal line); the card shows have/N instead.
+      const suffix = " ×" + s.need;
+      const base = s.need > 1 && s.label.endsWith(suffix) ? s.label.slice(0, -suffix.length) : s.label;
+      li.textContent = s.need > 1 ? base + " " + Math.min(s.have, s.need) + "/" + s.need : base;
       if (done) { dot.className = "done"; li.className = "done"; }
       else if (next) { li.className = "next"; next = false; }
       dots.appendChild(dot);
