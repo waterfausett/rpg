@@ -17,6 +17,9 @@ pub struct Skill {
     pub name: String,
     pub xp: u64,
     pub events: Vec<EventKind>,
+    /// The `globs` and `repos` patterns as written, for display.
+    pub glob_patterns: Option<Vec<String>>,
+    pub repo_patterns: Option<Vec<String>>,
     globs: Option<GlobSet>,
     repos: Option<GlobSet>,
 }
@@ -60,8 +63,10 @@ pub fn parse_skill(text: &str) -> Result<Skill, String> {
     }
     Ok(Skill {
         xp: r.xp.unwrap_or(DEFAULT_SKILL_XP),
-        globs: glob_set("globs", r.globs)?,
-        repos: glob_set("repos", r.repos)?,
+        globs: glob_set("globs", r.globs.clone())?,
+        repos: glob_set("repos", r.repos.clone())?,
+        glob_patterns: r.globs,
+        repo_patterns: r.repos,
         id: r.id,
         name: r.name,
         events,
@@ -147,6 +152,7 @@ globs = ["*.ts", "*.tsx"]
     fn globs_match_any_file_in_any_folder() {
         let s = parse_skill(TS).unwrap();
         assert_eq!((s.xp, s.events.clone()), (DEFAULT_SKILL_XP, vec![EventKind::Commit]));
+        assert_eq!((s.glob_patterns.clone(), s.repo_patterns.clone()), (Some(vec!["*.ts".into(), "*.tsx".into()]), None));
         assert!(s.matches(&commit("C:/w/app", &["README.md", "src/ui/App.TSX"])));
         assert!(!s.matches(&commit("C:/w/app", &["README.md", "src/main.rs"])));
         assert!(!s.matches(&commit("C:/w/app", &[])));

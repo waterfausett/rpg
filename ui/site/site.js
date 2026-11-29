@@ -110,15 +110,26 @@
     renderSkills(c.skills || []);
   }
 
+  // One skill row can be open at a time; its detail is cached so the 5s refresh doesn't flicker.
+  let openSkill = null;
+  const skillCache = {};
+
   function renderSkills(skills) {
     const list = $("skills");
+    const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.skill : null;
     list.replaceChildren();
     if (!skills.length) {
       list.appendChild(el("li", "empty", "No skills yet. They grow from what you commit, review and ship."));
       return;
     }
+    if (openSkill && !skills.some((s) => s.id === openSkill)) openSkill = null;
     skills.forEach((s) => {
-      const li = el("li");
+      const open = s.id === openSkill;
+      const li = el("li", "srow" + (open ? " open" : ""));
+      li.dataset.skill = s.id;
+      li.tabIndex = 0;
+      li.setAttribute("role", "button");
+      li.setAttribute("aria-expanded", String(open));
       li.appendChild(el("span", "sname", s.name));
       li.appendChild(el("span", "slvl", "Lv " + s.level));
       const bar = el("div", "sbar");
@@ -131,8 +142,132 @@
       const xp = el("span", "sxp", s.xp.toLocaleString() + " exp");
       xp.title = s.into_level + " / " + s.level_span + " to Lv " + (s.level + 1) + (s.last_at ? " · last " + ago(s.last_at) : "");
       li.appendChild(xp);
+      const toggle = () => {
+        openSkill = open ? null : s.id;
+        renderSkills(skills);
+      };
+      li.addEventListener("click", toggle);
+      li.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); }
+      });
       list.appendChild(li);
+      if (open) {
+        const detail = el("li", "sdetail");
+        list.appendChild(detail);
+        if (skillCache[s.id]) skillDetail(detail, skillCache[s.id]);
+        else detail.appendChild(el("span", "empty", "Loading…"));
+        api("/api/skills/" + encodeURIComponent(s.id)).then((d) => {
+          skillCache[s.id] = d;
+          if (detail.isConnected) skillDetail(detail, d);
+        }).catch((e) => console.error(e));
+      }
+      if (focused === s.id) li.focus();
     });
+  }
+
+  const EVENT_PHRASES = {
+    commit: "commit", push: "push", pr_opened: "opened PR", pr_merged: "merged PR", review_submitted: "review",
+    merge_conflict_resolved: "resolved merge conflict", claude_session_start: "Claude session start", claude_session_end: "Claude session",
+  };
+
+  // "+10 exp per commit touching *.rs in repos matching **/rpg", patterns as code.
+  function earnedLine(earned) {
+    const p = el("p", "searned");
+    if (!earned) {
+      p.textContent = "This skill's file was removed. Its history stays.";
+      return p;
+    }
+    const patterns = (lead, list) => {
+      p.appendChild(document.createTextNode(lead));
+      list.forEach((g, i) => {
+        if (i) p.appendChild(document.createTextNode(", "));
+        p.appendChild(el("code", null, g));
+      });
+    };
+    p.appendChild(el("b", null, "+" + num(earned.xp) + " exp"));
+    p.appendChild(document.createTextNode(" per " + earned.events.map((k) => EVENT_PHRASES[k] || k).join(" or ")));
+    if (earned.globs) patterns(" touching ", earned.globs);
+    if (earned.repos) patterns(" in repos matching ", earned.repos);
+    return p;
+  }
+
+  function section(title) {
+    const sec = el("div", "ssec");
+    sec.appendChild(el("h4", null, title));
+    return sec;
+  }
+
+  // XP per week, oldest first; the last bar is the current week.
+  function activity(weekly) {
+    const sec = section("Last " + weekly.length + " weeks");
+    const max = Math.max(...weekly, 0);
+    const bars = el("div", "sweeks");
+    weekly.forEach((xp, i) => {
+      const ago = weekly.length - 1 - i;
+      const b = el("span", "sweek" + (xp ? "" : " none"));
+      b.style.height = (max ? Math.max(6, (xp / max) * 100) : 6) + "%";
+      b.title = (ago === 0 ? "This week" : ago === 1 ? "Last week" : ago + " weeks ago") + ": " + num(xp) + " exp";
+      bars.appendChild(b);
+    });
+    sec.appendChild(bars);
+    const total = weekly.reduce((a, b) => a + b, 0);
+    sec.appendChild(el("div", "snote", total ? num(total) + " exp in this stretch" : "Quiet lately."));
+    return sec;
+  }
+
+  function topRepos(repos) {
+    const sec = section("Trained in");
+    if (!repos.length) {
+      sec.appendChild(el("div", "snote", "No repos yet."));
+      return sec;
+    }
+    const ul = el("ul", "srepos");
+    repos.forEach((r) => {
+      const li = el("li");
+      const name = el("span", "srepo", repoName(r.repo));
+      name.title = r.repo;
+      li.appendChild(name);
+      li.appendChild(el("span", "sxp", num(r.xp) + " exp"));
+      ul.appendChild(li);
+    });
+    sec.appendChild(ul);
+    return sec;
+  }
+
+  // A skill_level ladder: the tier reached, and the next step's level.
+  function ladderLine(a, level) {
+    const steps = a.steps || [];
+    const reached = steps.filter((s) => s.unlocked).pop();
+    const next = steps.find((s) => !s.unlocked);
+    const name = a.name.indexOf(":") > 0 ? a.name.slice(0, a.name.indexOf(":")) : "Skill ladder";
+    const row = el("div", "sladder");
+    const t = reached ? reached.tier : next ? next.tier : a.tier;
+    row.style.setProperty("--tier", tierVar(t));
+    row.appendChild(el("span", "stier" + (reached ? "" : " locked"), reached ? cap(reached.tier) : "Unranked"));
+    let text;
+    if (!next) text = name + " complete";
+    else if (typeof next.at === "number") {
+      const left = Math.max(0, next.at - level);
+      text = cap(next.tier) + " at Lv " + next.at + " · " + left + (left === 1 ? " level" : " levels") + " to go";
+    } else text = cap(next.tier) + " next";
+    const label = el("span", "snote", text);
+    label.title = a.name;
+    row.appendChild(label);
+    return row;
+  }
+
+  function skillDetail(box, d) {
+    box.replaceChildren();
+    box.appendChild(earnedLine(d.earned));
+    const grid = el("div", "sgrid");
+    grid.appendChild(activity(d.weekly || []));
+    grid.appendChild(topRepos(d.repos || []));
+    if ((d.ladders || []).length) {
+      const sec = section("Rank");
+      d.ladders.forEach((a) => sec.appendChild(ladderLine(a, d.level)));
+      grid.appendChild(sec);
+    }
+    box.appendChild(grid);
   }
 
   const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
