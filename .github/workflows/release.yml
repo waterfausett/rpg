@@ -1,29 +1,49 @@
 # Push a `v*` tag matching [workspace.package] version in Cargo.toml to publish a release.
 # The app's updater reads latest.json from the newest published release.
+# A pull request that touches the release setup runs the builds as a dry run (no release).
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - crates/rpg-app/tauri.conf.json
+      - crates/rpg-app/tauri.release.conf.json
 
 permissions:
   contents: write
 
 jobs:
-  release:
-    runs-on: windows-latest
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            targets: ""
+            args: ""
+          # One universal (Apple Silicon + Intel) app, ad-hoc signed and not notarized.
+          - os: macos-latest
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@v2
 
-      - name: Tag must match the Cargo.toml version
+      - name: Version
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rpg-app") | .version')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_REF" == refs/tags/* && "v$version" != "$GITHUB_REF_NAME" ]]; then
             echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
             exit 1
           fi
@@ -41,26 +61,65 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        run: cargo tauri build --config tauri.release.conf.json
+        run: cargo tauri build --config tauri.release.conf.json ${{ matrix.args }}
+
+      - name: Collect installers
+        run: |
+          set -euo pipefail
+          shopt -s failglob
+          v=$VERSION
+          mkdir dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            b=target/release/bundle
+            cp "$b/nsis/rpg_${v}_x64-setup.exe"{,.sig} "$b/msi/rpg_${v}_x64_en-US.msi"{,.sig} dist/
+          else
+            b=target/universal-apple-darwin/release/bundle
+            cp "$b"/dmg/*.dmg dist/
+            # The updater bundle is plain `rpg.app.tar.gz`: give it the version.
+            cp "$b/macos/rpg.app.tar.gz" "dist/rpg_${v}_universal.app.tar.gz"
+            cp "$b/macos/rpg.app.tar.gz.sig" "dist/rpg_${v}_universal.app.tar.gz.sig"
+          fi
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ runner.os }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installers-*
+          path: dist
+          merge-multiple: true
 
       - name: Write latest.json
         run: |
+          set -euo pipefail
           v=${GITHUB_REF_NAME#v}
           base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
-          nsis="target/release/bundle/nsis/rpg_${v}_x64-setup.exe"
-          msi="target/release/bundle/msi/rpg_${v}_x64_en-US.msi"
+          nsis="dist/rpg_${v}_x64-setup.exe"
+          msi="dist/rpg_${v}_x64_en-US.msi"
+          mac="dist/rpg_${v}_universal.app.tar.gz"
           jq -n \
             --arg version "$v" \
             --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg notes "https://github.com/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME" \
             --arg nsis_url "$base/$(basename "$nsis")" --rawfile nsis_sig "$nsis.sig" \
             --arg msi_url "$base/$(basename "$msi")" --rawfile msi_sig "$msi.sig" \
+            --arg mac_url "$base/$(basename "$mac")" --rawfile mac_sig "$mac.sig" \
             '{version: $version, pub_date: $date, notes: $notes, platforms: {
                 "windows-x86_64":      {url: $nsis_url, signature: $nsis_sig},
                 "windows-x86_64-nsis": {url: $nsis_url, signature: $nsis_sig},
-                "windows-x86_64-msi":  {url: $msi_url,  signature: $msi_sig}}}' > latest.json
-          cat latest.json
-          echo "ASSETS=$nsis $nsis.sig $msi $msi.sig latest.json" >> "$GITHUB_ENV"
+                "windows-x86_64-msi":  {url: $msi_url,  signature: $msi_sig},
+                "darwin-aarch64":      {url: $mac_url,  signature: $mac_sig},
+                "darwin-x86_64":       {url: $mac_url,  signature: $mac_sig}}}' > dist/latest.json
+          cat dist/latest.json
 
       # Draft first and publish once every file is up, so `releases/latest` never lacks
       # latest.json.
@@ -68,5 +127,5 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --draft --title "rpg $GITHUB_REF_NAME" --generate-notes $ASSETS
-          gh release edit "$GITHUB_REF_NAME" --draft=false
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "rpg $GITHUB_REF_NAME" --generate-notes dist/*
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
