@@ -298,7 +298,9 @@
         tickPill();
       }
     } else {
-      pill.el.classList.remove("checking");
+      // Leaving "checking" narrows the pill: report the size once it has settled, not every frame.
+      const p = pill;
+      if (p.el.classList.contains("checking")) settle(p, () => p.el.classList.remove("checking"));
       endPill(q);
     }
     reportRect();

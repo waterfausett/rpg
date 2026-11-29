@@ -82,6 +82,7 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 - [ ] Clicking the pill widens it into the card (steps ✓ and ▸, a draining bar, the exp and "chain ×M at stake"). Clicking it again closes it.
 - [ ] Opening the card: it never draws cut off, and the exp toasts move up with it. Closing: they ease back down once it has closed.
 - [ ] Click the pill open and shut twice quickly: it ends closed, and clicks just above it pass through again.
+- [ ] The first time the card opens, the pill's bottom-right corner stays put (no one-frame jump up or left).
 - [ ] A quest that ends or is replaced with the card open: the card closes, the pill fades, and nothing catches clicks afterwards.
 - [ ] On a 150% display: the pill sits 16px from the work area's corner and nothing is cut off.
 - [ ] Clicking anywhere else (the desktop or another app) collapses the card, and the terminal gets keyboard focus back after you click into it.
@@ -89,6 +90,7 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 - [ ] Completing a step fills its dot and moves ▸ to the next step. A counted step shows its progress in the card (`Commit 1/2`).
 - [ ] Under 2 minutes left, the pill pulses red.
 - [ ] A GitHub step still open at the deadline shows "checking GitHub…" instead of the time (the pill widens and drops its dots so the name stays readable), then the quest resolves.
+- [ ] When a "checking GitHub…" pill resolves, it narrows smoothly and the space it gave up passes clicks through again.
 - [ ] Complete a quest (ideally at gold, platinum and legendary): the pill takes the tier's color, border and glow (a sweep from platinum, a gradient border from legendary) and reads "Quest complete! +N". It fades after about 3.5 s, then clicks pass through everywhere. Any level-up or achievement it caused announces as usual.
 - [ ] Let one expire: the pill turns grey with a struck-through `0:00`, shakes, reads "Quest failed · chain lost" and fades.
 - [ ] With reduced motion: no pop or shake, the hurry state is a steady red glow, and pills fade out.

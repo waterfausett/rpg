@@ -1164,6 +1164,15 @@ fallback = "LADDER"
     }
 
     #[test]
+    fn pill_size_changes_settle_before_reporting() {
+        // Every class change that animates the pill's width goes through `settle` (or `growThen`),
+        // so the window resizes once at the end, not on every frame of the transition.
+        let js = include_str!("../../../ui/overlay/overlay.js");
+        let bare = js.lines().filter(|l| l.contains("classList.remove(\"checking\")") && !l.contains("settle(")).count();
+        assert_eq!(bare, 0, "a `checking` removal outside settle() resizes the pill window every frame");
+    }
+
+    #[test]
     fn pill_rect_report_may_be_null() {
         assert_eq!(serde_json::from_str::<Option<Rect>>("null").unwrap(), None);
         let r = serde_json::from_str::<Option<Rect>>(r#"{"x":1,"y":2.5,"w":3,"h":4}"#).unwrap();
