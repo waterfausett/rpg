@@ -1,6 +1,6 @@
-//! The overlay: a corner window for "+N exp" toasts and the quest timer pill, and a
-//! top-center window for the Gold Banner. Drives the `Presenter` and resolves banner
-//! flavor text lazily.
+//! The overlay: a click-through corner window for "+N exp" toasts, a small window just for
+//! the quest timer pill in the same corner, and a top-center window for the Gold Banner.
+//! Drives the `Presenter` and resolves banner flavor text lazily.
 use crate::presenter::{Banner, BannerKind, Presenter, Toast};
 use crate::runtime::{local_offset, log, panic_message, AppState, OutcomeSink, Runtime};
 use crate::tray::Toggles;
@@ -20,7 +20,11 @@ use tauri::{AppHandle, Emitter, Listener, Manager, PhysicalPosition, WebviewUrl,
 
 const TOAST: &str = "toast";
 const BANNER: &str = "banner";
+const PILL: &str = "pill";
 const TOAST_SIZE: (f64, f64) = (360.0, 400.0);
+/// The closed pill (270x34) plus `PILL_MARGIN` all round: the pill window's size until the
+/// page reports the real one.
+const PILL_SIZE: (f64, f64) = (286.0, 50.0);
 /// The banner frame is 540 wide and grows with its text from 200 to 320 tall (CSS
 /// `min-height` / `max-height`); the window fits the tallest frame plus BANNER_INSET on every
 /// side so the tier glow (up to 32px, plus the flash) is not cut off at the window edge.
@@ -33,15 +37,15 @@ const BANNER_INSET: f64 = 40.0;
 const _: () = assert!(BANNER_INSET >= 32.0);
 /// Where the banner frame's top sits below the top of the work area.
 const BANNER_TOP: f64 = 42.0;
-/// While a banner shows, how often to check whether the cursor is over its frame.
+/// While a banner shows, how often to check whether the cursor is over its frame. (The quest
+/// pill needs no poll: it has its own window, which always catches the mouse.)
 const CLICK_POLL: Duration = Duration::from_millis(40);
 /// Margin from the screen edge, in logical pixels.
 const MARGIN: f64 = 16.0;
 /// Room around the quest pill in its window, for its glow and animations. Must match the
 /// `.pillbox` `right` / `bottom` in `ui/overlay/overlay.css`.
 const PILL_MARGIN: f64 = 8.0;
-/// Hide the toast window this long after the last toast (pills fade over 3s),
-/// unless the quest pill is up.
+/// Hide the toast window this long after the last toast (pills fade over 3s).
 const TOAST_HIDE_AFTER: Duration = Duration::from_millis(3600);
 /// If the banner page never reports `banner-done` (it does after ~8s), move on anyway.
 /// While the pointer rests on the banner the deadline keeps sliding forward.
@@ -119,11 +123,19 @@ struct StepPayload {
 }
 
 /// Where a page drew the quest pill (`quest-pill-rect`) or the banner frame (`banner-rect`),
-/// in CSS pixels from the window's top-left.
+/// in CSS pixels from the window's top-left. The pill window uses only its size.
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
 struct Rect {
     x: f64,
     y: f64,
+    w: f64,
+    h: f64,
+}
+
+/// Sent to the pill page (`quest-pill-sized`) once its window fits a reported size, so it
+/// can start an animation that needs the room.
+#[derive(Serialize, Clone)]
+struct PillSized {
     w: f64,
     h: f64,
 }
@@ -172,17 +184,16 @@ struct Flow {
     presenter: Presenter,
     toast_ready: bool,
     banner_ready: bool,
+    pill_ready: bool,
     current: Option<Current>,
     next_id: u64,
     /// When the last toast batch showed; the window hides `TOAST_HIDE_AFTER` later.
     last_toast: Option<Instant>,
     /// The latest quest update, from the first one until the page reports its pill gone
-    /// after an ending (completed / failed / cancelled). While set, the toast window stays up.
+    /// after an ending (completed / failed / cancelled). While set, the pill window stays up.
     quest: Option<QuestPayload>,
     /// The pill's last reported rect (`None`: no pill on the page).
     pill_rect: Option<Rect>,
-    /// The thread that lets clicks reach the pill is running.
-    pill_polling: bool,
     /// The pointer is on the current banner (it stays up while this is set).
     banner_hovered: bool,
     /// The current banner's frame, as its page last reported it (`None`: not yet).
@@ -194,12 +205,9 @@ impl Flow {
         self.current.as_ref().map(|c| c.id)
     }
 
-    /// Whether the toast window may hide now: no quest pill and no recent toast.
+    /// Whether the toast window may hide now: no recent toast.
     fn toasts_idle(&self, now: Instant) -> bool {
-        match self.last_toast {
-            Some(t) => should_hide_toasts(self.quest.is_some(), t, now),
-            None => self.quest.is_none(),
-        }
+        self.last_toast.is_none_or(|t| should_hide_toasts(t, now))
     }
 
     /// End the current banner without requeueing it (it is off screen or about to be hidden).
@@ -238,15 +246,22 @@ impl OverlaySink {
                 match p.window.as_str() {
                     TOAST => f.toast_ready = true,
                     BANNER => f.banner_ready = true,
+                    PILL => f.pill_ready = true,
                     _ => return,
                 }
             }
             log(&i.state.paths, &format!("overlay {} ready", p.window));
-            if p.window == TOAST {
-                // A quest update that came before the page could listen (the startup re-show).
+            {
+                // What came before the page could listen (the startup re-show of a quest).
                 let f = i.flow();
-                if let Some(q) = f.quest.clone() {
-                    emit_quest(&i, q);
+                match p.window.as_str() {
+                    PILL => {
+                        if let Some(q) = f.quest.clone() {
+                            emit_quest(&i, q);
+                        }
+                    }
+                    TOAST => emit_pill_height(&i, f.pill_rect),
+                    _ => {}
                 }
             }
             pump(&i);
@@ -296,21 +311,25 @@ impl OverlaySink {
             }
         });
 
-        // The toast page reports the pill's rect after every layout change, `null` once it is gone.
+        // The pill page reports the pill's size when it settles, and ahead of a change that grows
+        // it; `null` once it is gone. The pill window follows it; the exp toasts stack above it.
         let i = inner.clone();
         app.listen_any("quest-pill-rect", move |e| {
             let Ok(rect) = serde_json::from_str::<Option<Rect>>(e.payload()) else { return };
             let mut f = i.flow();
             f.pill_rect = rect;
-            // Gone after its ending: the window may hide. (Gone while the latest update is
-            // live means a pill is being replaced; the new one reports in a moment.)
-            if rect.is_none() && f.quest.as_ref().is_some_and(|q| !is_live(q.status)) {
-                f.quest = None;
-                if f.toasts_idle(Instant::now()) {
-                    if let Some(w) = i.window(TOAST) {
+            emit_pill_height(&i, rect);
+            match rect {
+                Some(r) => fit_pill_window(&i, r),
+                // Gone after its ending: the window hides. (Gone while the latest update is
+                // live means a pill is being replaced; the new one reports in a moment.)
+                None if f.quest.as_ref().is_some_and(|q| !is_live(q.status)) => {
+                    f.quest = None;
+                    if let Some(w) = i.window(PILL) {
                         let _ = w.hide();
                     }
                 }
+                None => {}
             }
         });
 
@@ -319,7 +338,7 @@ impl OverlaySink {
         let i = inner.clone();
         app.listen_any("quest-card-open", move |e| {
             let Ok(p) = serde_json::from_str::<CardPayload>(e.payload()) else { return };
-            let Some(w) = i.window(TOAST) else { return };
+            let Some(w) = i.window(PILL) else { return };
             let _ = w.set_focusable(p.open);
             if p.open {
                 if let Err(e) = w.set_focus() {
@@ -333,6 +352,8 @@ impl OverlaySink {
         let toast = build_window(app, paths, TOAST, "overlay/toast.html", TOAST_SIZE)?;
         toast.set_ignore_cursor_events(true)?;
         build_window(app, paths, BANNER, "overlay/banner.html", BANNER_SIZE)?;
+        // Never click-through: it is only ever as big as the pill and its margin.
+        build_window(app, paths, PILL, "overlay/pill.html", PILL_SIZE)?;
         place_windows(app);
         Ok(OverlaySink(inner))
     }
@@ -408,23 +429,10 @@ impl OutcomeSink for OverlaySink {
     fn quest_update(&self, view: QuestView) {
         log(&self.0.state.paths, &format!("quest {} is {:?}", view.quest_id, view.status));
         let q = quest_payload(&view);
-        let start_poll = {
-            let mut f = self.0.flow();
-            f.quest = Some(q.clone());
-            if f.toast_ready {
-                emit_quest(&self.0, q);
-            }
-            let start = !f.pill_polling;
-            f.pill_polling = true;
-            start
-        };
-        if start_poll {
-            let i = self.0.clone();
-            let spawned = std::thread::Builder::new().name("rpg-pill-clicks".into()).spawn(move || pass_clicks_outside_pill(&i));
-            if let Err(e) = spawned {
-                log(&self.0.state.paths, &format!("pill click thread failed: {e}"));
-                self.0.flow().pill_polling = false;
-            }
+        let mut f = self.0.flow();
+        f.quest = Some(q.clone());
+        if f.pill_ready {
+            emit_quest(&self.0, q);
         }
     }
 
@@ -519,13 +527,18 @@ fn pill_bounds(area: Area, scale: f64, rect: &Rect) -> (i32, i32, u32, u32) {
     (cx - w as i32, cy - h as i32, w, h)
 }
 
-/// Toast bottom-right and banner top-center of the primary monitor's work area.
+/// Toast and pill bottom-right, banner top-center of the primary monitor's work area.
 fn place_windows(app: &AppHandle) {
     let Some((area, s)) = primary_area(app) else { return };
     let at = |x: f64, y: f64| PhysicalPosition::new(x.round() as i32, y.round() as i32);
     if let Some(w) = app.get_webview_window(TOAST) {
         let (cx, cy) = toast_corner(area, s);
         let _ = w.set_position(at(cx - TOAST_SIZE.0 * s, cy - TOAST_SIZE.1 * s));
+    }
+    if let Some(w) = app.get_webview_window(PILL) {
+        let closed = Rect { x: PILL_MARGIN, y: PILL_MARGIN, w: PILL_SIZE.0 - 2.0 * PILL_MARGIN, h: PILL_SIZE.1 - 2.0 * PILL_MARGIN };
+        let (x, y, _, _) = pill_bounds(area, s, &closed);
+        let _ = w.set_position(PhysicalPosition::new(x, y));
     }
     if let Some(w) = app.get_webview_window(BANNER) {
         let x = area.x + (area.w - BANNER_SIZE.0 * s) / 2.0;
@@ -579,7 +592,7 @@ fn show_toasts(inner: &Arc<Inner>, f: &mut Flow, toasts: Vec<Toast>) {
     let _ = std::thread::Builder::new().name("rpg-toast".into()).spawn(move || {
         std::thread::sleep(TOAST_HIDE_AFTER);
         let f = i.flow();
-        // A later batch has its own timer; a quest pill hides the window itself once gone.
+        // A later batch has its own timer.
         if f.toasts_idle(Instant::now()) {
             if let Some(w) = i.window(TOAST) {
                 let _ = w.hide();
@@ -589,9 +602,9 @@ fn show_toasts(inner: &Arc<Inner>, f: &mut Flow, toasts: Vec<Toast>) {
 }
 
 /// Whether the toast window should hide at `now`, given the last toast batch at
-/// `last_toast`: never while the quest pill is up, else once the toasts have faded.
-fn should_hide_toasts(quest_shown: bool, last_toast: Instant, now: Instant) -> bool {
-    !quest_shown && now.saturating_duration_since(last_toast) >= TOAST_HIDE_AFTER
+/// `last_toast`: once the toasts have faded.
+fn should_hide_toasts(last_toast: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(last_toast) >= TOAST_HIDE_AFTER
 }
 
 fn is_live(status: &str) -> bool {
@@ -617,53 +630,53 @@ fn quest_payload(v: &QuestView) -> QuestPayload {
     }
 }
 
-/// Show the toast window and send it the pill's state. Call with the flow lock held.
+/// Show the pill window and send it the pill's state. Call with the flow lock held.
 fn emit_quest(inner: &Inner, q: QuestPayload) {
-    if let Some(w) = inner.window(TOAST) {
+    if let Some(w) = inner.window(PILL) {
         let _ = w.show();
     }
-    if let Err(e) = inner.app.emit_to(TOAST, "quest", q) {
+    if let Err(e) = inner.app.emit_to(PILL, "quest", q) {
         log(&inner.state.paths, &format!("emitting quest failed: {e}"));
     }
 }
 
-/// Whether `cursor` is over `rect` (CSS pixels: the quest pill, or the banner frame) in a
-/// window at `win` (cursor and window in physical desktop pixels) on a display with `scale`.
+/// How far the exp toasts must clear the pill: its CSS height, `None` with no pill.
+fn pill_height(rect: Option<Rect>) -> Option<f64> {
+    rect.map(|r| r.h)
+}
+
+/// Tell the toast page the pill's height (`quest-pill-height`), so its stack starts above it.
+fn emit_pill_height(inner: &Inner, rect: Option<Rect>) {
+    if let Err(e) = inner.app.emit_to(TOAST, "quest-pill-height", pill_height(rect)) {
+        log(&inner.state.paths, &format!("emitting quest-pill-height failed: {e}"));
+    }
+}
+
+/// Fit the pill window to a pill of `rect`'s size, keeping its bottom-right corner, then tell
+/// the page (`quest-pill-sized`). On the main thread: moving a window belongs there, and the
+/// reply then goes out only once the window has its new size.
+fn fit_pill_window(inner: &Arc<Inner>, rect: Rect) {
+    let i = inner.clone();
+    let posted = inner.app.run_on_main_thread(move || {
+        let (Some(win), Some((area, scale))) = (i.window(PILL), primary_area(&i.app)) else { return };
+        let (x, y, w, h) = pill_bounds(area, scale, &rect);
+        if let Err(e) = platform::set_bounds(&win, x, y, w, h) {
+            log(&i.state.paths, &format!("sizing the pill window failed: {e:#}"));
+        }
+        if let Err(e) = i.app.emit_to(PILL, "quest-pill-sized", PillSized { w: rect.w, h: rect.h }) {
+            log(&i.state.paths, &format!("emitting quest-pill-sized failed: {e}"));
+        }
+    });
+    if let Err(e) = posted {
+        log(&inner.state.paths, &format!("posting the pill resize failed: {e}"));
+    }
+}
+
+/// Whether `cursor` is over `rect` (CSS pixels: the banner frame) in a window at `win`
+/// (cursor and window in physical desktop pixels) on a display with `scale`.
 fn over_rect(cursor: (f64, f64), win: (f64, f64), scale: f64, rect: &Rect) -> bool {
     let (x, y) = ((cursor.0 - win.0) / scale, (cursor.1 - win.1) / scale);
     (rect.x..rect.x + rect.w).contains(&x) && (rect.y..rect.y + rect.h).contains(&y)
-}
-
-/// While there is a quest pill, make the toast window catch the mouse only while the
-/// cursor is over the pill (exp pills and the empty rest keep passing clicks through).
-/// When the pill is gone, restore full click-through and stop.
-fn pass_clicks_outside_pill(inner: &Arc<Inner>) {
-    let Some((win, probe)) = inner.window(TOAST).and_then(|w| platform::PointerProbe::new(&w).map(|p| (w, p))) else {
-        inner.flow().pill_polling = false;
-        return;
-    };
-    let mut ignoring = None;
-    loop {
-        let rect = {
-            let mut f = inner.flow();
-            if f.quest.is_none() {
-                // Under the lock, so a new quest update either sees this thread running or starts another.
-                f.pill_polling = false;
-                let _ = win.set_ignore_cursor_events(true);
-                return;
-            }
-            f.pill_rect
-        };
-        let over = rect.is_some_and(|r| match probe.read() {
-            Some(p) => over_rect(p.cursor, p.window, p.scale, &r),
-            None => true, // can't tell: keep the pill clickable
-        });
-        if ignoring != Some(!over) {
-            let _ = win.set_ignore_cursor_events(!over);
-            ignoring = Some(!over);
-        }
-        std::thread::sleep(CLICK_POLL);
-    }
 }
 
 /// Runs on its own thread: resolve the text (may wait on the LLM), then, if
@@ -1041,30 +1054,32 @@ fallback = "LADDER"
     }
 
     #[test]
-    fn toast_window_stays_up_while_quest_active() {
+    fn toast_window_hides_on_its_own_timer() {
+        // The pill no longer lives in the toast window, so a quest doesn't hold it up.
         let t0 = Instant::now();
-        let later = |d: Duration| t0 + d;
-        assert!(!should_hide_toasts(true, t0, later(Duration::ZERO)));
-        assert!(!should_hide_toasts(true, t0, later(TOAST_HIDE_AFTER)));
-        assert!(!should_hide_toasts(true, t0, later(Duration::from_secs(3600))), "a quest pill keeps it up at any age");
-        assert!(!should_hide_toasts(false, t0, later(TOAST_HIDE_AFTER - Duration::from_millis(1))));
-        assert!(should_hide_toasts(false, t0, later(TOAST_HIDE_AFTER)));
-        assert!(should_hide_toasts(false, t0, later(Duration::from_secs(60))));
-        // A toast newer than `now` (clock skew between threads) never hides.
-        assert!(!should_hide_toasts(false, later(Duration::from_secs(1)), t0));
+        assert!(!should_hide_toasts(t0, t0 + TOAST_HIDE_AFTER - Duration::from_millis(1)));
+        assert!(should_hide_toasts(t0, t0 + TOAST_HIDE_AFTER));
+        assert!(should_hide_toasts(t0, t0 + Duration::from_secs(60)));
+        assert!(!should_hide_toasts(t0 + Duration::from_secs(1), t0), "a toast newer than now never hides");
     }
 
     #[test]
-    fn cursor_over_pill() {
-        // Window at (100, 50) on a 150% display; the pill at CSS (60, 350) 270x34
-        // spans physical x 190..595, y 575..626.
-        let rect = Rect { x: 60.0, y: 350.0, w: 270.0, h: 34.0 };
-        let over = |x, y| over_rect((x, y), (100.0, 50.0), 1.5, &rect);
-        assert!(over(190.0, 575.0) && over(594.0, 625.0) && over(400.0, 600.0));
-        assert!(!over(189.0, 600.0), "left of the pill");
-        assert!(!over(595.0, 600.0), "right of the pill");
-        assert!(!over(400.0, 574.0), "above the pill (the exp pills)");
-        assert!(!over(400.0, 626.0), "below the pill");
+    fn every_overlay_window_has_the_overlay_capability() {
+        let cap = include_str!("../capabilities/overlay.json");
+        for w in [TOAST, BANNER, PILL] {
+            assert!(cap.contains(&format!("\"{w}\"")), "{w} missing from capabilities/overlay.json");
+        }
+    }
+
+    #[test]
+    fn pill_size_fits_the_closed_pill() {
+        assert_eq!(PILL_SIZE, (270.0 + 2.0 * PILL_MARGIN, 34.0 + 2.0 * PILL_MARGIN));
+    }
+
+    #[test]
+    fn toast_ready_resends_pill_height() {
+        assert_eq!(pill_height(Some(Rect { x: 8.0, y: 8.0, w: 270.0, h: 34.0 })), Some(34.0));
+        assert_eq!(pill_height(None), None);
     }
 
     #[test]
