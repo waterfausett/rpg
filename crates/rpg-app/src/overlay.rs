@@ -607,7 +607,7 @@ fn over_rect(cursor: (f64, f64), win: (f64, f64), scale: f64, rect: &Rect) -> bo
 /// cursor is over the pill (exp pills and the empty rest keep passing clicks through).
 /// When the pill is gone, restore full click-through and stop.
 fn pass_clicks_outside_pill(inner: &Arc<Inner>) {
-    let Some(win) = inner.window(TOAST) else {
+    let Some((win, probe)) = inner.window(TOAST).and_then(|w| platform::PointerProbe::new(&w).map(|p| (w, p))) else {
         inner.flow().pill_polling = false;
         return;
     };
@@ -623,9 +623,9 @@ fn pass_clicks_outside_pill(inner: &Arc<Inner>) {
             }
             f.pill_rect
         };
-        let over = rect.is_some_and(|r| match (inner.app.cursor_position(), win.outer_position(), win.scale_factor()) {
-            (Ok(c), Ok(p), Ok(s)) => over_rect((c.x, c.y), (p.x as f64, p.y as f64), s, &r),
-            _ => true, // can't tell: keep the pill clickable
+        let over = rect.is_some_and(|r| match probe.read() {
+            Some(p) => over_rect(p.cursor, p.window, p.scale, &r),
+            None => true, // can't tell: keep the pill clickable
         });
         if ignoring != Some(!over) {
             let _ = win.set_ignore_cursor_events(!over);
@@ -717,12 +717,13 @@ fn show_banner(inner: &Arc<Inner>, id: u64, mut b: Banner) {
 /// mouse as a whole, so this follows the cursor and switches as it crosses the frame.
 fn pass_clicks_outside_banner(inner: &Arc<Inner>, id: u64) {
     let Some(win) = inner.window(BANNER) else { return };
+    let Some(probe) = platform::PointerProbe::new(&win) else { return };
     let mut ignoring = None;
     while inner.flow().current_id() == Some(id) {
         let frame = inner.flow().banner_rect.unwrap_or(BANNER_FRAME);
-        let over = match (inner.app.cursor_position(), win.outer_position(), win.scale_factor()) {
-            (Ok(c), Ok(p), Ok(s)) => over_rect((c.x, c.y), (p.x as f64, p.y as f64), s, &frame),
-            _ => true, // can't tell: keep the banner clickable
+        let over = match probe.read() {
+            Some(p) => over_rect(p.cursor, p.window, p.scale, &frame),
+            None => true, // can't tell: keep the banner clickable
         };
         if ignoring != Some(!over) {
             let _ = win.set_ignore_cursor_events(!over);
