@@ -258,7 +258,7 @@ mod tests {
         for f in STARTER_QUESTS.files() {
             assert!(p.quests().join(f.path().file_name().unwrap()).is_file());
         }
-        assert_eq!(STARTER_QUESTS.files().count(), 6);
+        assert_eq!(STARTER_QUESTS.files().count(), 7);
         std::fs::remove_file(p.quests().join("hot_streak.toml")).unwrap();
         p.ensure().unwrap();
         assert!(!p.quests().join("hot_streak.toml").exists());
@@ -395,10 +395,13 @@ mod tests {
     }
 
     #[test]
-    fn existing_quests_folder_writes_the_manifest_on_upgrade() {
+    fn existing_quests_folder_gains_trust_issues_on_upgrade() {
         let (_t, p) = setup();
         upgraded_install(&p);
+        assert!(!p.quests().join("trust_issues.toml").exists());
         p.ensure().unwrap();
+        let trust = STARTER_QUESTS.get_file("trust_issues.toml").unwrap().contents();
+        assert_eq!(std::fs::read(p.quests().join("trust_issues.toml")).unwrap(), trust);
         let mut names = quest_names();
         names.sort();
         for n in &names {
@@ -407,8 +410,8 @@ mod tests {
         assert_eq!(manifest_lines(&p.seeded_quests_manifest()), names);
     }
 
-    /// A starter shipped after the manifest-less 0.11.0 set reaches an existing install. Main's
-    /// starters all date from 0.11.0, so the test treats the last one as the new starter.
+    /// Any starter not in the seeded set reaches an existing install, with or without a manifest.
+    /// Here the last 0.11.0 starter stands in for one added later.
     #[test]
     fn new_starter_quest_reaches_an_existing_install() {
         let (_t, p) = setup();

@@ -4,7 +4,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-const QUERY: &str = "query($n: Int!) { viewer { login pullRequests(first:$n, orderBy:{field:UPDATED_AT, direction:DESC}) { nodes { id number title url createdAt mergedAt additions deletions repository { nameWithOwner } } } contributionsCollection { pullRequestReviewContributions(first:100) { nodes { occurredAt pullRequestReview { id } pullRequest { url repository { nameWithOwner } } } } } } }";
+const QUERY: &str = "query($n: Int!) { viewer { login pullRequests(first:$n, orderBy:{field:UPDATED_AT, direction:DESC}) { nodes { id number title url createdAt mergedAt additions deletions changedFiles files(first:100) { nodes { path additions deletions } } repository { nameWithOwner } } } contributionsCollection { pullRequestReviewContributions(first:100) { nodes { occurredAt pullRequestReview { id } pullRequest { url repository { nameWithOwner } } } } } } }";
 
 /// Ask GitHub (via the user's `gh` login) for recent PRs and review contributions.
 pub fn fetch(limit_prs: u32) -> Result<Value> {
@@ -38,6 +38,18 @@ fn ts(v: &Value, key: &str) -> Result<DateTime<Utc>> {
     Ok(DateTime::parse_from_rfc3339(s)?.with_timezone(&Utc))
 }
 
+/// The PR's changed files in the commit event's shape (`path`, `added`, `removed`). `None` when
+/// GitHub returned only part of the list (over 100 files), so file filters, and `not` on them,
+/// don't judge a PR on files they can't see.
+fn pr_files(pr: &Value) -> Option<Value> {
+    let nodes = pr["files"]["nodes"].as_array()?;
+    if pr["changedFiles"].as_u64() != Some(nodes.len() as u64) {
+        return None;
+    }
+    let files = nodes.iter().map(|f| json!({ "path": f["path"], "added": f["additions"], "removed": f["deletions"] }));
+    Some(Value::Array(files.collect()))
+}
+
 fn gh_event(id: String, kind: EventKind, ts: DateTime<Utc>, repo: Option<String>, backfill: bool, data: Value) -> Event {
     Event { id, kind, ts, source: Source::Github, repo, backfill, data }
 }
@@ -55,11 +67,14 @@ pub fn parse(json: &Value, backfill: bool) -> Result<Vec<Event>> {
     for pr in viewer["pullRequests"]["nodes"].as_array().into_iter().flatten() {
         let id = pr["id"].as_str().ok_or_else(|| anyhow!("PR without id"))?;
         let repo = pr["repository"]["nameWithOwner"].as_str().map(String::from);
-        let data = json!({
+        let mut data = json!({
             "number": pr["number"], "title": pr["title"], "url": pr["url"],
             "additions": pr["additions"], "deletions": pr["deletions"],
             "created_at": pr["createdAt"], "merged_at": pr["mergedAt"],
         });
+        if let Some(files) = pr_files(pr) {
+            data["files"] = files;
+        }
         events.push(gh_event(format!("gh:pr_opened:{id}"), EventKind::PrOpened, ts(pr, "createdAt")?, repo.clone(), backfill, data.clone()));
         if pr["mergedAt"].is_string() {
             events.push(gh_event(format!("gh:pr_merged:{id}"), EventKind::PrMerged, ts(pr, "mergedAt")?, repo, backfill, data));
@@ -128,6 +143,13 @@ mod tests {
         assert_eq!(evs[2].repo.as_deref(), Some("other/thing"));
         assert_eq!(evs[2].data["url"], "https://github.com/other/thing/pull/7");
         assert!(!parse(&v, false).unwrap()[0].backfill);
+        assert_eq!(evs[0].data["files"], serde_json::json!([
+            {"path": "src/widget.rs", "added": 100, "removed": 15},
+            {"path": "tests/widget.rs", "added": 20, "removed": 0},
+        ]));
+        assert_eq!(evs[1].data["files"], evs[0].data["files"]);
+        // PR_bbb changed 2 files but GitHub sent 1: no partial list.
+        assert!(evs[3].data.get("files").is_none());
     }
 
     #[test]

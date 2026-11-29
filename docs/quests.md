@@ -114,7 +114,7 @@ steps = [{ kind = "pr_merged", label = "Get it merged" }]
 fallback = "A PR sits open, circling the airfield. Merge it within two hours."
 ```
 
-The six starters (in `crates/rpg-core/assets/quests/`) are Hot Streak (bronze), Mop-Up Duty (silver), Review Bounty (silver), Ship It (Speedrun) (gold), Land the Plane (gold) and Friday Gambit (legendary).
+The seven starters (in `crates/rpg-core/assets/quests/`) are Hot Streak (bronze), Mop-Up Duty (silver), Review Bounty (silver), Ship It (Speedrun) (gold), Land the Plane (gold), Trust Issues (gold) and Friday Gambit (legendary). Trust Issues is offered for a PR that changes code but no tests, using a `not` filter, and completes when that PR merges with tests in it.
 
 ## `[quests]` config
 

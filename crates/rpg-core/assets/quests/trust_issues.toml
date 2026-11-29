@@ -1,0 +1,14 @@
+id = "trust_issues"
+name = "Trust Issues"
+tier = "gold"
+trigger = ["pr_opened"]
+# A PR that changes code but no tests. `*` crosses `/`, so `*.rs` is any Rust file.
+filter = { files_any = ["*.rs", "*.ts", "*.tsx", "*.js", "*.jsx", "*.py", "*.go", "*.java", "*.kt", "*.cs", "*.rb", "*.swift", "*.c", "*.cpp", "*.h"], not = { files_any = ["tests/*", "test/*", "*/tests/*", "*/test/*", "*/__tests__/*", "*_test.*", "*.test.*", "*.spec.*", "test_*.py", "*/test_*.py", "*Test.java", "*Tests.cs"] } }
+chance = 0.15
+cooldown_hours = 24
+minutes = 120
+same = "pr"
+steps = [{ kind = "pr_merged", filter = { files_any = ["tests/*", "test/*", "*/tests/*", "*/test/*", "*/__tests__/*", "*_test.*", "*.test.*", "*.spec.*", "test_*.py", "*/test_*.py", "*Test.java", "*Tests.cs"] }, label = "Merge it with tests" }]
+hint = "Opened a PR with no tests? Add some and merge it within two hours."
+fallback = "You opened a PR with code and no tests. Bold. Add tests and get it merged within two hours, before anyone notices."
+flavor = { type = "llm", prompt = "Rewrite this quest offer in the same snarky voice: \"{fallback}\". Use the concrete details. Context: {context}" }

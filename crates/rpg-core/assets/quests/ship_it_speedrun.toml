@@ -2,6 +2,7 @@ id = "ship_it_speedrun"
 name = "Ship It (Speedrun)"
 tier = "gold"
 trigger = ["commit"]
+filter = { branch = ["!main", "!master"] }
 chance = 0.04
 cooldown_hours = 24
 minutes = 15
