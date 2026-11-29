@@ -23,7 +23,7 @@ Quest files are TOML, like rules. This page is the format reference. For the eve
 
 ## Where quest files live
 
-`<config>/rules/quests/`. The folder is seeded with seven starter quests when it has no `*.toml` file, and reloaded when files change. Tray **Open rules folder** opens `rules/`, and `quests/` is inside it. As with rules: files load in filename order, unknown fields are errors, a bad file is skipped with a line in `rpg.log`, and on a duplicate `id` the first file wins.
+`<config>/rules/quests/`. Starter quests are seeded like starter rules: a starter added by a later version is copied in on upgrade, one you delete stays deleted (tracked in `<data>/seeded-quests.txt`), an existing file is never overwritten, and a folder with no `*.toml` file is reseeded in full. The folder is reloaded when files change. Tray **Open rules folder** opens `rules/`, and `quests/` is inside it. As with rules: files load in filename order, unknown fields are errors, a bad file is skipped with a line in `rpg.log`, and on a duplicate `id` the first file wins.
 
 ## File format
 
