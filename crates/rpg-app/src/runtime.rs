@@ -33,6 +33,9 @@ const FILE_AGE_CAP: usize = 50;
 const BACKFILL_KEY: &str = "github_backfill_done";
 const BACKFILL_PRS: u32 = 100;
 const LIVE_PRS: u32 = 30;
+/// Set once reviews have had their own backfill. Reviews used to come from GitHub's
+/// contributions, which left many out (#74), so a backfill that already ran may lack them.
+const REVIEWS_BACKFILL_KEY: &str = "github_reviews_backfill_done";
 /// How long a quest past its deadline waits for the early GitHub poll.
 const CHECK_CAP: chrono::Duration = chrono::Duration::seconds(30);
 /// Grace beyond `offer_seconds` before a pending offer the overlay never answered is dropped
@@ -680,10 +683,14 @@ fn process_loop(state: &AppState, sink: &dyn OutcomeSink, rx: &Receiver<Msg>, qu
 /// One GitHub poll: fetch, parse, and write events into the inbox (the single
 /// path into the engine). Backfill runs once, until `github_backfill_done` is set; it holds
 /// the RFC 3339 time backfill completed, and live events from before then count as backfill.
+/// Reviews fetch a backfill-sized batch once more, until `github_reviews_backfill_done` is set;
+/// the reviews from before the backfill completed count as backfill like everything else.
 fn poll_github(state: &AppState, tx: &Sender<Msg>) -> Result<usize> {
     let done = state.store.meta_get(BACKFILL_KEY)?;
     let backfill = done.is_none();
-    let json = github::fetch(if backfill { BACKFILL_PRS } else { LIVE_PRS })?;
+    let reviews_backfill = state.store.meta_get(REVIEWS_BACKFILL_KEY)?.is_none();
+    let prs = if backfill { BACKFILL_PRS } else { LIVE_PRS };
+    let json = github::fetch(prs, if backfill || reviews_backfill { BACKFILL_PRS } else { LIVE_PRS })?;
     let mut events = github::parse(&json, backfill)?;
     if let Some(raw) = done {
         let cutoff = github::parse_backfill_done(&raw).unwrap_or_else(|| {
@@ -699,6 +706,9 @@ fn poll_github(state: &AppState, tx: &Sender<Msg>) -> Result<usize> {
     }
     if backfill {
         let _ = tx.send(Msg::SetMeta(BACKFILL_KEY, chrono::Utc::now().to_rfc3339()));
+    }
+    if reviews_backfill {
+        let _ = tx.send(Msg::SetMeta(REVIEWS_BACKFILL_KEY, chrono::Utc::now().to_rfc3339()));
     }
     let _ = tx.send(Msg::Wake);
     Ok(events.len())
