@@ -20,6 +20,7 @@ use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -202,8 +203,9 @@ enum Msg {
     Wake,
     /// Set a meta key on the processing thread, outside any engine transaction.
     SetMeta(&'static str, String),
-    /// A GitHub poll finished (its events, if any, are already in the inbox).
-    Polled,
+    /// A GitHub poll finished (its events, if any, are already in the inbox). It started after
+    /// quest poke number `.0`, so it fetched after that poke was sent.
+    Polled(u64),
     /// The user answered offer `id`: accept (`true`) or pass.
     Answer(u64, bool),
     /// Offer `id` went away unanswered (not a pass).
@@ -252,22 +254,25 @@ pub(crate) struct QuestRuntime {
     checked: Option<i64>,
     /// When the running GitHub check started.
     checking_since: Option<DateTime<Utc>>,
-    /// A poll finished since the check started.
+    /// The poke that started the running check: only a poll that began after it counts.
+    check_poke: u64,
+    /// A poll that began after `check_poke` has finished.
     polled: bool,
-    /// Wake the GitHub poller now.
-    poke: Box<dyn Fn() + Send>,
+    /// Wake the GitHub poller now. Returns this poke's number (they count up from 1).
+    poke: Box<dyn Fn() -> u64 + Send>,
     /// Expiry failed (error or panic): don't try again before this. Logged once per streak.
     expire_retry_at: Option<DateTime<Utc>>,
 }
 
 impl QuestRuntime {
-    pub(crate) fn new(enabled: bool, poke: Box<dyn Fn() + Send>) -> QuestRuntime {
+    pub(crate) fn new(enabled: bool, poke: Box<dyn Fn() -> u64 + Send>) -> QuestRuntime {
         QuestRuntime {
             enabled,
             next_id: 0,
             pending: None,
             checked: None,
             checking_since: None,
+            check_poke: 0,
             polled: false,
             poke,
             expire_retry_at: None,
@@ -282,6 +287,10 @@ pub fn spawn(state: AppState, sink: Arc<dyn OutcomeSink>) -> Runtime {
     // The GitHub poller's wake channel: settings changes and quest pokes.
     let (poll_wake, poll_rx) = mpsc::channel::<()>();
     let poke_tx = poll_wake.clone();
+    // Quest pokes, counted, so a deadline check can tell a poll that started after its poke
+    // from one already running (which may have fetched before the deadline).
+    let pokes = Arc::new(AtomicU64::new(0));
+    let poke_count = pokes.clone();
     let cfg = read(&state.cfg);
 
     let wake = tx.clone();
@@ -292,7 +301,9 @@ pub fn spawn(state: AppState, sink: Arc<dyn OutcomeSink>) -> Runtime {
     let mut quest = QuestRuntime::new(
         cfg.quests.enabled,
         Box::new(move || {
+            let n = poke_count.fetch_add(1, Ordering::SeqCst) + 1;
             let _ = poke_tx.send(());
+            n
         }),
     );
     std::thread::Builder::new()
@@ -309,7 +320,7 @@ pub fn spawn(state: AppState, sink: Arc<dyn OutcomeSink>) -> Runtime {
     let ptx = tx.clone();
     std::thread::Builder::new()
         .name("rpg-github".into())
-        .spawn(move || poll_loop(&st, &ptx, &poll_rx))
+        .spawn(move || poll_loop(&st, &ptx, &poll_rx, &pokes))
         .expect("spawning github thread");
 
     let (rtx, rrx) = mpsc::channel::<()>();
@@ -456,7 +467,11 @@ fn handle(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, ms
                 log(&state.paths, &format!("meta_set {k} failed: {e:#}"));
             }
         }
-        Msg::Polled => quest.polled = true,
+        Msg::Polled(seen) => {
+            if quest.checking_since.is_some() && seen >= quest.check_poke {
+                quest.polled = true;
+            }
+        }
         Msg::Answer(id, yes) => answer(state, sink, quest, id, yes, now),
         Msg::DropOffer(id) => {
             if take_pending(quest, id).is_some() {
@@ -583,7 +598,7 @@ fn deadline_check_with(state: &AppState, sink: &dyn OutcomeSink, quest: &mut Que
         quest.polled = false;
         let checking = QuestView { status: QuestStatus::Checking, ..view };
         guarded(state, "quest update", || sink.quest_update(checking));
-        (quest.poke)();
+        quest.check_poke = (quest.poke)();
         return;
     }
     quest.checking_since = None;
@@ -696,14 +711,21 @@ const IDLE: Duration = Duration::from_secs(60);
 /// (settings changed, or a quest poke: accepted with a GitHub step, or at its deadline)
 /// re-reads the settings and, if enabled, polls right away. Errors (no `gh`, logged out,
 /// API errors) are logged once per failure streak and the poll is skipped until the next
-/// interval. Every poll attempt, failed or not, sends `Polled` to the inbox thread.
-fn poll_loop(state: &AppState, tx: &Sender<Msg>, wake: &Receiver<()>) {
-    poll_loop_with(state, wake, || poll_github(state, tx), || {
-        let _ = tx.send(Msg::Polled);
+/// interval. Every poll attempt, failed or not, sends `Polled` to the inbox thread, carrying
+/// the quest poke count read just before the attempt began.
+fn poll_loop(state: &AppState, tx: &Sender<Msg>, wake: &Receiver<()>, pokes: &AtomicU64) {
+    poll_loop_with(state, wake, pokes, || poll_github(state, tx), |seen| {
+        let _ = tx.send(Msg::Polled(seen));
     });
 }
 
-fn poll_loop_with(state: &AppState, wake: &Receiver<()>, mut poll: impl FnMut() -> Result<usize>, mut polled: impl FnMut()) {
+fn poll_loop_with(
+    state: &AppState,
+    wake: &Receiver<()>,
+    pokes: &AtomicU64,
+    mut poll: impl FnMut() -> Result<usize>,
+    mut polled: impl FnMut(u64),
+) {
     let mut failing = false;
     loop {
         let (enabled, minutes) = {
@@ -711,6 +733,7 @@ fn poll_loop_with(state: &AppState, wake: &Receiver<()>, mut poll: impl FnMut() 
             (cfg.github.enabled, cfg.github.poll_minutes.max(1))
         };
         let wait = if enabled {
+            let seen = pokes.load(Ordering::SeqCst);
             match poll() {
                 Ok(n) => {
                     if failing {
@@ -725,7 +748,7 @@ fn poll_loop_with(state: &AppState, wake: &Receiver<()>, mut poll: impl FnMut() 
                     failing = true;
                 }
             }
-            polled();
+            polled(seen);
             Duration::from_secs(minutes.saturating_mul(60))
         } else {
             IDLE
@@ -935,15 +958,13 @@ fallback = "Commit more."
     }
 
     fn quiet() -> QuestRuntime {
-        QuestRuntime::new(true, Box::new(|| {}))
+        QuestRuntime::new(true, Box::new(|| 0))
     }
 
     fn counting() -> (QuestRuntime, Arc<AtomicUsize>) {
         let pokes = Arc::new(AtomicUsize::new(0));
         let p = pokes.clone();
-        let q = QuestRuntime::new(true, Box::new(move || {
-            p.fetch_add(1, SeqCst);
-        }));
+        let q = QuestRuntime::new(true, Box::new(move || p.fetch_add(1, SeqCst) as u64 + 1));
         (q, pokes)
     }
 
@@ -991,7 +1012,7 @@ fallback = "Commit more."
         assert!(sink.offers().is_empty());
         // Quests toggled off: no offer either.
         let sink = RecSink::default();
-        let mut q = QuestRuntime::new(false, Box::new(|| {}));
+        let mut q = QuestRuntime::new(false, Box::new(|| 0));
         live_commit(&f, &sink, &mut q);
         assert!(sink.offers().is_empty());
     }
@@ -1030,10 +1051,30 @@ fallback = "Commit more."
         assert_eq!(pokes.load(SeqCst), 2, "poked at the deadline");
         deadline_check(&f.state, &sink, &mut q, late);
         assert_eq!(sink.updates().len(), 2, "still waiting for the poll");
-        handle(&f.state, &sink, &mut q, Msg::Polled, late);
+        handle(&f.state, &sink, &mut q, Msg::Polled(2), late);
         deadline_check(&f.state, &sink, &mut q, late);
         assert_eq!(sink.updates(), vec![QuestStatus::Active, QuestStatus::Checking, QuestStatus::Failed]);
         assert_eq!(pokes.load(SeqCst), 2, "only one check per quest");
+    }
+
+    #[test]
+    fn a_poll_already_running_at_the_deadline_doesnt_end_the_check() {
+        let f = quest_fixture_with(r#"steps = [{ kind = "pr_merged" }]"#);
+        let sink = RecSink::default();
+        let (mut q, _pokes) = counting();
+        live_commit(&f, &sink, &mut q);
+        let id = sink.offers()[0].0;
+        handle(&f.state, &sink, &mut q, Msg::Answer(id, true), Utc::now());
+        let late = Utc::now() + chrono::Duration::minutes(2);
+        deadline_check(&f.state, &sink, &mut q, late);
+        // This poll began after the accept poke (1) but before the deadline poke (2): it may
+        // have fetched before a merge that landed in time.
+        handle(&f.state, &sink, &mut q, Msg::Polled(1), late);
+        deadline_check(&f.state, &sink, &mut q, late);
+        assert_eq!(sink.updates(), vec![QuestStatus::Active, QuestStatus::Checking], "still waiting");
+        handle(&f.state, &sink, &mut q, Msg::Polled(2), late);
+        deadline_check(&f.state, &sink, &mut q, late);
+        assert_eq!(sink.updates(), vec![QuestStatus::Active, QuestStatus::Checking, QuestStatus::Failed]);
     }
 
     #[test]
@@ -1248,11 +1289,12 @@ fallback = "Commit more."
             poll_loop_with(
                 &st,
                 &rx,
+                &AtomicU64::new(0),
                 || {
                     c.fetch_add(1, Ordering::SeqCst);
                     Ok(0)
                 },
-                || {},
+                |_| {},
             )
         });
         tx.send(()).unwrap();
@@ -1281,6 +1323,7 @@ fallback = "Commit more."
             poll_loop_with(
                 &st,
                 &rx,
+                &AtomicU64::new(0),
                 || {
                     // The first attempt fails, the rest work: `Polled` follows both.
                     if a.fetch_add(1, SeqCst) == 0 {
@@ -1289,7 +1332,7 @@ fallback = "Commit more."
                         Ok(0)
                     }
                 },
-                || {
+                |_| {
                     let _ = done_tx.send(());
                 },
             )
@@ -1301,6 +1344,46 @@ fallback = "Commit more."
         done_rx.recv_timeout(wait).expect("Polled after the poked attempt");
         assert_eq!(attempts.load(SeqCst), 2);
         drop(tx);
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn a_poll_reports_the_pokes_sent_before_it_began() {
+        let f = fixture(Rules::default(), None);
+        f.state.cfg.write().unwrap().github.enabled = true;
+        let pokes = Arc::new(AtomicU64::new(0));
+        let (tx, rx) = mpsc::channel::<()>();
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let (done_tx, done_rx) = mpsc::channel::<u64>();
+        let (st, p) = (f.state.clone(), pokes.clone());
+        let h = std::thread::spawn(move || {
+            poll_loop_with(
+                &st,
+                &rx,
+                &p,
+                || {
+                    let _ = started_tx.send(());
+                    let _ = release_rx.recv();
+                    Ok(0)
+                },
+                |seen| {
+                    let _ = done_tx.send(seen);
+                },
+            )
+        });
+        let wait = Duration::from_secs(2);
+        started_rx.recv_timeout(wait).expect("first poll started");
+        // A deadline poke lands while that poll is running.
+        pokes.fetch_add(1, SeqCst);
+        tx.send(()).unwrap();
+        release_tx.send(()).unwrap();
+        assert_eq!(done_rx.recv_timeout(wait).unwrap(), 0, "the running poll began before the poke");
+        started_rx.recv_timeout(wait).expect("the poke starts another poll");
+        release_tx.send(()).unwrap();
+        assert_eq!(done_rx.recv_timeout(wait).unwrap(), 1, "the next poll began after it");
+        drop(tx);
+        drop(release_tx);
         h.join().unwrap();
     }
 }
