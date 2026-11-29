@@ -86,6 +86,7 @@ fn main() {
         rpg_core::cli::run(std::env::args_os());
         return;
     }
+    platform::inherit_shell_path();
     let app = tauri::Builder::default()
         // Must be the first plugin: a second launch just exits.
         .plugin(tauri_plugin_single_instance::init(|_app, _argv, _cwd| {}))

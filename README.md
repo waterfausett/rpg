@@ -26,7 +26,7 @@ Output: `target/release/rpg-app.exe` plus installers in `target/release/bundle/{
      xattr -dr com.apple.quarantine /Applications/rpg.app
      ```
 
-     (Or try to open it once, then **System Settings → Privacy & Security → Open Anyway**.) Launch it from **Applications**, not from the disk image or Downloads: a quarantined app runs from a temporary copy at a random path, and hooks installed from there stop working once that copy is gone. The app lives in the menu bar, not the Dock.
+     (Or try to open it once, then **System Settings → Privacy & Security → Open Anyway**.) Launch it from **Applications**, not from the disk image or Downloads: a quarantined app runs from a temporary copy at a random path, and hooks installed from there stop working once that copy is gone. The app lives in the menu bar, not the Dock. On a MacBook with a notch, a crowded menu bar hides icons behind it without telling you: if there's no rpg icon, quit some menu bar apps or use a menu bar manager to reveal it.
 2. Install the hooks, either:
    - tray icon, **Install hooks** (a pop-up confirms; a failure shows a banner with the reason), or
    - `rpg install-hooks` (hooks then call `rpg.exe` instead of the app)

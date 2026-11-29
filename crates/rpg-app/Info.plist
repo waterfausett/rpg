@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into rpg.app's Info.plist by `cargo tauri build`. -->
+<plist version="1.0">
+<dict>
+	<!-- Menu bar app from the first instant: no Dock icon, no Cmd-Tab entry, even before
+	     platform::configure_app switches to the Accessory activation policy. -->
+	<key>LSUIElement</key>
+	<true/>
+</dict>
+</plist>
