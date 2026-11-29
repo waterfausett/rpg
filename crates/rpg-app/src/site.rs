@@ -903,9 +903,10 @@ fallback = "Shipped."
     }
 
     #[test]
-    fn quests_section_hidden_when_off_and_styled_per_tier() {
+    fn quests_tab_hidden_when_off_and_styled_per_tier() {
         let html = include_str!("../../../ui/site/index.html");
-        assert!(html.contains("id=\"quests\""), "index.html lacks the quests section");
+        assert!(html.contains("id=\"tab-quests\""), "index.html lacks the Quests panel");
+        assert!(html.contains("id=\"questsoff\"") && html.contains("id=\"questbody\""), "Quests panel lacks its off note or body");
         let js = include_str!("../../../ui/site/site.js");
         assert!(js.contains("/api/quests") && js.contains("enabled"), "site.js doesn't load quests");
         assert!(SITE_CSS.contains(".qlog"), "site.css lacks quest log styles");
