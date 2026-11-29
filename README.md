@@ -14,11 +14,19 @@ cd crates/rpg-app && cargo tauri build
 cargo build --release -p rpg-cli     # optional: the `rpg` terminal CLI
 ```
 
-Output: `target/release/rpg-app.exe` plus installers in `target/release/bundle/{msi,nsis}/`. The app is the only binary you need: the hooks call it as `rpg-app emit …`, which records the event and exits without starting the tray. The separate `rpg` CLI does the same jobs from a terminal, with printed output.
+Output: `target/release/rpg-app.exe` plus installers in `target/release/bundle/{msi,nsis}/` (macOS: `rpg.app` and a `.dmg` in `target/release/bundle/{macos,dmg}/`; the release builds a universal app with `--target universal-apple-darwin`). The app is the only binary you need: the hooks call it as `rpg-app emit …`, which records the event and exits without starting the tray. The separate `rpg` CLI does the same jobs from a terminal, with printed output.
 
 ## Install and first run
 
-1. Download `rpg_<version>_x64-setup.exe` from the [latest release](../../releases/latest) (or build it yourself), install and launch it. A tray icon appears. The first run creates the data and config dirs, seeds starter achievements and runs a read-only GitHub backfill.
+1. Download the installer from the [latest release](../../releases/latest) (or build it yourself), install and launch it. A tray icon appears. The first run creates the data and config dirs, seeds starter achievements and runs a read-only GitHub backfill.
+   - **Windows:** `rpg_<version>_x64-setup.exe`.
+   - **macOS** (untested, [#4](../../issues/4)): `rpg_<version>_universal.dmg`, for Apple Silicon and Intel. Drag `rpg` into **Applications**. The app is not signed with an Apple Developer ID or notarized, so macOS blocks the first launch. Clear the download quarantine **before** launching it:
+
+     ```
+     xattr -dr com.apple.quarantine /Applications/rpg.app
+     ```
+
+     (Or try to open it once, then **System Settings → Privacy & Security → Open Anyway**.) Launch it from **Applications**, not from the disk image or Downloads: a quarantined app runs from a temporary copy at a random path, and hooks installed from there stop working once that copy is gone. The app lives in the menu bar, not the Dock.
 2. Install the hooks, either:
    - tray icon, **Install hooks** (a pop-up confirms; a failure shows a banner with the reason), or
    - `rpg install-hooks` (hooks then call `rpg.exe` instead of the app)
@@ -30,7 +38,7 @@ Tray menu: Open character sheet, Settings…, Mute sounds, Do not disturb, Quest
 
 ## Updates
 
-The app checks the latest GitHub release a minute after startup and then every `updates.check_hours` (default 6; `0` turns background checks off). When there's a newer version, a pop-up says so and the tray item becomes **Install update vX.Y.Z**. Nothing installs until you click it. The installer then runs with a progress bar and restarts the app. Your data, config and hooks are kept, because the installer always uses the same folder (`%LOCALAPPDATA%\rpg`). **Check for updates** checks right away. Updates are signed, and the app refuses any download whose signature doesn't match the key built into it.
+The app checks the latest GitHub release a minute after startup and then every `updates.check_hours` (default 6; `0` turns background checks off). When there's a newer version, a pop-up says so and the tray item becomes **Install update vX.Y.Z**. Nothing installs until you click it. The installer then runs with a progress bar and restarts the app. Your data, config and hooks are kept, because the installer always uses the same folder (Windows: `%LOCALAPPDATA%\rpg`; macOS: the update replaces `rpg.app` where it is, and needs no quarantine step). **Check for updates** checks right away. Updates are signed, and the app refuses any download whose signature doesn't match the key built into it.
 
 Debug builds never check in the background.
 
@@ -49,7 +57,7 @@ The updater signing key is the `TAURI_SIGNING_PRIVATE_KEY` repo secret (no passw
 
 ## Where things live
 
-| What | Windows | macOS (not yet supported) |
+| What | Windows | macOS (untested) |
 | --- | --- | --- |
 | Data: `rpg.db`, `inbox/`, `git-hooks/`, `rpg.log` | `%APPDATA%\rpg\data` | `~/Library/Application Support/rpg` |
 | Config: `config.toml`, `rules/` (quests in `rules/quests/`), `sounds/` | `%APPDATA%\rpg\config` | `~/Library/Application Support/rpg` |
@@ -227,6 +235,6 @@ include = ['C:/work', 'octo/*']                # optional: only these count
 - Repo-local `reference-transaction` and `post-index-change` hooks do not run while rpg is installed (no shim for those two names, to keep git fast) ([#7](../../issues/7)).
 - A push is counted when `pre-push` runs, before the push is known to have succeeded.
 - Merge conflicts count only when a `git merge` (or a merging `git pull`) stops on them and you commit the result. Conflicts during a rebase, cherry-pick, revert or `git stash pop` don't count yet ([#44](../../issues/44)).
-- macOS is not supported yet ([#4](../../issues/4)).
-- The installed hooks point at the exact `rpg-app.exe` (or `rpg.exe`) path they were installed from. If you move or reinstall the app somewhere else, run **Install hooks** again.
+- macOS builds are untested on a real Mac, and unsigned (ad-hoc signed, not notarized) ([#4](../../issues/4)). Clicking a banner there takes focus from the active app ([#64](../../issues/64)).
+- The installed hooks point at the exact app (or `rpg` CLI) binary path they were installed from. If you move or reinstall the app somewhere else, run **Install hooks** again.
 - No autostart at login yet ([#10](../../issues/10)).
