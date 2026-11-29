@@ -237,4 +237,3 @@ include = ['C:/work', 'octo/*']                # optional: only these count
 - Merge conflicts count only when a `git merge` (or a merging `git pull`) stops on them and you commit the result. Conflicts during a rebase, cherry-pick, revert or `git stash pop` don't count yet ([#44](../../issues/44)).
 - macOS builds are untested on a real Mac, and unsigned (ad-hoc signed, not notarized) ([#4](../../issues/4)). Clicking a banner there takes focus from the active app ([#64](../../issues/64)).
 - The installed hooks point at the exact app (or `rpg` CLI) binary path they were installed from. If you move or reinstall the app somewhere else, run **Install hooks** again.
-- No autostart at login yet ([#10](../../issues/10)).
