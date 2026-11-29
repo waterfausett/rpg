@@ -538,13 +538,23 @@ impl Store {
 
     /// Newest-first events with the XP each earned.
     pub fn list_events(&self, kind: Option<EventKind>, limit: u32) -> Result<Vec<EventRow>> {
+        self.list_events_where(kind, limit, false)
+    }
+
+    /// The newest events that earned any exp.
+    pub fn list_xp_events(&self, limit: u32) -> Result<Vec<EventRow>> {
+        self.list_events_where(None, limit, true)
+    }
+
+    fn list_events_where(&self, kind: Option<EventKind>, limit: u32, xp_only: bool) -> Result<Vec<EventRow>> {
         let conn = self.conn();
         let sql = format!(
-            "SELECT {EVENT_COLS}, COALESCE((SELECT SUM(amount) FROM xp_ledger WHERE event_id=e.id),0)
-             FROM events e WHERE (?1 IS NULL OR e.kind=?1) ORDER BY e.ts DESC, e.id DESC LIMIT ?2"
+            "SELECT {EVENT_COLS}, COALESCE((SELECT SUM(amount) FROM xp_ledger WHERE event_id=e.id),0) AS xp
+             FROM events e WHERE (?1 IS NULL OR e.kind=?1) AND (?3 = 0 OR xp > 0)
+             ORDER BY e.ts DESC, e.id DESC LIMIT ?2"
         );
         let mut st = conn.prepare(&sql)?;
-        let rows = st.query_map(params![kind.map(|k| k.as_str()), limit as i64], |r| {
+        let rows = st.query_map(params![kind.map(|k| k.as_str()), limit as i64, xp_only], |r| {
             Ok(EventRow { event: event_from_row(r)?, xp: r.get::<_, i64>(7)?.max(0) as u64, gains: vec![] })
         })?;
         let mut rows: Vec<EventRow> = rows.collect::<rusqlite::Result<_>>()?;
@@ -827,6 +837,8 @@ mod tests {
         assert_eq!((rows.len(), rows[0].xp), (1, 15));
         assert_eq!(rows[0].gains.iter().map(|g| g.amount).sum::<u64>(), 15);
         assert_eq!(s.list_events(None, 10).unwrap().len(), 2);
+        let xp_ids: Vec<_> = s.list_xp_events(10).unwrap().into_iter().map(|r| r.event.id).collect();
+        assert_eq!(xp_ids, ["c1"]);
         s.meta_set("k", "v").unwrap();
         assert_eq!(s.meta_get("k").unwrap().as_deref(), Some("v"));
         assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("4"));

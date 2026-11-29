@@ -123,7 +123,7 @@ async fn character(State(st): State<SiteState>) -> Result<Json<Value>, ApiError>
     let (level, into_level, level_span) = xp::progress(total, &cfg.levels);
     let count = |k| st.store.count_live_events(k).map_err(internal);
     let rules = st.rules.read().unwrap_or_else(|p| p.into_inner()).clone();
-    let recent: Vec<Value> = st.store.list_events(None, RECENT).map_err(internal)?.iter().map(|r| event_json(r, &rules)).collect();
+    let recent: Vec<Value> = st.store.list_xp_events(RECENT).map_err(internal)?.iter().map(|r| event_json(r, &rules)).collect();
     let skills = skills_json(&st, &cfg)?;
     Ok(Json(json!({
         "level": level, "total_xp": total, "into_level": into_level, "level_span": level_span,
