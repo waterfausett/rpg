@@ -81,6 +81,7 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 - [ ] Exp toasts stack above the pill and fade while the pill stays put. Clicks pass through everywhere except the pill and about 8px around it, including the exp pills and the empty space above the pill.
 - [ ] Clicking the pill widens it into the card (steps ✓ and ▸, a draining bar, the exp and "chain ×M at stake"). Clicking it again closes it.
 - [ ] Opening the card: it never draws cut off, and the exp toasts move up with it. Closing: they ease back down once it has closed.
+- [ ] With the card open, an exp toast or a banner appearing leaves it open (the new window doesn't take focus).
 - [ ] Click the pill open and shut twice quickly: it ends closed, and clicks just above it pass through again.
 - [ ] The first time the card opens, the pill's bottom-right corner stays put (no one-frame jump up or left).
 - [ ] A quest that ends or is replaced with the card open: the card closes, the pill fades, and nothing catches clicks afterwards.
