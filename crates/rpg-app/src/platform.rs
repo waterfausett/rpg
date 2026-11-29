@@ -12,9 +12,25 @@ pub fn configure_app(app: &mut tauri::App) {
 /// Alt-Tab. Windows: `WS_EX_NOACTIVATE` and `WS_EX_TOOLWINDOW`, without `WS_EX_APPWINDOW`.
 /// tao rewrites the extended style from its own flags on every show, hide, click-through
 /// or focusable change (dropping the tool-window bit and adding the app-window bit), so a
-/// subclass fixes up each such change as it happens. macOS: stub for now (#4).
+/// subclass fixes up each such change as it happens.
+/// macOS: `focusable(false)` already stops it becoming key or main (tao), so showing it
+/// doesn't take focus; here it is also put on every Space and over full-screen apps, and
+/// kept out of Cmd-` window cycling. Clicking it still activates the app (#64).
 #[allow(unused_variables)]
 pub fn make_non_activating(window: &tauri::WebviewWindow) -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let win = window.clone();
+        window.run_on_main_thread(move || {
+            use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior as B};
+            let Ok(ptr) = win.ns_window() else { return };
+            // SAFETY: `ptr` is the live NSWindow behind `win`, used on the main thread.
+            let ns: &NSWindow = unsafe { &*ptr.cast::<NSWindow>() };
+            ns.setCollectionBehavior(
+                ns.collectionBehavior() | B::CanJoinAllSpaces | B::Stationary | B::FullScreenAuxiliary | B::IgnoresCycle,
+            );
+        })?;
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::Shell::SetWindowSubclass;
