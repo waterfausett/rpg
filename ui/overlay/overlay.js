@@ -42,15 +42,25 @@
     document.getElementById("toasts").appendChild(pill);
   }
 
-  // ---- Quest timer pill (toast window) ----
+  // ---- Quest timer pill (pill window) ----
+  // The window is the pill plus 8px and always catches the mouse. The app sizes it from
+  // `quest-pill-rect`, which is sent only when the pill is still: ahead of a change that grows
+  // it (sized from an off-screen copy; the change waits for `quest-pill-sized`), and once a
+  // change has settled, which is when a shrink lands.
   const HURRY_S = 120;        // pulse red in the last 2 minutes
   const PILL_END_MS = 3500;   // a completed / failed pill stays this long, then fades
   const PILL_OUT_MS = 500;    // the .bye fade
   const PILL_TICK_MS = 250;
+  const GROW_WAIT_MS = 150;   // start anyway if the app's reply doesn't come
+  const SETTLE_MS = 400;      // in case transitionend never fires (reduced motion: no transitions)
+  const SETTLE_GAP_MS = 50;   // width and height end about together: wait for both
 
-  // The pill on screen: { el, id, status, deadline, total, timer, ro, ending }.
+  // The pill on screen: { el, id, status, deadline, total, timer, timers, ro, ending,
+  // open (wanted, may lead the class), settling, settleId, settleTimer }.
   let pill = null;
   let lastRect;               // last value sent as quest-pill-rect (undefined: none sent yet)
+  let reported = null;        // its size: { w, h } (null: no pill)
+  let sizedWaiter = null;     // a grow waiting for the app: { w, h, go }
 
   const fmtLeft = (ms) => {
     const s = Math.max(0, Math.ceil(ms / 1000));
@@ -58,23 +68,97 @@
   };
   const isLive = (status) => status === "active" || status === "checking";
 
-  // Tell the app where the pill is (CSS px from the window's top-left, ignoring transforms), or null.
-  function reportRect(force) {
-    let r = null;
-    if (pill && pill.el.isConnected) {
-      const c = pill.el.offsetParent ? pill.el.offsetParent.getBoundingClientRect() : { left: 0, top: 0 };
-      r = { x: c.left + pill.el.offsetLeft, y: c.top + pill.el.offsetTop, w: pill.el.offsetWidth, h: pill.el.offsetHeight };
-    }
+  // Where `el` is: CSS px from the window's top-left, ignoring transforms.
+  function rectOf(el) {
+    const c = el.offsetParent ? el.offsetParent.getBoundingClientRect() : { left: 0, top: 0 };
+    return { x: c.left + el.offsetLeft, y: c.top + el.offsetTop, w: el.offsetWidth, h: el.offsetHeight };
+  }
+
+  function sendRect(r, force) {
     const key = JSON.stringify(r);
     if (key === lastRect && !force) return;
     lastRect = key;
+    reported = r && { w: r.w, h: r.h };
     ev.emit("quest-pill-rect", r);
   }
 
+  // Tell the app where the pill is now, or null. Not while a change is settling.
+  function reportRect(force) {
+    if (pill && pill.settling) return;
+    sendRect(pill && pill.el.isConnected ? rectOf(pill.el) : null, force);
+  }
+
+  // The pill's size once `open` / `checking` are set and it has finished animating.
+  function targetSize(open, checking) {
+    const c = pill.el.cloneNode(true);
+    c.classList.toggle("open", open);
+    c.classList.toggle("checking", checking);
+    c.classList.add("measuring");
+    $("pillbox").appendChild(c);
+    const s = { w: c.offsetWidth, h: c.offsetHeight };
+    c.remove();
+    return s;
+  }
+
+  // Run `apply` (a class change that animates the pill's size), then hold the reports until it
+  // has finished, and report where it ended up.
+  function settle(p, apply) {
+    const id = ++p.settleId;
+    p.settling = true;
+    apply();
+    const end = () => {
+      if (p.settleId !== id) return; // a later change took over
+      clearTimeout(p.settleTimer);
+      p.el.removeEventListener("transitionend", onEnd);
+      p.settling = false;
+      if (pill === p) reportRect();
+    };
+    const onEnd = (e) => {
+      if (e.propertyName !== "width" && e.propertyName !== "grid-template-rows") return;
+      clearTimeout(p.settleTimer);
+      p.settleTimer = setTimeout(end, SETTLE_GAP_MS);
+    };
+    p.el.addEventListener("transitionend", onEnd);
+    clearTimeout(p.settleTimer);
+    p.settleTimer = setTimeout(end, SETTLE_MS);
+  }
+
+  // A change to `size`: if it needs more room than the window has, ask for it and wait for the
+  // app's reply (or GROW_WAIT_MS) before `apply`.
+  function growThen(size, apply) {
+    const p = pill;
+    const have = reported || { w: 0, h: 0 };
+    if (size.w <= have.w && size.h <= have.h) {
+      settle(p, apply);
+      return;
+    }
+    const r = rectOf(p.el);
+    r.w = Math.max(size.w, have.w);
+    r.h = Math.max(size.h, have.h);
+    let done = false;
+    const go = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(t);
+      if (sizedWaiter && sizedWaiter.go === go) sizedWaiter = null;
+      if (pill === p) settle(p, apply);
+    };
+    const t = setTimeout(go, GROW_WAIT_MS);
+    p.timers.push(t);
+    sizedWaiter = { w: r.w, h: r.h, go: go };
+    p.settling = true; // the size jumps ahead of the pill: hold the ResizeObserver until it settles
+    sendRect(r);
+  }
+
   function setOpen(open) {
-    if (!pill || pill.el.classList.contains("open") === open) return;
-    pill.el.classList.toggle("open", open);
-    ev.emit("quest-card-open", { open: open });
+    if (!pill || pill.open === open) return;
+    const p = pill;
+    p.open = open;
+    growThen(targetSize(open, p.el.classList.contains("checking")), () => {
+      if (p.el.classList.contains("open") === p.open) return;
+      p.el.classList.toggle("open", p.open);
+      ev.emit("quest-card-open", { open: p.open });
+    });
   }
 
   function tickPill() {
@@ -91,6 +175,9 @@
     pill = null;
     clearInterval(p.timer);
     p.timers.forEach(clearTimeout);
+    p.settleId++;
+    clearTimeout(p.settleTimer);
+    sizedWaiter = null;
     p.ro.disconnect();
     if (p.el.classList.contains("open")) ev.emit("quest-card-open", { open: false });
     p.el.remove();
@@ -118,14 +205,16 @@
     inner.append(document.createElement("ul"), meter, foot);
     more.appendChild(inner);
     el.append(bar, more);
-    el.addEventListener("click", () => { if (pill && pill.el === el && !pill.ending) setOpen(!el.classList.contains("open")); });
-    const toasts = $("toasts");
-    toasts.insertBefore(el, toasts.firstChild); // column-reverse: first is the bottom
+    el.addEventListener("click", () => { if (pill && pill.el === el && !pill.ending) setOpen(!pill.open); });
+    $("pillbox").appendChild(el);
     const left = q.deadline_ms - Date.now();
-    pill = { el: el, id: q.row_id, status: q.status, deadline: q.deadline_ms, total: Math.max(1, left), timer: 0, timers: [], ending: false };
+    pill = {
+      el: el, id: q.row_id, status: q.status, deadline: q.deadline_ms, total: Math.max(1, left), timer: 0, timers: [],
+      ending: false, open: false, settling: false, settleId: 0, settleTimer: 0,
+    };
+    // Size changes outside `settle` (text, steps) land at once.
     pill.ro = new ResizeObserver(() => reportRect());
     pill.ro.observe(el);
-    el.addEventListener("transitionend", () => reportRect());
     pill.timer = setInterval(tickPill, PILL_TICK_MS);
   }
 
@@ -196,7 +285,12 @@
     pill.deadline = q.deadline_ms;
     if (isLive(q.status)) {
       pill.status = q.status;
-      pill.el.classList.toggle("checking", q.status === "checking");
+      const checking = q.status === "checking";
+      if (pill.el.classList.contains("checking") !== checking) {
+        // Checking widens the pill: make room first.
+        const p = pill;
+        growThen(targetSize(p.open, checking), () => p.el.classList.toggle("checking", checking));
+      }
       if (q.status === "checking") {
         pill.el.classList.remove("hurry");
         pill.el.querySelector(".tm").textContent = "checking GitHub…";
@@ -204,7 +298,9 @@
         tickPill();
       }
     } else {
-      pill.el.classList.remove("checking");
+      // Leaving "checking" narrows the pill: report the size once it has settled, not every frame.
+      const p = pill;
+      if (p.el.classList.contains("checking")) settle(p, () => p.el.classList.remove("checking"));
       endPill(q);
     }
     reportRect();
@@ -370,7 +466,17 @@
   async function init() {
     if (mode === "toast") {
       await ev.listen("toast", (e) => e.payload.forEach(addToast));
+      // The pill's own window sits in this corner: start the stack above it.
+      await ev.listen("quest-pill-height", (e) => {
+        const h = e.payload;
+        $("toasts").style.setProperty("--pill-h", h == null ? "0px" : h + 8 + "px");
+      });
+    } else if (mode === "pill") {
       await ev.listen("quest", (e) => onQuest(e.payload));
+      await ev.listen("quest-pill-sized", (e) => {
+        const s = e.payload;
+        if (sizedWaiter && s.w === sizedWaiter.w && s.h === sizedWaiter.h) sizedWaiter.go();
+      });
       // The card took focus when it opened; a click anywhere else takes it away.
       window.addEventListener("blur", () => setOpen(false));
     } else {
