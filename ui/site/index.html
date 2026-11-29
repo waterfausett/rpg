@@ -25,6 +25,7 @@
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="character" class="active">Character</button>
     <button role="tab" data-tab="achievements">Achievements <span class="pill" id="achcount"></span></button>
+    <button role="tab" data-tab="quests">Quests</button>
     <button role="tab" data-tab="events">Event log</button>
   </nav>
 
@@ -41,15 +42,18 @@
     <section id="tab-achievements" class="panel" hidden>
       <div class="grid" id="achievements"></div>
       <p class="hiddenleft" id="hiddenleft" hidden></p>
+    </section>
 
-      <section id="quests" hidden>
-        <h2>Quests</h2>
+    <section id="tab-quests" class="panel" hidden>
+      <p class="empty" id="questsoff" hidden>Quests are off. Turn them on from the tray's Quests item or the Settings window's Quests section.</p>
+      <div id="questbody">
+        <h2>Chain</h2>
         <div class="totals" id="questtotals"></div>
-        <h3>Log</h3>
+        <h2>Log</h2>
         <ul class="qlog" id="questlog"></ul>
-        <h3>Board</h3>
+        <h2>Board</h2>
         <div class="grid" id="questboard"></div>
-      </section>
+      </div>
     </section>
 
     <section id="tab-events" class="panel" hidden>

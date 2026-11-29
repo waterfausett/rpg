@@ -192,11 +192,11 @@
 
   const pct = (x) => Math.round(x * 1000) / 10 + "%";
 
-  // The Quests section is hidden entirely when quests are switched off.
+  // When quests are switched off, the Quests tab shows only a note saying so.
   async function loadQuests() {
     const q = await api("/api/quests");
-    const sec = $("quests");
-    sec.hidden = !q.enabled;
+    $("questsoff").hidden = q.enabled;
+    $("questbody").hidden = !q.enabled;
     if (!q.enabled) return;
     const totals = $("questtotals");
     totals.replaceChildren();
@@ -245,7 +245,7 @@
     fill($("eventlog"), rows, "No events.");
   }
 
-  const loaders = { character: loadCharacter, achievements: () => Promise.all([loadAchievements(), loadQuests().catch((e) => console.error(e))]), events: loadEvents };
+  const loaders = { character: loadCharacter, achievements: loadAchievements, quests: loadQuests, events: loadEvents };
   let current = "character";
 
   function show(tab) {
@@ -272,7 +272,6 @@
     loadEvents().catch((e) => console.error(e));
   }));
   loadAchievements().catch(() => {});
-  loadQuests().catch(() => {});
   refresh();
   setInterval(refresh, 5000);
 })();
