@@ -4,17 +4,39 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-const QUERY: &str = "query($n: Int!) { viewer { login pullRequests(first:$n, orderBy:{field:UPDATED_AT, direction:DESC}) { nodes { id number title url createdAt mergedAt additions deletions changedFiles files(first:100) { nodes { path additions deletions } } repository { nameWithOwner } } } contributionsCollection { pullRequestReviewContributions(first:100) { nodes { occurredAt pullRequestReview { id } pullRequest { url repository { nameWithOwner } } } } } } }";
+const QUERY: &str = "query($n: Int!) { viewer { login pullRequests(first:$n, orderBy:{field:UPDATED_AT, direction:DESC}) { nodes { id number title url createdAt mergedAt additions deletions changedFiles files(first:100) { nodes { path additions deletions } } repository { nameWithOwner } } } } }";
 
-/// Ask GitHub (via the user's `gh` login) for recent PRs and review contributions.
-pub fn fetch(limit_prs: u32) -> Result<Value> {
-    let out = proc::command("gh")
-        .args(["api", "graphql", "-f"])
-        .arg(format!("query={QUERY}"))
-        .arg("-F")
-        .arg(format!("n={limit_prs}"))
-        .output()
-        .context("failed to run `gh` (is it installed and on PATH?)")?;
+/// Reviews come from search, not `contributionsCollection`: GitHub leaves many reviews out of
+/// contributions (#74). Each found PR lists the viewer's own reviews on it.
+const REVIEWS_QUERY: &str = "query($q: String!, $login: String!, $n: Int!) { search(query:$q, type:ISSUE, first:$n) { nodes { ... on PullRequest { url repository { nameWithOwner } reviews(author:$login, first:50) { nodes { id submittedAt } } } } } }";
+
+/// PRs `login` reviewed but didn't open, most recently updated first.
+fn review_search(login: &str) -> String {
+    format!("is:pr reviewed-by:{login} -author:{login} sort:updated-desc")
+}
+
+/// Ask GitHub (via the user's `gh` login) for recent PRs and the reviews on the `limit_reviews`
+/// most recently updated PRs the user reviewed (at most 100). The reviews land in
+/// `data.reviewSearch`.
+pub fn fetch(limit_prs: u32, limit_reviews: u32) -> Result<Value> {
+    let mut json = graphql(QUERY, &[("-F", format!("n={limit_prs}"))])?;
+    let login = json["data"]["viewer"]["login"].as_str().ok_or_else(|| anyhow!("response has no viewer login"))?.to_string();
+    let reviews = graphql(
+        REVIEWS_QUERY,
+        &[("-f", format!("q={}", review_search(&login))), ("-f", format!("login={login}")), ("-F", format!("n={}", limit_reviews.min(100)))],
+    )?;
+    json["data"]["reviewSearch"] = reviews["data"]["search"].clone();
+    Ok(json)
+}
+
+/// Run one GraphQL query through `gh api graphql`. `vars` are `-f` (string) or `-F` (typed) fields.
+fn graphql(query: &str, vars: &[(&str, String)]) -> Result<Value> {
+    let mut cmd = proc::command("gh");
+    cmd.args(["api", "graphql", "-f"]).arg(format!("query={query}"));
+    for (flag, field) in vars {
+        cmd.arg(flag).arg(field);
+    }
+    let out = cmd.output().context("failed to run `gh` (is it installed and on PATH?)")?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     // gh may print GraphQL errors as JSON on stdout even when exiting non-zero.
     let parsed: Option<Value> = serde_json::from_str(&stdout).ok();
@@ -80,11 +102,13 @@ pub fn parse(json: &Value, backfill: bool) -> Result<Vec<Event>> {
             events.push(gh_event(format!("gh:pr_merged:{id}"), EventKind::PrMerged, ts(pr, "mergedAt")?, repo, backfill, data));
         }
     }
-    let reviews = &viewer["contributionsCollection"]["pullRequestReviewContributions"]["nodes"];
-    for r in reviews.as_array().into_iter().flatten() {
-        let Some(id) = r["pullRequestReview"]["id"].as_str() else { continue };
-        let repo = r["pullRequest"]["repository"]["nameWithOwner"].as_str().map(String::from);
-        events.push(gh_event(format!("gh:review:{id}"), EventKind::ReviewSubmitted, ts(r, "occurredAt")?, repo, backfill, json!({"url": r["pullRequest"]["url"]})));
+    for pr in json["data"]["reviewSearch"]["nodes"].as_array().into_iter().flatten() {
+        let repo = pr["repository"]["nameWithOwner"].as_str().map(String::from);
+        for r in pr["reviews"]["nodes"].as_array().into_iter().flatten() {
+            // A pending (unsubmitted) review has no `submittedAt`.
+            let (Some(id), false) = (r["id"].as_str(), r["submittedAt"].is_null()) else { continue };
+            events.push(gh_event(format!("gh:review:{id}"), EventKind::ReviewSubmitted, ts(r, "submittedAt")?, repo.clone(), backfill, json!({"url": pr["url"]})));
+        }
     }
     events.sort_by_key(|e| e.ts);
     Ok(events)
@@ -184,6 +208,11 @@ mod tests {
     }
 
     #[test]
+    fn reviews_are_searched_on_others_prs() {
+        assert_eq!(review_search("octo"), "is:pr reviewed-by:octo -author:octo sort:updated-desc");
+    }
+
+    #[test]
     fn graphql_errors_are_surfaced() {
         let v: Value = serde_json::json!({"errors":[{"message":"bad"}]});
         assert!(parse(&v, false).is_err());
@@ -192,7 +221,11 @@ mod tests {
     #[test]
     #[ignore]
     fn gh_fetch_smoke() {
-        let v = fetch(5).unwrap();
+        let v = fetch(5, 5).unwrap();
         assert!(v["data"]["viewer"]["login"].is_string());
+        assert!(v["data"]["reviewSearch"]["nodes"].is_array(), "no review search in {v}");
+        let evs = parse(&v, true).unwrap();
+        let reviews = evs.iter().filter(|e| e.kind == EventKind::ReviewSubmitted).count();
+        eprintln!("{} events, {reviews} reviews", evs.len());
     }
 }
