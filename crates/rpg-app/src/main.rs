@@ -100,6 +100,7 @@ fn main() {
             settings::settings_choose_sound,
             settings::settings_add_folder,
             settings::settings_preview_sound,
+            settings::settings_test_achievement,
             settings::settings_open_sounds_folder,
             settings::settings_open_config_file,
         ])

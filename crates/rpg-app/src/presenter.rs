@@ -14,6 +14,7 @@ pub const LEVEL_UP_TITLE: &str = "✦ LEVEL UP ✦";
 pub const AWAY_TITLE: &str = "✦ WHILE YOU WERE AWAY ✦";
 pub const STORM_TITLE: &str = "✦ ACHIEVEMENT STORM ✦";
 pub const NOTICE_TITLE: &str = "✦ RPG ✦";
+pub const TEST_NAME: &str = "Test Achievement";
 pub const AWAY_LABEL: &str = "while you were away";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +38,9 @@ pub enum BannerKind {
     Notice,
     /// A quest offer with Accept / Pass; it jumps the queue and never waits out DND.
     QuestOffer,
+    /// A sample achievement the user asked for (Settings → Notifications → Test): looks
+    /// like an achievement banner, but jumps the queue like a notice and ignores DND.
+    TestAchievement,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +160,30 @@ impl Presenter {
         });
     }
 
+    /// Show a sample `tier` achievement the way `announce` says: a banner next in the
+    /// queue, or a toast. It awards and stores nothing; like a failed notice it ignores
+    /// DND, since the user just asked for it.
+    pub fn test_achievement(&mut self, tier: Tier, announce: Announce) {
+        if announce == Announce::Toast {
+            self.toasts.push(Toast { amount: 0, label: TEST_NAME.into(), notice: false, skill: false, tier: Some(tier) });
+            return;
+        }
+        self.banners.push_front(Banner {
+            kind: BannerKind::TestAchievement,
+            title: ACHIEVEMENT_TITLE.into(),
+            name: TEST_NAME.into(),
+            text: "This is what an unlock looks like. No exp was harmed in the making of this banner.".into(),
+            text_ready: true,
+            reward: "+0 exp".into(),
+            tier: Some(tier),
+            // No rule id: the tier's sound, else the default achievement sound.
+            sound_key: SoundKey::Achievement { rule_id: String::new(), tier },
+            flavor: None,
+            more: None,
+            offer: None,
+        });
+    }
+
     /// Queue quest offer `id` at the head of the queue (ahead of notices too: its clock
     /// only starts once shown, but the runtime drops it if it waits too long).
     pub fn offer(&mut self, id: u64, offer: Offer) {
@@ -210,7 +238,7 @@ impl Presenter {
         let mut notices = vec![];
         for b in self.banners.drain(..) {
             match b.kind {
-                BannerKind::Notice | BannerKind::QuestOffer => notices.push(b),
+                BannerKind::Notice | BannerKind::QuestOffer | BannerKind::TestAchievement => notices.push(b),
                 BannerKind::Achievement => achievements.push(b),
                 BannerKind::AwaySummary => {
                     let (n, xp) = b.more.unwrap_or_default();
@@ -233,7 +261,7 @@ impl Presenter {
     /// The next banner to show, or `None` while one is showing, DND is on (unless a
     /// notice is next), or the queue is empty.
     pub fn next_banner(&mut self) -> Option<Banner> {
-        let notice_next = self.banners.front().is_some_and(|b| b.kind == BannerKind::Notice);
+        let notice_next = self.banners.front().is_some_and(|b| ignores_dnd(b.kind));
         if self.showing || (self.dnd && !notice_next) {
             return None;
         }
@@ -259,7 +287,7 @@ impl Presenter {
     /// offer, which is dropped: the caller tells the runtime).
     pub fn confirm_show(&mut self, b: Banner) -> Option<Banner> {
         match b.kind {
-            BannerKind::Notice => Some(b),
+            k if ignores_dnd(k) => Some(b),
             _ if !self.dnd => Some(b),
             BannerKind::QuestOffer => {
                 self.showing = false;
@@ -271,6 +299,11 @@ impl Presenter {
             }
         }
     }
+}
+
+/// Banners the user just asked for: they show even under DND.
+fn ignores_dnd(kind: BannerKind) -> bool {
+    matches!(kind, BannerKind::Notice | BannerKind::TestAchievement)
 }
 
 fn offer_id(b: &Banner) -> Option<u64> {
@@ -746,6 +779,42 @@ mod tests {
         assert_eq!(b.kind, BannerKind::Notice);
         p.banner_done();
         assert!(p.next_banner().is_none(), "achievements still wait for DND");
+    }
+
+    #[test]
+    fn test_achievement_jumps_queue_and_ignores_dnd() {
+        let mut p = Presenter::new();
+        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false);
+        p.set_dnd(true);
+        p.test_achievement(Tier::Gold, Announce::Banner);
+        let b = p.next_banner().expect("test shows despite DND");
+        assert_eq!((b.kind, b.name.as_str(), b.tier), (BannerKind::TestAchievement, TEST_NAME, Some(Tier::Gold)));
+        assert_eq!(b.title, ACHIEVEMENT_TITLE);
+        assert!(b.text_ready && !b.text.is_empty(), "no flavor to resolve");
+        assert_eq!(b.sound_key, SoundKey::Achievement { rule_id: String::new(), tier: Tier::Gold });
+        let b = p.confirm_show(b).expect("not requeued by DND");
+        assert_eq!(b.kind, BannerKind::TestAchievement);
+        p.banner_done();
+        assert!(p.next_banner().is_none(), "real achievements still wait for DND");
+    }
+
+    #[test]
+    fn toast_test_achievement_is_a_tier_toast_even_under_dnd() {
+        let mut p = Presenter::new();
+        p.set_dnd(true);
+        p.test_achievement(Tier::Bronze, Announce::Toast);
+        assert_eq!(p.next_toasts(), vec![Toast { amount: 0, label: TEST_NAME.into(), notice: false, skill: false, tier: Some(Tier::Bronze) }]);
+        assert!(p.next_banner().is_none(), "a toast test needs no banner");
+    }
+
+    #[test]
+    fn dnd_backlog_collapse_keeps_test_achievement() {
+        let mut p = Presenter::new();
+        p.set_dnd(true);
+        p.push(&batch((1..=5).map(|i| unlock(i, Tier::Bronze, 100)).collect()), false);
+        p.test_achievement(Tier::Silver, Announce::Banner);
+        p.set_dnd(false);
+        assert_eq!(drain(&mut p)[0].kind, BannerKind::TestAchievement, "kept out of the storm");
     }
 
     #[test]

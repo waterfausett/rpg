@@ -163,7 +163,11 @@
     const tierRows = TIERS.map((t) => {
       const row = field(cap(t), null,
         seg("tier." + t, [["banner", "Banner"], ["toast", "Pop-up"]], n.tiers[t], all !== null, cap(t) + " unlocks",
-          (v) => set("announce." + t, v, cap(t) + " unlocks now show " + ANNOUNCE[v])));
+          (v) => set("announce." + t, v, cap(t) + " unlocks now show " + ANNOUNCE[v])),
+        h("button", { type: "button", class: "btn", title: "Show a test " + cap(t) + " unlock (no exp)",
+          "aria-label": "Test " + cap(t) + " unlock", "data-k": "test." + t,
+          onclick: () => queue(() => invoke("settings_test_achievement", { tier: t }).then(
+            () => hint("Test " + cap(t) + " unlock sent"), failed)) }, "▶ Test"));
       row.prepend(h("span", { class: "tier", style: "background:var(--" + t + ")" }));
       if (all !== null) row.classList.add("disabled");
       return row;
@@ -175,7 +179,7 @@
       field("First unlock is always a banner", null,
         sw("first_banner", n.first_banner, "First unlock is always a banner",
           (on) => set("announce.first_banner", on, on ? "First unlocks always show a banner" : "First unlocks follow their tier"))),
-      h("h3", null, "By tier"),
+      h("h3", null, "By tier ", h("span", { class: "plain" }, "(▶ Test shows a sample unlock, even under Do not disturb)")),
       field("Same for every tier", all !== null ? "overrides the tier rows below" : null,
         seg("all", [["off", "Off"], ["banner", "Banner"], ["toast", "Pop-up"]], all === null ? "off" : all, false, "Same for every tier",
           (v) => v === "off"
