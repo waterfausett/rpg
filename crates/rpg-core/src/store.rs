@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::Mutex;
 
-const SCHEMA_VERSION: &str = "4";
+const SCHEMA_VERSION: &str = "5";
 
 /// SQLite-backed store. Timestamps are stored as fixed-width RFC3339 UTC
 /// strings with millisecond precision, which sort lexicographically.
@@ -183,6 +183,7 @@ impl Store {
                 id TEXT PRIMARY KEY, kind TEXT NOT NULL, ts TEXT NOT NULL, source TEXT NOT NULL,
                 repo TEXT, backfill INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL);
              CREATE INDEX IF NOT EXISTS idx_events_kind_ts ON events(kind, ts);
+             CREATE INDEX IF NOT EXISTS idx_events_kind_repo_ts ON events(kind, repo, ts);
              CREATE TABLE IF NOT EXISTS xp_ledger(
                 id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL,
                 amount INTEGER NOT NULL, reason TEXT NOT NULL, ts TEXT NOT NULL, unlock_id INTEGER);
@@ -204,7 +205,10 @@ impl Store {
                 chain_at_start INTEGER NOT NULL, multiplier REAL NOT NULL, xp INTEGER NOT NULL,
                 resolved_at TEXT, result_event_id TEXT);
              CREATE INDEX IF NOT EXISTS idx_quests_status ON quests(status);
-             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS tallies(
+                rule_id TEXT NOT NULL, key TEXT NOT NULL, upto INTEGER NOT NULL, state TEXT NOT NULL,
+                PRIMARY KEY(rule_id, key));",
         )?;
         conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', ?1)", params![SCHEMA_VERSION])?;
         Self::migrate(&conn)?;
@@ -257,6 +261,11 @@ impl Store {
             // v4: the quests table (created by `init`).
             conn.execute("UPDATE meta SET value='4' WHERE key='schema_version'", [])?;
         }
+        if version()? == "4" {
+            // v5: the tallies table (created by `init`). A later migration that rewrites stored
+            // events must also `DELETE FROM tallies`, since tallies only read events added since.
+            conn.execute("UPDATE meta SET value='5' WHERE key='schema_version'", [])?;
+        }
         Ok(())
     }
 
@@ -277,6 +286,12 @@ impl Store {
     pub fn commit_tx(&self) -> Result<()> {
         self.conn().execute_batch("COMMIT")?;
         Ok(())
+    }
+
+    /// Whether a transaction is open, so writes are cheap until it commits. Outside one, each
+    /// write commits on its own (a disk sync).
+    pub fn in_tx(&self) -> bool {
+        !self.conn().is_autocommit()
     }
 
     /// Roll back the transaction opened by `begin_tx` (same single-thread assumption).
@@ -323,12 +338,13 @@ impl Store {
 
     /// Whether another event of `kind` (optionally in `repo`) exists besides `exclude_id`.
     pub fn has_prior_event(&self, kind: EventKind, repo: Option<&str>, exclude_id: &str) -> Result<bool> {
-        let n: i64 = self.conn().query_row(
-            "SELECT COUNT(*) FROM events WHERE kind=?1 AND id<>?2 AND (?3 IS NULL OR repo=?3)",
-            params![kind.as_str(), exclude_id, repo],
-            |r| r.get(0),
-        )?;
-        Ok(n > 0)
+        let sql = if repo.is_some() {
+            "SELECT EXISTS(SELECT 1 FROM events WHERE kind=?1 AND repo=?3 AND id<>?2)"
+        } else {
+            "SELECT EXISTS(SELECT 1 FROM events WHERE kind=?1 AND id<>?2 AND ?3 IS NULL)"
+        };
+        let found: bool = self.conn().query_row(sql, params![kind.as_str(), exclude_id, repo], |r| r.get(0))?;
+        Ok(found)
     }
 
     /// Find the session-start event whose `data.session_id` matches.
@@ -383,26 +399,97 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Up to `limit` events of `kind` (optionally only in `repo`) that sort strictly before
-    /// `(ts, id)` in `events_of` order, newest first (`ts DESC, id DESC`). Pass the last one
-    /// returned as the next `(ts, id)` to page further back.
+    /// Up to `limit` events of the given kinds (optionally only in `repo`) that sort strictly
+    /// before `before = (ts, id)` in `events_of` order (with `None`, the newest events), newest
+    /// first (`ts DESC, id DESC`). Pass the last one returned as the next `before` to page further
+    /// back. An empty `kinds` slice yields no events.
     pub fn events_before(
         &self,
-        kind: EventKind,
+        kinds: &[EventKind],
         repo: Option<&str>,
-        ts: DateTime<Utc>,
-        id: &str,
+        before: Option<(DateTime<Utc>, &str)>,
         limit: u32,
     ) -> Result<Vec<Event>> {
+        if kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let marks = vec!["?"; kinds.len()].join(",");
+        let mut args: Vec<rusqlite::types::Value> = kinds.iter().map(|k| k.as_str().to_string().into()).collect();
+        let mut sql = format!("SELECT {EVENT_COLS} FROM events e WHERE e.kind IN ({marks})");
+        if let Some(r) = repo {
+            sql.push_str(" AND e.repo = ?");
+            args.push(r.to_string().into());
+        }
+        if let Some((ts, id)) = before {
+            sql.push_str(" AND (e.ts < ? OR (e.ts = ? AND e.id < ?))");
+            args.extend([ts_str(ts).into(), ts_str(ts).into(), id.to_string().into()]);
+        }
+        sql.push_str(" ORDER BY e.ts DESC, e.id DESC LIMIT ?");
+        args.push((limit as i64).into());
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), event_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Events of the given kinds with `from <= ts < to`, oldest first (`events_of` order).
+    pub fn events_between(&self, kinds: &[EventKind], from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Event>> {
+        if kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let marks = vec!["?"; kinds.len()].join(",");
+        let mut args: Vec<String> = kinds.iter().map(|k| k.as_str().to_string()).collect();
+        args.extend([ts_str(from), ts_str(to)]);
         let sql = format!(
-            "SELECT {EVENT_COLS} FROM events e
-             WHERE e.kind=?1 AND (?2 IS NULL OR e.repo=?2) AND (e.ts<?3 OR (e.ts=?3 AND e.id<?4))
-             ORDER BY e.ts DESC, e.id DESC LIMIT ?5"
+            "SELECT {EVENT_COLS} FROM events e WHERE e.kind IN ({marks}) AND e.ts >= ? AND e.ts < ?
+             ORDER BY e.ts ASC, e.id ASC"
         );
         let conn = self.conn();
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![kind.as_str(), repo, ts_str(ts), id, limit as i64], event_from_row)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), event_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Events of the given kinds stored after the one with rowid `after`, in storage order, and
+    /// the newest rowid in the table, to pass as `after` next time. Events are only ever
+    /// inserted (never updated, deleted or vacuumed), so rowids only grow and this sees every
+    /// event stored since, whatever its `ts`.
+    pub fn events_after(&self, kinds: &[EventKind], after: i64) -> Result<(Vec<Event>, i64)> {
+        let conn = self.conn();
+        let upto: i64 = conn.query_row("SELECT COALESCE(MAX(rowid), 0) FROM events", [], |r| r.get(0))?;
+        if kinds.is_empty() || upto <= after {
+            return Ok((Vec::new(), upto));
+        }
+        let marks = vec!["?"; kinds.len()].join(",");
+        let mut args: Vec<rusqlite::types::Value> = kinds.iter().map(|k| k.as_str().to_string().into()).collect();
+        args.extend([after.into(), upto.into()]);
+        let sql = format!(
+            "SELECT {EVENT_COLS} FROM events e WHERE +e.kind IN ({marks}) AND e.rowid > ? AND e.rowid <= ?
+             ORDER BY e.rowid"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), event_from_row)?;
+        Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, upto))
+    }
+
+    /// A counter's stored running tally: the rowid it has read up to (see `events_after`) and
+    /// its state. `key` says what the tally counts, so a changed rule starts a fresh one.
+    pub fn tally(&self, rule_id: &str, key: &str) -> Result<Option<(i64, String)>> {
+        Ok(self
+            .conn()
+            .query_row("SELECT upto, state FROM tallies WHERE rule_id=?1 AND key=?2", params![rule_id, key], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?)
+    }
+
+    pub fn set_tally(&self, rule_id: &str, key: &str, upto: i64, state: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO tallies(rule_id, key, upto, state) VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(rule_id, key) DO UPDATE SET upto=excluded.upto, state=excluded.state",
+            params![rule_id, key, upto, state],
+        )?;
+        Ok(())
     }
 
     /// `unlock_id` is set when the XP is an achievement's reward (see `insert_unlock`).
@@ -715,7 +802,7 @@ mod tests {
         let repos: Vec<_> = s.list_events(None, 10).unwrap().into_iter().map(|r| r.event.repo.unwrap()).collect();
         assert!(repos.contains(&"C:/work/rpg".to_string()), "{repos:?}");
         assert!(repos.contains(&"octo/widgets".to_string()), "{repos:?}");
-        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("4"));
+        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("5"));
     }
 
     #[test]
@@ -859,10 +946,12 @@ mod tests {
         s.insert_event(&ev("p", EventKind::Push, at(2))).unwrap();
         let ids = |v: Vec<Event>| v.into_iter().map(|e| e.id).collect::<Vec<_>>();
         // Strictly before (ts, id) = (3, "d2"), newest first, ties broken by id descending.
-        assert_eq!(ids(s.events_before(EventKind::Commit, None, at(3), "d2", 10).unwrap()), ["d1", "c", "b", "a"]);
-        assert_eq!(ids(s.events_before(EventKind::Commit, None, at(3), "d2", 2).unwrap()), ["d1", "c"], "limit");
-        assert_eq!(ids(s.events_before(EventKind::Commit, Some("r"), at(3), "d2", 10).unwrap()), ["d1", "c", "a"]);
-        assert_eq!(ids(s.events_before(EventKind::Commit, None, at(0), "a", 10).unwrap()), Vec::<String>::new());
+        assert_eq!(ids(s.events_before(&[EventKind::Commit], None, Some((at(3), "d2")), 10).unwrap()), ["d1", "c", "b", "a"]);
+        assert_eq!(ids(s.events_before(&[EventKind::Commit], None, Some((at(3), "d2")), 2).unwrap()), ["d1", "c"], "limit");
+        assert_eq!(ids(s.events_before(&[EventKind::Commit], Some("r"), Some((at(3), "d2")), 10).unwrap()), ["d1", "c", "a"]);
+        assert_eq!(ids(s.events_before(&[EventKind::Commit], None, Some((at(0), "a")), 10).unwrap()), Vec::<String>::new());
+        assert_eq!(ids(s.events_before(&[EventKind::Commit], None, None, 2).unwrap()), ["e", "d2"], "newest");
+        assert_eq!(ids(s.events_before(&[EventKind::Commit, EventKind::Push], None, Some((at(3), "d1")), 2).unwrap()), ["p", "c"], "kinds");
     }
 
     #[test]
@@ -881,6 +970,54 @@ mod tests {
     }
 
     #[test]
+    fn events_between_is_half_open() {
+        let s = Store::open_in_memory().unwrap();
+        let t0 = Utc::now() - Duration::days(1);
+        for (id, m) in [("a", 0), ("b", 1), ("c", 2)] {
+            s.insert_event(&ev(id, EventKind::Commit, t0 + Duration::minutes(m))).unwrap();
+        }
+        s.insert_event(&ev("p", EventKind::Push, t0 + Duration::minutes(1))).unwrap();
+        let got = s.events_between(&[EventKind::Commit], t0, t0 + Duration::minutes(2)).unwrap();
+        assert_eq!(got.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert!(s.events_between(&[], t0, t0 + Duration::days(1)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn events_after_reads_in_storage_order_and_tallies_round_trip() {
+        let s = Store::open_in_memory().unwrap();
+        assert_eq!(s.events_after(&[EventKind::Commit], 0).unwrap().1, 0, "empty table");
+        let now = Utc::now();
+        s.insert_event(&ev("new", EventKind::Commit, now)).unwrap();
+        s.insert_event(&ev("p", EventKind::Push, now)).unwrap();
+        // Stored later with an older ts (like backfill): still after, by storage order.
+        s.insert_event(&ev("old", EventKind::Commit, now - Duration::days(9))).unwrap();
+        let ids = |v: &[Event]| v.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        let (all, upto) = s.events_after(&[EventKind::Commit], 0).unwrap();
+        assert_eq!((ids(&all), upto), (vec!["new".to_string(), "old".to_string()], 3));
+        let (rest, _) = s.events_after(&[EventKind::Commit], 1).unwrap();
+        assert_eq!(ids(&rest), ["old"]);
+        let (none, upto) = s.events_after(&[EventKind::Commit], 3).unwrap();
+        assert!(none.is_empty() && upto == 3);
+
+        assert_eq!(s.tally("r", "k").unwrap(), None);
+        s.set_tally("r", "k", 2, "{}").unwrap();
+        s.set_tally("r", "k", 3, "{\"count\":1}").unwrap();
+        s.set_tally("r", "other", 1, "x").unwrap();
+        assert_eq!(s.tally("r", "k").unwrap(), Some((3, "{\"count\":1}".to_string())));
+        assert_eq!(s.tally("r", "other").unwrap(), Some((1, "x".to_string())));
+    }
+
+    #[test]
+    fn in_tx_tracks_begin_and_commit() {
+        let s = Store::open_in_memory().unwrap();
+        assert!(!s.in_tx());
+        s.begin_tx().unwrap();
+        assert!(s.in_tx());
+        s.commit_tx().unwrap();
+        assert!(!s.in_tx());
+    }
+
+    #[test]
     fn xp_events_and_lookups() {
         let s = Store::open_in_memory().unwrap();
         let now = Utc::now();
@@ -896,6 +1033,8 @@ mod tests {
         assert!(s.has_prior_event(EventKind::Commit, Some("r"), "other").unwrap());
         assert!(!s.has_prior_event(EventKind::Commit, Some("r"), "c1").unwrap());
         assert!(!s.has_prior_event(EventKind::Commit, Some("x"), "other").unwrap());
+        assert!(s.has_prior_event(EventKind::Commit, None, "other").unwrap());
+        assert!(!s.has_prior_event(EventKind::Commit, None, "c1").unwrap());
         let rows = s.list_events(Some(EventKind::Commit), 10).unwrap();
         assert_eq!((rows.len(), rows[0].xp), (1, 15));
         assert_eq!(rows[0].gains.iter().map(|g| g.amount).sum::<u64>(), 15);
@@ -904,7 +1043,7 @@ mod tests {
         assert_eq!(xp_ids, ["c1"]);
         s.meta_set("k", "v").unwrap();
         assert_eq!(s.meta_get("k").unwrap().as_deref(), Some("v"));
-        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("4"));
+        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("5"));
         let id = s.insert_unlock(&nu("r1", now)).unwrap();
         s.set_unlock_flavor(id, "hi").unwrap();
         let u = s.list_unlocks().unwrap();
@@ -971,7 +1110,7 @@ mod tests {
         s.insert_event(&ev("c1", EventKind::Commit, now)).unwrap();
         let g = &s.list_events(None, 10).unwrap()[0].gains;
         assert_eq!((g[0].tier.as_deref(), g[1].tier.as_deref()), (None, Some("silver")));
-        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("4"));
+        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("5"));
         let idx: i64 = s.conn().query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='idx_unlocks_name_ts'", [], |r| r.get(0)).unwrap();
         assert_eq!(idx, 0, "the name/ts index is only needed for the one-time backfill");
     }
@@ -1052,7 +1191,7 @@ mod tests {
             .unwrap();
         }
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("4"));
+        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("5"));
         assert!(s.active_quest().unwrap().is_none());
     }
 }
