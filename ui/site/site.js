@@ -91,6 +91,8 @@
 
   async function loadCharacter() {
     const c = await api("/api/character");
+    $("name").textContent = c.name || "you";
+    document.title = "rpg: " + (c.name ? c.name + "'s " : "") + "Character Sheet";
     $("level").textContent = c.level;
     $("crest").classList.toggle("wide", String(c.level).length >= 3);
     const pct = c.level_span ? Math.min(100, (c.into_level / c.level_span) * 100) : 0;

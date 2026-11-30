@@ -38,7 +38,7 @@ body {
 .crest small { margin-top: 3px; font-size: 9px; letter-spacing: .25em; text-transform: uppercase; color: var(--dim); }
 .who { flex: 1; min-width: 0; }
 .who .cls { font-size: 11px; letter-spacing: .22em; text-transform: uppercase; color: var(--dim); }
-.who .nm { font: 700 22px/1.2 Georgia, serif; letter-spacing: .02em; }
+.who .nm { font: 700 22px/1.2 Georgia, serif; letter-spacing: .02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .xpbar { margin-top: 10px; height: 12px; border-radius: 7px; background: var(--well); overflow: hidden;
          box-shadow: inset 0 1px 3px #000, 0 0 0 1px var(--line); }
 .xpfill { height: 100%; width: 0; border-radius: 7px; transition: width .4s;
