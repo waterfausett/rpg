@@ -23,7 +23,7 @@ Output: `target/release/rpg-app.exe` plus installers in `target/release/bundle/{
    - **macOS** (untested, [#4](../../issues/4)): `rpg_<version>_universal.dmg`, for Apple Silicon and Intel. Drag `rpg` into **Applications**. The app is not signed with an Apple Developer ID or notarized, so macOS blocks the first launch. Clear the download quarantine **before** launching it:
 
      ```
-     xattr -dr com.apple.quarantine /Applications/rpg.app
+     xattr -r -d com.apple.quarantine /Applications/rpg.app
      ```
 
      (Or try to open it once, then **System Settings → Privacy & Security → Open Anyway**.) Launch it from **Applications**, not from the disk image or Downloads: a quarantined app runs from a temporary copy at a random path, and hooks installed from there stop working once that copy is gone. The app lives in the menu bar, not the Dock. On a MacBook with a notch, a crowded menu bar hides icons behind it without telling you: if there's no rpg icon, quit some menu bar apps or use a menu bar manager to reveal it.
@@ -235,5 +235,5 @@ include = ['C:/work', 'octo/*']                # optional: only these count
 - Repo-local `reference-transaction` and `post-index-change` hooks do not run while rpg is installed (no shim for those two names, to keep git fast) ([#7](../../issues/7)).
 - A push is counted when `pre-push` runs, before the push is known to have succeeded.
 - Merge conflicts count only when a `git merge` (or a merging `git pull`) stops on them and you commit the result. Conflicts during a rebase, cherry-pick, revert or `git stash pop` don't count yet ([#44](../../issues/44)).
-- macOS builds are untested on a real Mac, and unsigned (ad-hoc signed, not notarized) ([#4](../../issues/4)). Clicking a banner there takes focus from the active app ([#64](../../issues/64)).
+- macOS builds are untested on a real Mac, and unsigned (ad-hoc signed, not notarized) ([#4](../../issues/4)).
 - The installed hooks point at the exact app (or `rpg` CLI) binary path they were installed from. If you move or reinstall the app somewhere else, run **Install hooks** again.
