@@ -14,7 +14,7 @@
   const $ = (id) => document.getElementById(id);
   const tauri = window.__TAURI__;
   let snap = null;
-  let active = "notifications";
+  let active = "profile";
   // The inline "Add pattern" row: { list, text, error } while open.
   let adding = null;
   let chain = Promise.resolve();
@@ -144,6 +144,20 @@
   }
 
   // ---- Sections ----
+  function profile(p) {
+    const current = p.name || "";
+    return [
+      h("h2", null, "Profile"),
+      field("Name", "shown on the character sheet; empty = \"you\"",
+        h("input", { type: "text", class: "txt", value: current, maxlength: 40, placeholder: "you", "aria-label": "Name",
+          "data-k": "profile.name", spellcheck: "false", onchange: (e) => {
+            const v = e.target.value.trim();
+            if (v === current) { e.target.value = current; return; }
+            set("profile.name", v || null, v ? "Name set to " + v : "Name cleared");
+          } })),
+    ];
+  }
+
   function notifications(n) {
     const all = n.all;
     const tierRows = TIERS.map((t) => {
@@ -351,7 +365,7 @@
     ];
   }
 
-  const BUILD = { notifications, sounds, integrations, quests, repos };
+  const BUILD = { profile, notifications, sounds, integrations, quests, repos };
 
   // ---- Render ----
   function render(s) {

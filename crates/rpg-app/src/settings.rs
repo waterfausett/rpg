@@ -89,6 +89,7 @@ pub fn snapshot(text: Option<&str>, sounds_root: &Path, files: &[PathBuf]) -> Va
     let volume = (f64::from(cfg.sound.volume) * 1e4).round() / 1e4;
     json!({
         "invalid": null,
+        "profile": { "name": cfg.profile.display_name() },
         "notifications": {
             "dnd": a.dnd,
             "first_banner": a.first_banner,
@@ -289,6 +290,19 @@ mod tests {
         assert_eq!(slot(&s, "tier:silver")["fallback"], "none");
         assert_eq!(slot(&s, "tier:silver")["label"], "Silver");
         assert_eq!(s["notifications"]["tiers"]["bronze"], "toast");
+    }
+
+    #[test]
+    fn snapshot_shows_profile_name() {
+        assert_eq!(snapshot(None, Path::new("/s"), &[])["profile"]["name"], serde_json::Value::Null);
+        let s = snapshot(Some("[profile]
+name = \"  \"
+"), Path::new("/s"), &[]);
+        assert_eq!(s["profile"]["name"], serde_json::Value::Null, "blank counts as unset");
+        let s = snapshot(Some("[profile]
+name = \"Ada\"
+"), Path::new("/s"), &[]);
+        assert_eq!(s["profile"]["name"], "Ada");
     }
 
     #[test]

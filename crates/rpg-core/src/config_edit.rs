@@ -28,6 +28,9 @@ impl fmt::Display for EditError {
 
 impl std::error::Error for EditError {}
 
+/// Longest `profile.name`, in characters.
+pub const NAME_MAX: usize = 40;
+
 const TIERS: [&str; 6] = ["bronze", "silver", "gold", "platinum", "legendary", "celestial"];
 
 #[derive(Clone, Copy)]
@@ -40,6 +43,8 @@ enum Kind {
     /// A number in `min..=max`; when `open_min`, `min` itself is excluded.
     FloatRange { min: f64, max: f64, open_min: bool },
     NonEmptyString,
+    /// A display name: trimmed, 1..=NAME_MAX characters, no control characters.
+    Name,
     Patterns,
 }
 
@@ -59,6 +64,7 @@ fn kind_of(key: &str) -> Option<Kind> {
         "quests.chain_step" => Kind::FloatRange { min: 0.0, max: 100.0, open_min: true },
         "quests.chain_max" => Kind::FloatRange { min: 1.0, max: 100.0, open_min: false },
         "llm.model" => Kind::NonEmptyString,
+        "profile.name" => Kind::Name,
         "paths.include" | "paths.exclude" => Kind::Patterns,
         _ => {
             if let Some(t) = key.strip_prefix("announce.") {
@@ -115,6 +121,19 @@ fn to_item(key: &str, kind: Kind, v: &Value) -> Result<Item, EditError> {
             Some(s) if !s.trim().is_empty() => Ok(toml_edit::value(s)),
             _ => Err(bad(key, "expected a non-empty string")),
         },
+        Kind::Name => {
+            let s = v.as_str().map(str::trim).ok_or_else(|| bad(key, "expected a string"))?;
+            if s.is_empty() {
+                return Err(bad(key, "expected a non-empty name"));
+            }
+            if s.chars().count() > NAME_MAX {
+                return Err(bad(key, format!("expected at most {NAME_MAX} characters")));
+            }
+            if s.chars().any(char::is_control) {
+                return Err(bad(key, "expected no control characters"));
+            }
+            Ok(toml_edit::value(s))
+        }
         Kind::Patterns => {
             let arr = v.as_array().ok_or_else(|| bad(key, "expected an array of strings"))?;
             let mut out = toml_edit::Array::new();
@@ -287,6 +306,20 @@ mod tests {
         assert_eq!(c.quests.chain_max, 3.0);
         let (_, c) = apply_edit("", "quests.offer_seconds", &json!(90)).unwrap();
         assert_eq!(c.quests.offer_seconds, 90);
+    }
+    #[test] fn profile_name_is_trimmed_validated_and_clearable() {
+        let (t, c) = apply_edit(SAMPLE, "profile.name", &json!("  Ada  ")).unwrap();
+        assert!(t.contains("[profile]
+name = \"Ada\""), "{t}");
+        assert_eq!(c.profile.display_name(), Some("Ada"));
+        let long = "x".repeat(NAME_MAX + 1);
+        for v in [json!(""), json!("   "), json!(5), json!("a
+b"), json!(long)] {
+            assert!(matches!(apply_edit(SAMPLE, "profile.name", &v), Err(EditError::BadValue { .. })), "{v}");
+        }
+        assert!(apply_edit(SAMPLE, "profile.name", &json!("x".repeat(NAME_MAX))).is_ok());
+        let (_, c) = apply_edit(&t, "profile.name", &Value::Null).unwrap();
+        assert_eq!(c.profile.display_name(), None);
     }
     #[test] fn broken_file_is_refused_untouched() {
         let err = apply_edit("[sound\nvolume = 1", "sound.volume", &json!(0.5)).unwrap_err();

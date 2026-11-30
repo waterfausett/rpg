@@ -127,6 +127,7 @@ async fn character(State(st): State<SiteState>) -> Result<Json<Value>, ApiError>
     let recent: Vec<Value> = st.store.list_xp_events(RECENT).map_err(internal)?.iter().map(|r| event_json(r, &rules)).collect();
     let skills = skills_json(&st, &cfg)?;
     Ok(Json(json!({
+        "name": cfg.profile.display_name(),
         "level": level, "total_xp": total, "into_level": into_level, "level_span": level_span,
         "totals": {
             "commits": count(EventKind::Commit)?,
@@ -489,6 +490,7 @@ globs = [\"*.md\"]
         let st = state_with(Rules::default());
         process(&st, &ev("m1", EventKind::PrMerged));
         let v = get_json(&st, "/api/character").await;
+        assert_eq!(v["name"], Value::Null, "no name set");
         assert_eq!(v["level"], 1, "100 exp is still level 1 (level 2 at 1000)");
         assert_eq!(v["total_xp"], 100);
         assert_eq!(v["into_level"], 100);
@@ -500,6 +502,13 @@ globs = [\"*.md\"]
         assert_eq!(v["recent"][0]["kind"], "pr_merged");
         assert_eq!(v["recent"][0]["base_xp"], 100);
         assert_eq!(v["recent"][0]["achievements"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn character_shows_profile_name() {
+        let st = state_with(Rules::default());
+        st.cfg.write().unwrap().profile.name = "Ada".into();
+        assert_eq!(get_json(&st, "/api/character").await["name"], "Ada");
     }
 
     #[tokio::test]

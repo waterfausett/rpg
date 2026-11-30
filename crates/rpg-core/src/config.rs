@@ -20,6 +20,21 @@ pub struct Config {
     pub updates: UpdatesConfig,
     pub announce: AnnounceConfig,
     pub quests: QuestsConfig,
+    pub profile: ProfileConfig,
+}
+
+/// Who the character is. An empty `name` shows as "you".
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ProfileConfig {
+    pub name: String,
+}
+
+impl ProfileConfig {
+    /// The name to show, or `None` when unset (blank counts as unset).
+    pub fn display_name(&self) -> Option<&str> {
+        Some(self.name.trim()).filter(|n| !n.is_empty())
+    }
 }
 
 /// Timed quests. `enabled = false` turns the feature off (an active quest ends quietly).
