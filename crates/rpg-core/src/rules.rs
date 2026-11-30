@@ -177,6 +177,9 @@ pub struct Rule {
     pub share_text: bool,
     /// `false` keeps the rule listed but the engine never evaluates it.
     pub enabled: bool,
+    /// Identifies what the rule counts (its trigger, filter and counter as written), so a stored
+    /// tally is only reused while those are unchanged.
+    pub tally_key: String,
 }
 
 impl Rule {
@@ -326,6 +329,7 @@ pub fn parse_rule(text: &str) -> Result<Rule, String> {
     }
     let steps = steps(&mut r)?;
     check_counter(&r.counter, &r.trigger)?;
+    let tally_key = format!("{:?}|{:?}|{:?}", r.trigger, r.filter, r.counter);
     let filter = Filter::try_from(r.filter.unwrap_or_default()).map_err(|e| format!("`filter`: {e}"))?;
     filter.kinds_ok(&r.trigger).map_err(|e| format!("`filter`: {e}"))?;
     Ok(Rule {
@@ -344,6 +348,7 @@ pub fn parse_rule(text: &str) -> Result<Rule, String> {
         announce: r.announce,
         hidden: r.hidden,
         share_text: r.share_text,
+        tally_key,
         enabled: r.enabled,
     })
 }
