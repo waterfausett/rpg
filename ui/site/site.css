@@ -66,8 +66,9 @@ body {
 
 .who { flex: 1; min-width: 0; }
 .who .cls { font: 500 18px/1 var(--display); color: var(--gold); opacity: .8; }
-.who .nm { margin: 2px 0 14px; font: 700 clamp(48px, 7vw, 76px)/.95 var(--display); letter-spacing: -.01em; color: var(--text);
-  text-shadow: 0 2px 0 rgba(0, 0, 0, .5), 0 0 40px rgba(255, 200, 61, .18); overflow-wrap: anywhere; }
+/* A name can be up to 40 characters: one line, cut with an ellipsis. */
+.who .nm { margin: 2px 0 14px; padding-bottom: .08em; font: 700 clamp(48px, 7vw, 76px)/.95 var(--display); letter-spacing: -.01em; color: var(--text);
+  text-shadow: 0 2px 0 rgba(0, 0, 0, .5); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .xpline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 22px; font-size: 17px; color: var(--dim);
   font-variant-numeric: tabular-nums; }
 #xptext { color: var(--text); }
