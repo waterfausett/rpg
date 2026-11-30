@@ -1,0 +1,5 @@
+Grenze (Omnibus-Type) and Alegreya Sans (Juan Pablo del Peral, Huerta Tipográfica) are licensed
+under the SIL Open Font License, Version 1.1: https://openfontlicense.org
+
+The .woff2 files here are the Latin subsets published by Fontsource (@fontsource/grenze and
+@fontsource/alegreya-sans, version 5.2.8).

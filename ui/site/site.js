@@ -44,6 +44,13 @@
     return ranks.length ? TIERS[Math.max(...ranks)] : "gold";
   }
 
+  // Plain names for event kinds that arrive without a label of their own.
+  const KIND_LABELS = {
+    commit: "Commit", push: "Push", pr_opened: "Opened a PR", pr_merged: "Merged a PR", review_submitted: "Review",
+    merge_conflict_resolved: "Resolved a merge conflict", claude_session_start: "Claude session started",
+    claude_session_end: "Claude session ended",
+  };
+
   function eventRow(ev) {
     const li = el("li");
     const achs = ev.achievements || [];
@@ -58,7 +65,7 @@
     const xp = el("span", "xp" + (base ? "" : " zero"), base ? "+" + num(base) + " exp" : achs.length ? "" : "no exp");
     xp.title = "Total: " + num(ev.xp) + " exp";
     li.appendChild(xp);
-    const kind = el("span", "kind", (ev.label || ev.kind) + (ev.backfill ? " (history)" : ""));
+    const kind = el("span", "kind", (ev.label || KIND_LABELS[ev.kind] || ev.kind) + (ev.backfill ? " (history)" : ""));
     achs.forEach((a) => {
       const b = el("span", "achbadge", "★ " + a.name + " +" + num(a.xp));
       b.style.setProperty("--tier", tierVar(a.tier));
@@ -96,7 +103,7 @@
     $("level").textContent = c.level;
     $("crest").classList.toggle("wide", String(c.level).length >= 3);
     const pct = c.level_span ? Math.min(100, (c.into_level / c.level_span) * 100) : 0;
-    $("xpfill").style.width = pct + "%";
+    $("ringfill").style.strokeDashoffset = String(100 - pct);
     $("xptext").textContent = c.into_level.toLocaleString() + " / " + c.level_span.toLocaleString() +
       " exp to level " + (c.level + 1);
     $("xptotal").textContent = c.total_xp.toLocaleString() + " total";
@@ -310,6 +317,36 @@
     return wrap;
   }
 
+  // "◆ Gold": a gem, then the tier's name.
+  function tierLabel(tier) {
+    const t = el("div", "tier " + tier, tier);
+    t.prepend(el("span", "gem"));
+    return t;
+  }
+
+  // "14 of 52 unlocked", then one gem per tier with how many of that tier are unlocked.
+  function tally(list, got, total) {
+    const box = $("tally");
+    box.replaceChildren();
+    const sum = el("span", "tsum");
+    sum.appendChild(el("b", null, num(got)));
+    sum.appendChild(document.createTextNode(" of " + num(total) + " unlocked"));
+    box.appendChild(sum);
+    TIERS.forEach((t) => {
+      const n = list.filter((a) => a.unlocked && a.tier === t).length;
+      const all = list.filter((a) => a.tier === t).length;
+      if (!all) return;
+      const item = el("span", "tt" + (n ? "" : " none"));
+      item.style.setProperty("--tier", tierVar(t));
+      const gem = el("span", "gem");
+      gem.style.setProperty("--tier", tierVar(t));
+      item.appendChild(gem);
+      item.appendChild(el("b", null, num(n)));
+      item.appendChild(document.createTextNode(" " + t));
+      box.appendChild(item);
+    });
+  }
+
   async function loadAchievements() {
     const data = await api("/api/achievements");
     const list = data.achievements || [];
@@ -319,9 +356,10 @@
     const grid = $("achievements");
     grid.replaceChildren();
     if (!list.length && !hidden) grid.appendChild(el("p", "empty", "No achievement rules loaded."));
+    tally(list, got, list.length + hidden);
     list.forEach((a) => {
       const card = el("div", "ach " + (a.unlocked ? "unlocked t-" + a.tier : "locked") + (a.ladder ? " ladder" : ""));
-      card.appendChild(el("div", "tier " + a.tier, a.tier));
+      card.appendChild(tierLabel(a.tier));
       card.appendChild(el("div", "name", a.name));
       if (a.enabled === false) card.appendChild(el("span", "off", "off"));
       const text = a.unlocked ? a.flavor_text_latest : a.hint;
@@ -373,7 +411,7 @@
     board.replaceChildren();
     q.board.forEach((b) => {
       const card = el("div", "ach quest t-" + (TIERS.includes(b.tier) ? b.tier : "gold") + (b.completions ? " unlocked" : " locked"));
-      card.appendChild(el("div", "tier " + b.tier, b.tier));
+      card.appendChild(tierLabel(b.tier));
       card.appendChild(el("div", "name", b.name));
       if (!b.enabled) card.appendChild(el("span", "off", "off"));
       if (b.hint) card.appendChild(el("div", "desc", b.hint));
