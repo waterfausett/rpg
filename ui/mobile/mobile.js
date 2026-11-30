@@ -1,4 +1,4 @@
-// rpg for Android: the character sheet, Health Connect setup, and step syncing.
+// rpg for Android: the character sheet, access setup (steps, screen time, calls), and syncing.
 const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
 const fmt = (n) => Number(n).toLocaleString();
@@ -119,9 +119,20 @@ $("banner").addEventListener("click", next);
 
 // ---- Health Connect ----
 
-function renderToday(steps) {
-  $("today-steps").textContent = fmt(steps);
-  $("today-bar").style.width = `${Math.min(100, (100 * steps) / GOAL)}%`;
+function duration(minutes) {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return h ? `${h}h ${m}m` : `${m} min`;
+}
+
+function renderToday(r) {
+  $("today-steps").textContent = fmt(r.today_steps);
+  $("today-bar").style.width = `${Math.min(100, (100 * r.today_steps) / GOAL)}%`;
+  const more = [];
+  if (r.today_screen_minutes != null) more.push(`${duration(r.today_screen_minutes)} on screen`);
+  if (r.today_call_minutes != null) more.push(`${duration(r.today_call_minutes)} on calls`);
+  $("today-more").textContent = more.join(" · ");
+  $("today-more").hidden = !more.length;
 }
 
 async function checkHealth() {
@@ -154,6 +165,55 @@ async function checkHealth() {
   }
   return st.granted;
 }
+
+// ---- Usage access and the call log ----
+
+async function refreshAccess() {
+  let st;
+  try {
+    st = await invoke("access_status");
+  } catch (e) {
+    return false; // Desktop dev build: nothing to show.
+  }
+  $("habits").hidden = false;
+  const set = (id, ok, yes, no) => {
+    $(`${id}-state`).textContent = ok ? yes : no;
+    $(`${id}-state`).classList.toggle("ok", ok);
+    $(`${id}-btn`).hidden = ok;
+  };
+  set("usage", st.usage, "Allowed. Screen time, unlocks and app categories.", "Off. Android lists it under Settings › Usage access: pick rpg.");
+  set("calls", st.callLog, "Allowed. Call counts and minutes.", "Off. Only counts and durations are read.");
+  return st.usage || st.callLog;
+}
+
+/** Refresh every access card, and sync when anything can be read. */
+async function checkAndSync() {
+  const health = await checkHealth();
+  const other = await refreshAccess();
+  if (health || other) await sync();
+  return health || other;
+}
+
+$("usage-btn").addEventListener("click", async () => {
+  try {
+    const r = await invoke("request_usage");
+    await refreshAccess();
+    if (r.granted) await sync();
+  } catch (e) {
+    toast(`Couldn't open the setting: ${e}`);
+  }
+});
+
+$("calls-btn").addEventListener("click", async () => {
+  try {
+    const r = await invoke("request_call_log");
+    await refreshAccess();
+    if (r.granted) await sync();
+    else toast("Call log access wasn't granted.");
+  } catch (e) {
+    toast(`Call log: ${e}`);
+  }
+});
 
 // ---- Unlock banner settings ----
 
@@ -225,7 +285,7 @@ async function sync() {
   $("sync").disabled = true;
   try {
     const r = await invoke("sync");
-    renderToday(r.today_steps);
+    renderToday(r);
     // A first sync can unlock a pile at once: show the first few, then sum up the rest.
     const shown = r.unlocks.slice(0, 4);
     for (const u of shown) enqueue({ tier: u.tier, tierClass: u.tier, title: u.title, text: u.text, xp: u.xp });
@@ -243,8 +303,7 @@ async function sync() {
 }
 
 $("sync").addEventListener("click", async () => {
-  if (await checkHealth()) await sync();
-  else toast("Allow step access first.");
+  if (!(await checkAndSync())) toast("Allow step, usage or call log access first.");
 });
 
 $("connect-btn").addEventListener("click", async () => {
@@ -276,13 +335,14 @@ $("seed").addEventListener("click", async () => {
 // Sync when the app comes back to the foreground.
 document.addEventListener("visibilitychange", async () => {
   if (document.visibilityState !== "visible") return;
-  await refreshBanners(); // Back from a system settings screen, maybe.
-  if (await checkHealth()) await sync();
+  // Back from a system settings screen, maybe.
+  await refreshBanners();
+  await checkAndSync();
 });
 
 (async function start() {
   await refreshSheet();
   await refreshBanners();
   if (await invoke("is_debug")) $("debug").hidden = false;
-  if (await checkHealth()) await sync();
+  await checkAndSync();
 })();

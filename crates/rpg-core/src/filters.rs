@@ -5,7 +5,7 @@ use chrono::{DateTime, Datelike, FixedOffset, Timelike, Weekday};
 use globset::GlobSet;
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -57,6 +57,13 @@ pub struct RawFilter {
     pub pr_open_minutes: Option<RawRange>,
     pub session_minutes: Option<RawRange>,
     pub steps: Option<RawRange>,
+    pub screen_minutes: Option<RawRange>,
+    pub unlocks: Option<RawRange>,
+    pub first_use: Option<RawRange>,
+    pub last_use: Option<RawRange>,
+    pub category_minutes: Option<BTreeMap<String, RawRange>>,
+    pub calls: Option<RawRange>,
+    pub call_minutes: Option<RawRange>,
     pub message_length: Option<RawRange>,
     pub open_sessions: Option<RawMin>,
     pub chain: Option<RawRange>,
@@ -87,6 +94,9 @@ pub struct Filter {
     pr_open_minutes: Option<RawRange>,
     session_minutes: Option<RawRange>,
     steps: Option<RawRange>,
+    /// Phone-day number fields (`screen_minutes`, `calls`, ...): `(data key, range)`.
+    phone: Vec<(&'static str, RawRange)>,
+    category_minutes: Option<BTreeMap<String, RawRange>>,
     message_length: Option<RawRange>,
     open_sessions: Option<u64>,
     chain: Option<RawRange>,
@@ -220,6 +230,21 @@ impl TryFrom<RawFilter> for Filter {
             pr_open_minutes: r.pr_open_minutes,
             session_minutes: r.session_minutes,
             steps: r.steps,
+            phone: [
+                ("screen_minutes", r.screen_minutes),
+                ("unlocks", r.unlocks),
+                ("first_use", r.first_use),
+                ("last_use", r.last_use),
+                ("calls", r.calls),
+                ("call_minutes", r.call_minutes),
+            ]
+            .into_iter()
+            .filter_map(|(k, r)| Some((k, r?)))
+            .collect(),
+            category_minutes: match r.category_minutes {
+                Some(m) if m.is_empty() => return Err("`category_minutes` is empty (leave it out to match everything)".into()),
+                m => m,
+            },
             message_length: r.message_length,
             open_sessions: r.open_sessions.map(|o| o.min),
             chain: r.chain,
@@ -273,6 +298,8 @@ impl Filter {
             pr_open_minutes,
             session_minutes,
             steps,
+            phone,
+            category_minutes,
             message_length,
             open_sessions,
             chain,
@@ -298,6 +325,8 @@ impl Filter {
             && pr_open_minutes.is_none()
             && session_minutes.is_none()
             && steps.is_none()
+            && phone.is_empty()
+            && category_minutes.is_none()
             && message_length.is_none()
             && open_sessions.is_none()
             && chain.is_none()
@@ -334,6 +363,8 @@ impl Filter {
             && (self.lines.is_none() || lines_keys.is_some_and(|(a, r)| num(a) && num(r)))
             && (self.session_minutes.is_none() || num("session_minutes"))
             && (self.steps.is_none() || num("steps"))
+            && self.phone.iter().all(|(k, _)| num(k))
+            && (self.category_minutes.is_none() || data["categories"].is_object())
             && (self.chain.is_none() || num("chain"))
             && (self.quest.is_none() || text("quest_id"))
             && (self.open_sessions.is_none() || num("open_sessions"))
@@ -428,6 +459,18 @@ impl Filter {
                 return false;
             }
         }
+        for (k, r) in &self.phone {
+            if !data[*k].as_f64().is_some_and(|v| in_range(r, v)) {
+                return false;
+            }
+        }
+        if let Some(cats) = &self.category_minutes {
+            // A category with no use that day is 0 minutes, as long as the day has categories at all.
+            let Some(have) = data["categories"].as_object() else { return false };
+            if !cats.iter().all(|(c, r)| in_range(r, have.get(c).and_then(|v| v.as_f64()).unwrap_or(0.0))) {
+                return false;
+            }
+        }
         if let Some(r) = &self.chain {
             if !data["chain"].as_f64().is_some_and(|v| in_range(r, v)) {
                 return false;
@@ -489,7 +532,9 @@ impl Filter {
         use EventKind::*;
         let commit_only =
             self.message.is_some() || self.hash.is_some() || self.hash_palindrome.is_some() || self.message_length.is_some();
-        let checks: [(&str, bool, &[EventKind]); 9] = [
+        let has = |k: &str| self.phone.iter().any(|(p, _)| *p == k);
+        let screen = has("screen_minutes") || has("unlocks") || has("first_use") || has("last_use") || self.category_minutes.is_some();
+        let checks: [(&str, bool, &[EventKind]); 11] = [
             ("message/hash/message_length", commit_only, &[Commit]),
             ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
@@ -497,6 +542,8 @@ impl Filter {
             ("session_minutes", self.session_minutes.is_some(), &[ClaudeSessionEnd]),
             ("open_sessions", self.open_sessions.is_some(), &[ClaudeSessionStart]),
             ("steps", self.steps.is_some(), &[StepsDaily]),
+            ("screen_minutes/unlocks/first_use/last_use/category_minutes", screen, &[ScreenDaily]),
+            ("calls/call_minutes", has("calls") || has("call_minutes"), &[CallsDaily]),
             ("chain", self.chain.is_some(), &[QuestCompleted]),
             ("quest", self.quest.is_some(), &[QuestCompleted, QuestFailed]),
         ];
@@ -756,6 +803,37 @@ not = { files_any = ['tests/**', '*.test.*'] }";
         assert!(!f.matches(&ev(EventKind::StepsDaily, "2026-01-05T23:59:59Z", json!({})), utc()));
         assert!(f.kinds_ok(&[EventKind::StepsDaily]).is_ok());
         assert!(f.kinds_ok(&[EventKind::Commit]).is_err());
+    }
+
+    #[test]
+    fn phone_day_ranges() {
+        let day = |d: Value| ev(EventKind::ScreenDaily, "2026-01-05T23:59:59Z", d);
+        let f = filt("screen_minutes = { max = 120 }\nlast_use = { max = 23 }");
+        assert!(f.matches(&day(json!({"screen_minutes": 95, "last_use": 22.5})), utc()));
+        assert!(!f.matches(&day(json!({"screen_minutes": 95, "last_use": 23.25})), utc()));
+        assert!(!f.matches(&day(json!({"screen_minutes": 121, "last_use": 20.0})), utc()));
+        assert!(!f.matches(&day(json!({"screen_minutes": 0})), utc()), "no use: no last_use, never matches");
+        assert!(f.kinds_ok(&[EventKind::ScreenDaily]).is_ok());
+        assert!(f.kinds_ok(&[EventKind::CallsDaily]).is_err());
+
+        let calls = filt("call_minutes = { min = 30 }");
+        let c = |m| ev(EventKind::CallsDaily, "2026-01-05T23:59:59Z", json!({"calls": 2, "call_minutes": m}));
+        assert!(calls.matches(&c(45), utc()));
+        assert!(!calls.matches(&c(10), utc()));
+        assert!(calls.kinds_ok(&[EventKind::CallsDaily]).is_ok());
+        assert!(calls.kinds_ok(&[EventKind::ScreenDaily]).is_err());
+    }
+
+    #[test]
+    fn category_minutes_treats_unused_categories_as_zero() {
+        let day = |d: Value| ev(EventKind::ScreenDaily, "2026-01-05T23:59:59Z", d);
+        let f = filt("category_minutes = { social = { max = 30 }, game = { min = 1 } }");
+        assert!(f.matches(&day(json!({"categories": {"social": 12, "game": 40}})), utc()));
+        assert!(!f.matches(&day(json!({"categories": {"social": 31, "game": 40}})), utc()));
+        assert!(!f.matches(&day(json!({"categories": {"social": 5}})), utc()), "no games is 0 minutes");
+        assert!(!f.matches(&day(json!({"screen_minutes": 3})), utc()), "no categories at all");
+        let raw: RawFilter = toml::from_str("category_minutes = {}").unwrap();
+        assert!(Filter::try_from(raw).is_err());
     }
 
     #[test]

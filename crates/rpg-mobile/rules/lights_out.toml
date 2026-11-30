@@ -1,0 +1,12 @@
+id = "lights_out"
+name = "Lights Out"
+trigger = ["screen_daily"]
+filter = { last_use = { max = 23 } }
+counter = { type = "lifetime" }
+tiers = [
+  { tier = "bronze", at = 7 },
+  { tier = "silver", at = 30 },
+  { tier = "gold", at = 100 },
+]
+hint = "Put the phone down before 11 pm."
+fallback = "Phone down before eleven. The campfire is out, the tavern is closed, and you actually went to bed."

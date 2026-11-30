@@ -120,3 +120,5 @@ ul { list-style: none; margin: 0; padding: 0; }
 .toast { position: fixed; left: 16px; right: 16px; bottom: calc(env(safe-area-inset-bottom) + 16px); z-index: 11;
   padding: 12px 14px; border-radius: 12px; background: #2a0d10; border: 1px solid var(--crimson); color: var(--text); }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+.today-more { margin: 10px 0 0; color: var(--text); font-size: 14px; }

@@ -34,13 +34,27 @@
       </div>
       <p class="steps"><span id="today-steps">—</span> <span class="unit">steps</span></p>
       <div class="bar"><div class="bar-fill" id="today-bar"></div></div>
-      <p class="note" id="today-note">Today's steps count once the day is over.</p>
+      <p class="today-more" id="today-more" hidden></p>
+      <p class="note" id="today-note">Today counts once the day is over.</p>
     </section>
 
     <section class="card connect" id="connect" hidden>
       <h2>Connect Health Connect</h2>
       <p id="connect-text">rpg reads your daily step totals from Health Connect. Nothing leaves this phone.</p>
       <button class="gold" id="connect-btn" type="button">Allow step access</button>
+    </section>
+
+    <section class="card banners" id="habits" hidden>
+      <h2>Screen time and calls</h2>
+      <p>Achievements for screen time, unlocks and phone calls. rpg keeps only daily totals, never app names, numbers or contacts, and nothing leaves this phone.</p>
+      <div class="row">
+        <div><strong>Usage access</strong><span class="state" id="usage-state"></span></div>
+        <button class="ghost" id="usage-btn" type="button">Allow</button>
+      </div>
+      <div class="row">
+        <div><strong>Call log</strong><span class="state" id="calls-state"></span></div>
+        <button class="ghost" id="calls-btn" type="button">Allow</button>
+      </div>
     </section>
 
     <section class="card banners" id="banners" hidden>

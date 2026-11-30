@@ -6,20 +6,41 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.time.ZoneId
 import org.json.JSONObject
 
-/** Background sync: read Health Connect, record finished days, queue their banners. */
+/** Background sync: read what the phone allows, record finished days, queue their banners. */
 object Sync {
     private const val TAG = "rpg"
     private const val DAYS = 30
     private val lock = Mutex()
 
-    /** Returns how many banners it queued. Does nothing without step access. */
+    /** Something to read is granted (steps, usage access or the call log). */
+    suspend fun anything(ctx: Context): Boolean =
+        Usage.allowed(ctx) || Calls.allowed(ctx) || Health.available(ctx) && Health.granted(ctx).contains(Health.READ)
+
+    /**
+     * Steps, screen time and calls for the last [days] days, from whatever access is granted,
+     * as the JSON rpg-mobile's `DailyData` expects: `{today, steps, screen, calls}`.
+     */
+    suspend fun collect(ctx: Context, days: Int): JSONObject {
+        val out = JSONObject().put("today", LocalDate.now(ZoneId.systemDefault()).toString())
+        if (Health.available(ctx) && Health.granted(ctx).contains(Health.READ)) {
+            out.put("steps", Health.dailySteps(ctx, days))
+        }
+        withContext(Dispatchers.IO) {
+            if (Usage.allowed(ctx)) out.put("screen", Usage.daily(ctx))
+            if (Calls.allowed(ctx)) out.put("calls", Calls.daily(ctx, days))
+        }
+        return out
+    }
+
+    /** Returns how many banners it queued. Does nothing without any access. */
     suspend fun run(ctx: Context): Int = lock.withLock {
-        if (!Health.available(ctx)) return 0
-        if (!Health.granted(ctx).contains(Health.READ)) return 0
-        val steps = Health.dailySteps(ctx, DAYS)
-        val report = JSONObject(withContext(Dispatchers.IO) { Native.recordDays(Native.home(ctx), steps.toString()) })
+        if (!anything(ctx)) return 0
+        val data = collect(ctx, DAYS)
+        val report = JSONObject(withContext(Dispatchers.IO) { Native.recordDays(Native.home(ctx), data.toString()) })
         if (report.has("error")) throw IllegalStateException(report.getString("error"))
         val banners = banners(report)
         Prefs.enqueue(ctx, banners)

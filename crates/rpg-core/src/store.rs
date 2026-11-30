@@ -146,6 +146,7 @@ fn source_str(s: Source) -> &'static str {
         Source::Claude => "claude",
         Source::Quest => "quest",
         Source::Health => "health",
+        Source::Phone => "phone",
     }
 }
 

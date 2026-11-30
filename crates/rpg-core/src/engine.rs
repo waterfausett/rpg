@@ -118,6 +118,7 @@ pub fn base_label(kind: EventKind) -> Option<&'static str> {
         EventKind::ClaudeSessionEnd => Some("Claude session"),
         EventKind::QuestCompleted | EventKind::QuestFailed => None,
         EventKind::StepsDaily => Some("steps"),
+        EventKind::ScreenDaily | EventKind::CallsDaily => None,
     }
 }
 
@@ -131,7 +132,11 @@ fn base_xp(store: &Store, cfg: &Config, ev: &Event) -> Result<Option<(u64, &'sta
         EventKind::PrMerged => cfg.xp.pr_merged,
         EventKind::ReviewSubmitted => cfg.xp.review,
         EventKind::StepsDaily => ev.data["steps"].as_u64().unwrap_or(0) / 1000 * cfg.xp.per_1000_steps,
-        EventKind::ClaudeSessionStart | EventKind::QuestCompleted | EventKind::QuestFailed => return Ok(None),
+        EventKind::ClaudeSessionStart
+        | EventKind::QuestCompleted
+        | EventKind::QuestFailed
+        | EventKind::ScreenDaily
+        | EventKind::CallsDaily => return Ok(None),
         EventKind::ClaudeSessionEnd => {
             let has_start = match ev.data["session_id"].as_str() {
                 Some(id) => store.find_session_start(id)?.is_some(),

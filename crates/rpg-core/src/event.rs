@@ -17,6 +17,10 @@ pub enum EventKind {
     QuestFailed,
     /// One local day's step total from Health Connect (Android), sent once the day is over.
     StepsDaily,
+    /// One local day of screen use from Android's usage stats, sent once the day is over.
+    ScreenDaily,
+    /// One local day of phone calls from the call log, sent once the day is over.
+    CallsDaily,
 }
 
 impl EventKind {
@@ -33,6 +37,8 @@ impl EventKind {
             EventKind::QuestCompleted => "quest_completed",
             EventKind::QuestFailed => "quest_failed",
             EventKind::StepsDaily => "steps_daily",
+            EventKind::ScreenDaily => "screen_daily",
+            EventKind::CallsDaily => "calls_daily",
         }
     }
 
@@ -50,6 +56,8 @@ pub enum Source {
     Claude,
     Quest,
     Health,
+    /// The phone itself: usage stats and the call log.
+    Phone,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

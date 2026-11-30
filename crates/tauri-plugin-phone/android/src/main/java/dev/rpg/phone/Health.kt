@@ -45,11 +45,10 @@ object Health {
     suspend fun granted(ctx: Context): Set<String> = client(ctx).permissionController.getGrantedPermissions()
 
     /**
-     * Step totals for the last [days] local days, today included, as the JSON rpg-core's
-     * `DailySteps` expects: `{today, days: [{date, steps, offsetSeconds}]}`. Days without
-     * steps are left out.
+     * Step totals for the last [days] local days, today included: `[{date, steps,
+     * offsetSeconds}]`, oldest first. Days without steps are left out.
      */
-    suspend fun dailySteps(ctx: Context, days: Int): JSONObject {
+    suspend fun dailySteps(ctx: Context, days: Int): JSONArray {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
         val start = today.minusDays((days.coerceAtLeast(1) - 1).toLong()).atStartOfDay()
@@ -72,7 +71,7 @@ object Health {
                     .put("offsetSeconds", zone.rules.getOffset(b.startTime.atZone(zone).toInstant()).totalSeconds),
             )
         }
-        return JSONObject().put("today", today.toString()).put("days", out)
+        return out
     }
 
     /** Debug builds: a manual steps record from 08:00 to 20:00 local on [date]. */

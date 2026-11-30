@@ -14,10 +14,10 @@ object Native {
     }
 
     /**
-     * Records the finished days in [stepsJson] (`DailySteps`) under [home] and returns the
-     * `SyncReport` as JSON, or `{"error": "..."}`.
+     * Records the finished days in [dataJson] (`DailyData`, see [Sync.collect]) under [home] and
+     * returns the `SyncReport` as JSON, or `{"error": "..."}`.
      */
-    external fun recordDays(home: String, stepsJson: String): String
+    external fun recordDays(home: String, dataJson: String): String
 
     /** The app's `app_data_dir()`, which the app reports on every start (see `startBackground`);
      *  Tauri's Android data dir before that. */

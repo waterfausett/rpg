@@ -61,6 +61,8 @@ Unknown fields are a load error, so a typo is reported rather than silently igno
 | `quest_completed` | quest (internal) | `quest_id`, `tier`, `chain` (level reached after this completion), `multiplier`, `xp` |
 | `quest_failed` | quest (internal) | `quest_id`, `tier`, `chain_lost` (the chain level that was lost) |
 | `steps_daily` | Health Connect (Android app) | `date` (`YYYY-MM-DD`, local), `steps`. One event per finished day; `ts` is the last second of that day |
+| `screen_daily` | usage access (Android app) | `date`, `screen_minutes` (an app in the foreground, the home screen not counted), `categories` (minutes per app category: `social`, `game`, `video`, `audio`, `image`, `news`, `maps`, `productivity`, `accessibility`, `other`), and when known `unlocks`, `first_use` and `last_use` (hours after local midnight: `7.5` is 07:30). One per finished day, like `steps_daily`, for days the usage history fully covers |
+| `calls_daily` | call log (Android app) | `date`, `calls` (calls that connected, either way), `call_minutes`, `missed`. One per finished day, days without calls included |
 
 Older events may lack newer fields. A filter on a missing field never matches.
 
@@ -94,6 +96,9 @@ A filter that can never match one of the rule's `trigger` kinds is a load error 
 | `session_minutes` | `{ min, max }` | `claude_session_end` | the session length is within the range (only for sessions with a known start) |
 | `open_sessions` | `{ min }` | `claude_session_start` | at least this many Claude sessions are open, this one included |
 | `steps` | `{ min, max }` | `steps_daily` | the day's step total is within the range |
+| `screen_minutes`, `unlocks`, `first_use`, `last_use` | `{ min, max }` | `screen_daily` | that field is within the range. `first_use`/`last_use` are hours after midnight, so `last_use = { max = 23 }` is "nothing after 11 pm". A day without use has neither, so it never matches them |
+| `category_minutes` | table of `{ min, max }` by category | `screen_daily` | every listed category's minutes are within its range; a category with no use that day is 0 (`category_minutes = { social = { max = 30 } }`) |
+| `calls`, `call_minutes` | `{ min, max }` | `calls_daily` | that field is within the range |
 | `chain` | `{ min, max }` | `quest_completed` | the chain level reached is within the range |
 | `quest` | list of globs | `quest_completed`, `quest_failed` | the quest id matches one of the globs |
 | `not` | a filter table | as its inner filters | the inner filter does **not** match. It takes the same fields as `filter` (`not = { files_any = ["tests/*"] }` is "touches no tests") and is checked against the trigger kinds the same way. An event missing a field the inner filter reads matches neither: "touches no tests" never matches an event without a file list. |

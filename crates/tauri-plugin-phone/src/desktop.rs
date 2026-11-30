@@ -1,4 +1,4 @@
-use crate::{BannerStatus, DailySteps, Error, Granted, Result, Status};
+use crate::{AccessStatus, BannerStatus, DailyData, Error, Granted, Result, Status};
 use serde::de::DeserializeOwned;
 use tauri::{plugin::PluginApi, AppHandle, Runtime};
 
@@ -16,7 +16,16 @@ impl<R: Runtime> Phone<R> {
     pub fn request_permission(&self) -> Result<Granted> {
         Err(Error::Unsupported)
     }
-    pub fn daily_steps(&self, _days: u32) -> Result<DailySteps> {
+    pub fn daily_data(&self, _days: u32) -> Result<DailyData> {
+        Err(Error::Unsupported)
+    }
+    pub fn access_status(&self) -> Result<AccessStatus> {
+        Ok(AccessStatus { usage: false, call_log: false })
+    }
+    pub fn request_usage(&self) -> Result<Granted> {
+        Err(Error::Unsupported)
+    }
+    pub fn request_call_log(&self) -> Result<Granted> {
         Err(Error::Unsupported)
     }
     pub fn insert_test_steps(&self, _date: &str, _steps: u64) -> Result<()> {

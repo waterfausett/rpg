@@ -1,0 +1,12 @@
+id = "chatterbox"
+name = "Chatterbox"
+trigger = ["calls_daily"]
+counter = { type = "lifetime", sum = "call_minutes" }
+tiers = [
+  { tier = "bronze", at = 60 },
+  { tier = "silver", at = 600 },
+  { tier = "gold", at = 3000 },
+  { tier = "platinum", at = 10000 },
+]
+hint = "Minutes spent on phone calls, all time."
+fallback = "Another milestone of minutes on the phone. Actual voices, in real time. Very retro."

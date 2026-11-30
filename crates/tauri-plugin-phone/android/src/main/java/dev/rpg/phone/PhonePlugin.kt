@@ -51,7 +51,10 @@ class DelayArgs {
 }
 
 @TauriPlugin(
-    permissions = [Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = "notifications")],
+    permissions = [
+        Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = "notifications"),
+        Permission(strings = [Manifest.permission.READ_CALL_LOG], alias = "callLog"),
+    ],
 )
 class PhonePlugin(private val activity: Activity) : Plugin(activity) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -117,9 +120,49 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
-    fun dailySteps(invoke: Invoke) {
+    fun dailyData(invoke: Invoke) {
         val args = invoke.parseArgs(DaysArgs::class.java)
-        launch(invoke) { invoke.resolve(JSObject(Health.dailySteps(activity, args.days).toString())) }
+        launch(invoke) { invoke.resolve(JSObject(Sync.collect(activity, args.days).toString())) }
+    }
+
+    // ---- Usage access and the call log ----
+
+    @Command
+    fun accessStatus(invoke: Invoke) {
+        val ret = JSObject()
+        ret.put("usage", Usage.allowed(activity))
+        ret.put("callLog", Calls.allowed(activity))
+        invoke.resolve(ret)
+    }
+
+    @Command
+    fun requestUsage(invoke: Invoke) {
+        startActivityForResult(invoke, Usage.settingsIntent(activity), "usageResult")
+    }
+
+    @ActivityCallback
+    fun usageResult(invoke: Invoke, result: ActivityResult) {
+        val ret = JSObject()
+        ret.put("granted", Usage.allowed(activity))
+        invoke.resolve(ret)
+        if (Usage.allowed(activity)) runCatching { Background.apply(activity) }
+    }
+
+    @Command
+    fun requestCallLog(invoke: Invoke) {
+        if (Calls.allowed(activity)) {
+            callLogResult(invoke)
+            return
+        }
+        requestPermissionForAlias("callLog", invoke, "callLogResult")
+    }
+
+    @PermissionCallback
+    fun callLogResult(invoke: Invoke) {
+        val ret = JSObject()
+        ret.put("granted", Calls.allowed(activity))
+        invoke.resolve(ret)
+        if (Calls.allowed(activity)) runCatching { Background.apply(activity) }
     }
 
     @Command

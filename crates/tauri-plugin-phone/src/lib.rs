@@ -1,5 +1,6 @@
 //! The rpg mobile app's Android side, written in Kotlin (`android/`):
 //! - Health Connect: availability, permissions and daily step totals.
+//! - Usage access and the call log: daily screen time, unlocks and call time.
 //! - Background sync: a WorkManager job, or an always-on service that also syncs on unlock.
 //!   Either one runs the engine through `rpg_mobile_lib`'s JNI entry point, not through Tauri.
 //! - Unlock banners: drawn over other apps once the phone is unlocked, or posted as
@@ -67,13 +68,65 @@ pub struct DaySteps {
     pub offset_seconds: i32,
 }
 
+/// One local day of screen use, from Android's usage stats.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DayScreen {
+    pub date: String,
+    pub offset_seconds: i32,
+    /// Time with an app in the foreground, the home screen not counted.
+    pub screen_minutes: u64,
+    /// Times the lock screen was dismissed. Left out where Android doesn't report it (before
+    /// Android 9, or with no lock screen).
+    pub unlocks: Option<u64>,
+    /// When the first and last app use of the day began and ended, in hours after local
+    /// midnight (`7.5` is 07:30). Left out on a day without any use.
+    pub first_use: Option<f64>,
+    pub last_use: Option<f64>,
+    /// Minutes per app category (`social`, `game`, `video`, `audio`, `image`, `news`, `maps`,
+    /// `productivity`, `accessibility`, `other`). Categories with no use are left out.
+    #[serde(default)]
+    pub categories: std::collections::BTreeMap<String, u64>,
+}
+
+/// One local day of phone calls, from the call log.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DayCalls {
+    pub date: String,
+    pub offset_seconds: i32,
+    /// Calls that connected, either way.
+    pub calls: u64,
+    /// Their total length, rounded to the minute.
+    pub call_minutes: u64,
+    pub missed: u64,
+}
+
+/// Everything the phone could read, by local day. Each list is empty when its access isn't
+/// granted.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyData {
+    /// Today's date in the phone's time zone. Today's entries are still growing.
+    pub today: String,
+    /// Days with any steps, oldest first.
+    #[serde(default)]
+    pub steps: Vec<DaySteps>,
+    /// Days fully covered by usage history (it only goes back about a week), oldest first,
+    /// plus today.
+    #[serde(default)]
+    pub screen: Vec<DayScreen>,
+    /// Every day in the range, oldest first, including days without calls.
+    #[serde(default)]
+    pub calls: Vec<DayCalls>,
+}
+
+/// Usage access and call log access.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DailySteps {
-    /// Today's date in the phone's time zone. Its entry in `days`, if any, is still growing.
-    pub today: String,
-    /// Days with any steps, oldest first. Days without data are left out.
-    pub days: Vec<DaySteps>,
+pub struct AccessStatus {
+    pub usage: bool,
+    pub call_log: bool,
 }
 
 /// How unlock banners reach the player, and how background sync runs.

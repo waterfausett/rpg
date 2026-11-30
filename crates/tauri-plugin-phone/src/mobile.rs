@@ -1,4 +1,4 @@
-use crate::{BannerStatus, DailySteps, Granted, Result, Status};
+use crate::{AccessStatus, BannerStatus, DailyData, Granted, Result, Status};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tauri::{
     plugin::{PluginApi, PluginHandle},
@@ -59,9 +59,21 @@ impl<R: Runtime> Phone<R> {
     pub fn request_permission(&self) -> Result<Granted> {
         Ok(self.0.run_mobile_plugin("requestPermission", ())?)
     }
-    /// Step totals for the last `days` local days, today included.
-    pub fn daily_steps(&self, days: u32) -> Result<DailySteps> {
-        Ok(self.0.run_mobile_plugin("dailySteps", DaysArgs { days })?)
+    /// Steps, screen time and calls for the last `days` local days, today included, from
+    /// whatever access is granted.
+    pub fn daily_data(&self, days: u32) -> Result<DailyData> {
+        Ok(self.0.run_mobile_plugin("dailyData", DaysArgs { days })?)
+    }
+    pub fn access_status(&self) -> Result<AccessStatus> {
+        Ok(self.0.run_mobile_plugin("accessStatus", ())?)
+    }
+    /// Opens the system "Usage access" screen and reports the setting on return.
+    pub fn request_usage(&self) -> Result<Granted> {
+        Ok(self.0.run_mobile_plugin("requestUsage", ())?)
+    }
+    /// Asks for read access to the call log.
+    pub fn request_call_log(&self) -> Result<Granted> {
+        Ok(self.0.run_mobile_plugin("requestCallLog", ())?)
     }
     /// Debug builds only: writes a manual steps record across `date`.
     pub fn insert_test_steps(&self, date: &str, steps: u64) -> Result<()> {

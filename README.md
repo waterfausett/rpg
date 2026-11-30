@@ -224,7 +224,14 @@ include = ['C:/work', 'octo/*']                # optional: only these count
 
 ## Android app (experimental)
 
-`crates/rpg-mobile` is a separate Android app on the same engine. It earns exp from your daily steps instead of dev work: it reads step totals from Health Connect, records one `steps_daily` event per finished day, and runs them through phone-only starter achievements (`crates/rpg-mobile/rules`). Today's steps show live but only count once the day is over. Each day is recorded once, reading up to 30 days back. Its UI is `ui/mobile`; its Android side (Health Connect, background sync, banners) is the Kotlin plugin in `crates/tauri-plugin-phone`. Nothing is shared with the desktop app yet.
+`crates/rpg-mobile` is a separate Android app on the same engine. It earns exp from your daily steps instead of dev work: it reads step totals from Health Connect, records one `steps_daily` event per finished day, and runs them through phone-only starter achievements (`crates/rpg-mobile/rules`). Today's steps show live but only count once the day is over. Each day is recorded once, reading up to 30 days back.
+
+It can also track screen time and calls, each behind its own opt-in:
+
+- **Usage access** (a special setting, turned on under Settings › Usage access): one `screen_daily` event per day with screen minutes, unlocks, first and last use, and minutes per app category. Android keeps about a week of usage history, so that is as far back as it reaches; a day the history starts partway through isn't recorded.
+- **Call log**: one `calls_daily` event per day with connected calls, their minutes, and missed calls. Calls inside apps (WhatsApp, Discord, ...) aren't in the call log. Google Play only allows this permission for default phone apps, so a Play release would have to drop it.
+
+Only daily totals are stored: no app names, phone numbers or contacts. Its UI is `ui/mobile`; its Android side (Health Connect, background sync, banners) is the Kotlin plugin in `crates/tauri-plugin-phone`. Nothing is shared with the desktop app yet.
 
 **Background sync and unlock banners.** Syncing also runs while the app is closed, so achievements unlock on their own. Background sync calls the engine through a JNI entry point (`crates/rpg-mobile/src/jni_bridge.rs`), without starting Tauri. Unlocks show as the gold banner drawn over whatever app is open (with **Display over other apps** allowed), and only once the phone is unlocked: until then they wait in a queue. Without that permission they're posted as notifications. The **Background sync** setting picks how:
 

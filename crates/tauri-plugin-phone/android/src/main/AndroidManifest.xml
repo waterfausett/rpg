@@ -1,8 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- Health Connect: daily steps, also while the app isn't on screen (background sync). -->
     <uses-permission android:name="android.permission.health.READ_STEPS" />
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
+
+    <!-- Screen time: "Usage access", which the user turns on in Settings. -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+    <!-- Call time: counts and durations from the call log. -->
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
 
     <!-- Unlock banners: drawn over other apps, or notifications as the fallback. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -16,6 +24,16 @@
     <!-- Android 13 and older: Health Connect is a separate app. -->
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
+        <!-- Screen time by category: the categories of apps with a launcher icon, and which
+             app is the home screen (not counted). -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
     </queries>
 
     <application>
