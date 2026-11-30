@@ -1,10 +1,10 @@
 [package]
-name = "tauri-plugin-health"
+name = "tauri-plugin-phone"
 version.workspace = true
 edition = "2021"
-description = "Reads daily step totals from Android Health Connect for the rpg mobile app."
+description = "The rpg mobile app's Android side: Health Connect steps, background sync, and unlock banners."
 publish = false
-links = "tauri-plugin-health"
+links = "tauri-plugin-phone"
 
 [dependencies]
 tauri = "2"

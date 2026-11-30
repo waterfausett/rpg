@@ -43,6 +43,28 @@
       <button class="gold" id="connect-btn" type="button">Allow step access</button>
     </section>
 
+    <section class="card banners" id="banners" hidden>
+      <h2>Unlock banners</h2>
+      <p>Achievements earned in the background appear as a banner over whatever you're doing, once your phone is unlocked.</p>
+      <div class="row">
+        <div><strong>Display over other apps</strong><span class="state" id="overlay-state"></span></div>
+        <button class="ghost" id="overlay-btn" type="button">Allow</button>
+      </div>
+      <div class="row">
+        <div><strong>Notifications</strong><span class="state" id="notify-state"></span></div>
+        <button class="ghost" id="notify-btn" type="button">Allow</button>
+      </div>
+      <div class="row col">
+        <strong>Background sync</strong>
+        <div class="seg" role="radiogroup" aria-label="Background sync">
+          <button type="button" role="radio" data-mode="scheduled">Every 15 min</button>
+          <button type="button" role="radio" data-mode="service">Always on</button>
+        </div>
+        <span class="state" id="mode-note"></span>
+      </div>
+      <button class="ghost wide" id="test-banner" type="button">Test banner in 5 seconds</button>
+    </section>
+
     <section class="card debug" id="debug" hidden>
       <h2>Debug</h2>
       <p>Writes a week of sample steps to Health Connect, then syncs.</p>

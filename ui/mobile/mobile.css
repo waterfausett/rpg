@@ -76,6 +76,17 @@ button.gold { width: 100%; color: #1a1000; background: linear-gradient(180deg, #
 button.ghost { color: var(--gold); background: transparent; border: 1px solid var(--frame); }
 button:disabled { opacity: .5; }
 
+/* ---- Unlock banner settings ---- */
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+.row.col { flex-direction: column; align-items: stretch; gap: 8px; }
+.row strong { display: block; font-weight: 700; }
+.state { display: block; font-size: 14px; color: var(--dim); }
+.state.ok { color: var(--gold); }
+.seg { display: flex; border: 1px solid var(--frame); border-radius: 10px; overflow: hidden; }
+.seg button { flex: 1; border: 0; border-radius: 0; color: var(--dim); background: transparent; }
+.seg button[aria-checked="true"] { color: #1a1000; background: linear-gradient(180deg, #ffd766, var(--gold) 55%, var(--gold-deep)); }
+button.wide { width: 100%; margin-top: 8px; }
+
 /* ---- Achievements ---- */
 .section { font-size: 22px; margin: 26px 2px 10px; color: var(--gold); }
 ul { list-style: none; margin: 0; padding: 0; }

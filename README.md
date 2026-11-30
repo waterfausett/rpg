@@ -224,7 +224,14 @@ include = ['C:/work', 'octo/*']                # optional: only these count
 
 ## Android app (experimental)
 
-`crates/rpg-mobile` is a separate Android app on the same engine. It earns exp from your daily steps instead of dev work: it reads step totals from Health Connect (`crates/tauri-plugin-health`), records one `steps_daily` event per finished day, and runs them through phone-only starter achievements (`crates/rpg-mobile/rules`). Today's steps show live but only count once the day is over. It syncs when opened or resumed, reading up to 30 days back, and each day is recorded once. Its UI is `ui/mobile`. Nothing is shared with the desktop app yet.
+`crates/rpg-mobile` is a separate Android app on the same engine. It earns exp from your daily steps instead of dev work: it reads step totals from Health Connect, records one `steps_daily` event per finished day, and runs them through phone-only starter achievements (`crates/rpg-mobile/rules`). Today's steps show live but only count once the day is over. Each day is recorded once, reading up to 30 days back. Its UI is `ui/mobile`; its Android side (Health Connect, background sync, banners) is the Kotlin plugin in `crates/tauri-plugin-phone`. Nothing is shared with the desktop app yet.
+
+**Background sync and unlock banners.** Syncing also runs while the app is closed, so achievements unlock on their own. Background sync calls the engine through a JNI entry point (`crates/rpg-mobile/src/jni_bridge.rs`), without starting Tauri. Unlocks show as the gold banner drawn over whatever app is open (with **Display over other apps** allowed), and only once the phone is unlocked: until then they wait in a queue. Without that permission they're posted as notifications. The **Background sync** setting picks how:
+
+- **Every 15 min** (default): a WorkManager job. Android holds it while the phone sleeps and runs it soon after it wakes; while the screen is still locked it checks back about once a minute, so banners can arrive a minute or so after you unlock. No permanent notification.
+- **Always on**: a foreground service that hears the phone being unlocked, shows queued banners at once and syncs. Shows a permanent, minimal notification.
+
+Reading Health Connect while the app is closed needs its "access data in the background" permission; the app asks for it with step access.
 
 Requirements: Android Studio (for its JDK, SDK and an emulator), NDK 27, and Windows **Developer Mode** on (Settings → System → For developers), because the build symlinks the Rust library into the Android project. Then, from `crates/rpg-mobile`:
 
@@ -235,7 +242,7 @@ cargo tauri android dev                                   # run on a device or e
 cargo tauri android build --debug --apk --target x86_64   # or build an APK
 ```
 
-Debug builds show an **Add test steps** button that writes a week of sample steps to Health Connect (an emulator has none). Release builds only ask for read access.
+Debug builds add testing aids: an **Add test steps** button that writes a week of sample steps to Health Connect (an emulator has none), and a receiver that runs a background sync on demand: `adb shell am broadcast -n dev.rpg.mobile/dev.rpg.phone.DebugSyncReceiver`. **Test banner in 5 seconds** is in every build. Release builds only ask Health Connect for read access.
 
 ## Privacy
 

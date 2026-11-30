@@ -142,10 +142,82 @@ async function checkHealth() {
     $("connect-btn").hidden = true;
     return false;
   }
-  card.hidden = st.granted;
   $("connect-btn").hidden = false;
+  if (st.granted && !st.backgroundGranted) {
+    // Syncing works while the app is open; background sync needs one more Health Connect toggle.
+    card.hidden = false;
+    $("connect-text").textContent =
+      "To sync while rpg is closed, Health Connect also needs to let it read data in the background.";
+    $("connect-btn").textContent = "Allow background access";
+  } else {
+    card.hidden = st.granted;
+  }
   return st.granted;
 }
+
+// ---- Unlock banner settings ----
+
+async function refreshBanners() {
+  let st;
+  try {
+    st = await invoke("banner_status");
+  } catch (e) {
+    return; // Desktop dev build: nothing to show.
+  }
+  $("banners").hidden = false;
+  const set = (id, ok, yes, no) => {
+    $(`${id}-state`).textContent = ok ? yes : no;
+    $(`${id}-state`).classList.toggle("ok", ok);
+    $(`${id}-btn`).hidden = ok;
+  };
+  set("overlay", st.overlay, "Allowed. Banners draw over other apps.", "Off. Unlocks arrive as notifications instead.");
+  set("notify", st.notifications, "Allowed.", st.overlay ? "Off. Only needed if banners are turned off." : "Off. Background unlocks can't be shown.");
+  for (const b of document.querySelectorAll(".seg button")) b.setAttribute("aria-checked", String(b.dataset.mode === st.mode));
+  $("mode-note").textContent =
+    st.mode === "service"
+      ? "Banners appear the moment you unlock. Shows a permanent notification."
+      : "Banners can take a few minutes after you unlock. No permanent notification.";
+}
+
+$("overlay-btn").addEventListener("click", async () => {
+  try {
+    await invoke("request_overlay");
+  } catch (e) {
+    toast(`Couldn't open the setting: ${e}`);
+  }
+  await refreshBanners();
+});
+
+$("notify-btn").addEventListener("click", async () => {
+  try {
+    await invoke("request_notifications");
+  } catch (e) {
+    toast(`Notifications: ${e}`);
+  }
+  await refreshBanners();
+});
+
+for (const b of document.querySelectorAll(".seg button")) {
+  b.addEventListener("click", async () => {
+    try {
+      // The always-on service's notification needs notification access on Android 13+.
+      if (b.dataset.mode === "service") await invoke("request_notifications");
+      await invoke("set_background_mode", { mode: b.dataset.mode });
+    } catch (e) {
+      toast(`Background sync: ${e}`);
+    }
+    await refreshBanners();
+  });
+}
+
+$("test-banner").addEventListener("click", async () => {
+  try {
+    await invoke("test_banner", { delaySeconds: 5 });
+    toast("Switch to another app: the banner shows in 5 seconds.");
+  } catch (e) {
+    toast(`Test banner: ${e}`);
+  }
+});
 
 async function sync() {
   if (syncing) return;
@@ -203,11 +275,14 @@ $("seed").addEventListener("click", async () => {
 
 // Sync when the app comes back to the foreground.
 document.addEventListener("visibilitychange", async () => {
-  if (document.visibilityState === "visible" && (await checkHealth())) await sync();
+  if (document.visibilityState !== "visible") return;
+  await refreshBanners(); // Back from a system settings screen, maybe.
+  if (await checkHealth()) await sync();
 });
 
 (async function start() {
   await refreshSheet();
+  await refreshBanners();
   if (await invoke("is_debug")) $("debug").hidden = false;
   if (await checkHealth()) await sync();
 })();

@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "dev.rpg.health"
+    namespace = "dev.rpg.phone"
     compileSdk = 36
 
     defaultConfig {
@@ -32,5 +32,6 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.6.0")
     implementation("androidx.health.connect:connect-client:1.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
+    implementation("androidx.work:work-runtime-ktx:2.11.2")
     implementation(project(":tauri-android"))
 }

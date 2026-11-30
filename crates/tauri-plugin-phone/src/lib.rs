@@ -1,5 +1,11 @@
-//! Android Health Connect access for the rpg mobile app: availability, the read-steps
-//! permission, and daily step totals. On desktop every call returns [`Error::Unsupported`].
+//! The rpg mobile app's Android side, written in Kotlin (`android/`):
+//! - Health Connect: availability, permissions and daily step totals.
+//! - Background sync: a WorkManager job, or an always-on service that also syncs on unlock.
+//!   Either one runs the engine through `rpg_mobile_lib`'s JNI entry point, not through Tauri.
+//! - Unlock banners: drawn over other apps once the phone is unlocked, or posted as
+//!   notifications when drawing over apps isn't allowed.
+//!
+//! On desktop every call returns [`Error::Unsupported`] (or an "unavailable" status).
 use serde::{Deserialize, Serialize};
 use tauri::{
     plugin::{Builder, TauriPlugin},
@@ -12,13 +18,13 @@ mod desktop;
 mod mobile;
 
 #[cfg(desktop)]
-pub use desktop::Health;
+pub use desktop::Phone;
 #[cfg(mobile)]
-pub use mobile::Health;
+pub use mobile::Phone;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("Health Connect is only available on Android")]
+    #[error("only available on Android")]
     Unsupported,
     #[cfg(mobile)]
     #[error(transparent)]
@@ -33,7 +39,7 @@ impl Serialize for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Whether Health Connect can be used and whether the app may read steps.
+/// Whether Health Connect can be used and what the app may read.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
@@ -41,6 +47,8 @@ pub struct Status {
     /// `available`, `unavailable` or `update_required` (the Health Connect app needs installing or updating).
     pub sdk_status: String,
     pub granted: bool,
+    /// Health Connect lets this app read while it isn't on screen (needed by background sync).
+    pub background_granted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,24 +76,37 @@ pub struct DailySteps {
     pub days: Vec<DaySteps>,
 }
 
-pub trait HealthExt<R: Runtime> {
-    fn health(&self) -> &Health<R>;
+/// How unlock banners reach the player, and how background sync runs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BannerStatus {
+    /// "Display over other apps" is allowed, so banners are drawn over whatever is on screen.
+    pub overlay: bool,
+    /// Notifications are allowed (the fallback when `overlay` is off).
+    pub notifications: bool,
+    /// `scheduled` (a WorkManager job every ~15 minutes) or `service` (always on, shows banners
+    /// the moment the phone is unlocked, with a permanent notification).
+    pub mode: String,
 }
 
-impl<R: Runtime, T: Manager<R>> HealthExt<R> for T {
-    fn health(&self) -> &Health<R> {
-        self.state::<Health<R>>().inner()
+pub trait PhoneExt<R: Runtime> {
+    fn phone(&self) -> &Phone<R>;
+}
+
+impl<R: Runtime, T: Manager<R>> PhoneExt<R> for T {
+    fn phone(&self) -> &Phone<R> {
+        self.state::<Phone<R>>().inner()
     }
 }
 
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
-    Builder::new("health")
+    Builder::new("phone")
         .setup(|app, api| {
             #[cfg(mobile)]
-            let health = mobile::init(app, api)?;
+            let phone = mobile::init(app, api)?;
             #[cfg(desktop)]
-            let health = desktop::init(app, api)?;
-            app.manage(health);
+            let phone = desktop::init(app, api)?;
+            app.manage(phone);
             Ok(())
         })
         .build()

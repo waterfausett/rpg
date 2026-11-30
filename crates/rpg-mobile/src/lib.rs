@@ -1,15 +1,24 @@
 //! rpg for Android: daily step totals from Health Connect become `steps_daily` events that run
 //! through rpg-core's engine, with phone-only starter achievements.
+//!
+//! Two ways in: the Tauri app (commands below, while it's on screen) and background sync,
+//! which calls [`jni_bridge`] from Kotlin without Tauri. [`ENGINE`] keeps them from recording
+//! at the same time.
 pub mod game;
+#[cfg(target_os = "android")]
+mod jni_bridge;
 
 use game::{Game, Sheet, SyncReport};
 use std::sync::Mutex;
 use tauri::{Manager, State};
-use tauri_plugin_health::{Granted, HealthExt, Status};
+use tauri_plugin_phone::{BannerStatus, Granted, PhoneExt, Status};
 
 /// How many days back a sync reads. Health Connect only shows apps 30 days of history from
 /// before they were granted access.
 const SYNC_DAYS: u32 = 30;
+
+/// Held while recording days, by the app and by background sync alike.
+pub static ENGINE: Mutex<()> = Mutex::new(());
 
 struct AppState(Mutex<Game>);
 
@@ -24,19 +33,45 @@ fn sheet(state: State<'_, AppState>) -> Result<Sheet, String> {
 
 #[tauri::command]
 async fn health_status(app: tauri::AppHandle) -> Result<Status, String> {
-    app.health().status().map_err(err)
+    app.phone().status().map_err(err)
 }
 
 #[tauri::command]
 async fn connect_health(app: tauri::AppHandle) -> Result<Granted, String> {
-    app.health().request_permission().map_err(err)
+    app.phone().request_permission().map_err(err)
 }
 
 /// Read the last `SYNC_DAYS` days and record every finished day not recorded yet.
 #[tauri::command]
 async fn sync(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<SyncReport, String> {
-    let steps = app.health().daily_steps(SYNC_DAYS).map_err(err)?;
+    let steps = app.phone().daily_steps(SYNC_DAYS).map_err(err)?;
+    let _engine = ENGINE.lock().map_err(err)?;
     state.0.lock().map_err(err)?.record_days(&steps).map_err(err)
+}
+
+#[tauri::command]
+async fn banner_status(app: tauri::AppHandle) -> Result<BannerStatus, String> {
+    app.phone().banner_status().map_err(err)
+}
+
+#[tauri::command]
+async fn request_overlay(app: tauri::AppHandle) -> Result<Granted, String> {
+    app.phone().request_overlay().map_err(err)
+}
+
+#[tauri::command]
+async fn request_notifications(app: tauri::AppHandle) -> Result<Granted, String> {
+    app.phone().request_notifications().map_err(err)
+}
+
+#[tauri::command]
+async fn set_background_mode(app: tauri::AppHandle, mode: String) -> Result<(), String> {
+    app.phone().set_background_mode(&mode).map_err(err)
+}
+
+#[tauri::command]
+async fn test_banner(app: tauri::AppHandle, delay_seconds: u32) -> Result<(), String> {
+    app.phone().test_banner(delay_seconds).map_err(err)
 }
 
 #[tauri::command]
@@ -50,12 +85,12 @@ async fn add_test_steps(app: tauri::AppHandle) -> Result<(), String> {
     if !cfg!(debug_assertions) {
         return Err("test steps are only available in debug builds".into());
     }
-    let health = app.health();
-    let today = health.daily_steps(1).map_err(err)?.today;
+    let phone = app.phone();
+    let today = phone.daily_steps(1).map_err(err)?.today;
     let today = chrono::NaiveDate::parse_from_str(&today, "%Y-%m-%d").map_err(err)?;
     for (back, steps) in (1..).zip(game::TEST_WEEK) {
         let day = today - chrono::Days::new(back);
-        health.insert_test_steps(&day.to_string(), steps).map_err(err)?;
+        phone.insert_test_steps(&day.to_string(), steps).map_err(err)?;
     }
     Ok(())
 }
@@ -63,14 +98,36 @@ async fn add_test_steps(app: tauri::AppHandle) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_health::init())
+        .plugin(tauri_plugin_phone::init())
         .setup(|app| {
             let home = app.path().app_data_dir()?;
             let game = Game::open(&home)?;
+            let home = home.to_string_lossy().into_owned();
             app.manage(AppState(Mutex::new(game)));
+            if cfg!(mobile) {
+                // Plugin calls block on the Kotlin side, which needs the main thread free.
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = handle.phone().start_background(&home) {
+                        eprintln!("rpg: starting background sync failed: {e}");
+                    }
+                });
+            }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![sheet, health_status, connect_health, sync, is_debug, add_test_steps])
+        .invoke_handler(tauri::generate_handler![
+            sheet,
+            health_status,
+            connect_health,
+            sync,
+            banner_status,
+            request_overlay,
+            request_notifications,
+            set_background_mode,
+            test_banner,
+            is_debug,
+            add_test_steps
+        ])
         .run(tauri::generate_context!())
         .expect("error while running rpg");
 }

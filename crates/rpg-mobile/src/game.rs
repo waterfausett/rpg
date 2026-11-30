@@ -13,7 +13,7 @@ use rpg_core::xp;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
-use tauri_plugin_health::{DailySteps, DaySteps};
+use tauri_plugin_phone::{DailySteps, DaySteps};
 
 /// Phone starter achievements. The desktop's git and GitHub rules are not seeded here.
 static STARTER_RULES: Dir = include_dir!("$CARGO_MANIFEST_DIR/rules");

@@ -25,7 +25,11 @@ rpg-core = { path = "../rpg-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
-tauri-plugin-health = { path = "../tauri-plugin-health" }
+tauri-plugin-phone = { path = "../tauri-plugin-phone" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Background sync calls the engine from Kotlin (see src/jni_bridge.rs). Same version as Tauri's.
+jni = "0.21"
 
 [dev-dependencies]
 tempfile = "3"
