@@ -124,5 +124,6 @@ Do the sections above on a Mac too (taskbar and Alt+Tab mean the Dock and Cmd-Ta
 - [ ] A commit in a work repo with its own `.git/hooks/*` (and in one that uses husky or a local `core.hooksPath`) behaves exactly as without rpg, apart from the pop-up.
 - [ ] With `gh` signed in to the work account, a poll shows up in `rpg.log` and PRs and reviews from the work org count.
 - [ ] Overlays show on every Space, over a full-screen app, and stay put in Mission Control; Cmd-` never lands on them.
-- [ ] Clicking a banner to dismiss it: does the terminal keep focus? (Expected no until [#64](https://github.com/waterfausett/rpg/issues/64).) Also the quest pill checks in #64.
+- [ ] Clicking a banner or toast leaves the terminal focused (#64). The log has no "could not make non-activating" line.
+- [ ] Quest pill: opening its card focuses it (you can type in it), a toast or banner showing while it's open doesn't close it, and clicking elsewhere closes it.
 - [ ] **Check for updates** against a newer release installs it in place and relaunches, with hooks still working.
