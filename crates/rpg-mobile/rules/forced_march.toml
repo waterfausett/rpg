@@ -1,0 +1,13 @@
+id = "forced_march"
+name = "Forced March"
+trigger = ["steps_daily"]
+filter = { steps = { min = 10000 } }
+counter = { type = "streak_days" }
+tiers = [
+  { tier = "bronze", at = 3 },
+  { tier = "silver", at = 7 },
+  { tier = "gold", at = 30 },
+  { tier = "platinum", at = 100 },
+]
+hint = "Ten thousand steps, day after day after day."
+fallback = "Ten thousand steps, every day, no breaks. Your shoes have filed a grievance."

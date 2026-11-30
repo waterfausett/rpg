@@ -100,6 +100,7 @@ fn default_label(kind: EventKind) -> &'static str {
         EventKind::ClaudeSessionEnd => "Finish a Claude session",
         EventKind::QuestCompleted => "Complete a quest",
         EventKind::QuestFailed => "Fail a quest",
+        EventKind::StepsDaily => "Log a day of steps",
     }
 }
 

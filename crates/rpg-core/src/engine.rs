@@ -117,6 +117,7 @@ pub fn base_label(kind: EventKind) -> Option<&'static str> {
         EventKind::ClaudeSessionStart => None,
         EventKind::ClaudeSessionEnd => Some("Claude session"),
         EventKind::QuestCompleted | EventKind::QuestFailed => None,
+        EventKind::StepsDaily => Some("steps"),
     }
 }
 
@@ -129,6 +130,7 @@ fn base_xp(store: &Store, cfg: &Config, ev: &Event) -> Result<Option<(u64, &'sta
         EventKind::PrOpened => cfg.xp.pr_opened,
         EventKind::PrMerged => cfg.xp.pr_merged,
         EventKind::ReviewSubmitted => cfg.xp.review,
+        EventKind::StepsDaily => ev.data["steps"].as_u64().unwrap_or(0) / 1000 * cfg.xp.per_1000_steps,
         EventKind::ClaudeSessionStart | EventKind::QuestCompleted | EventKind::QuestFailed => return Ok(None),
         EventKind::ClaudeSessionEnd => {
             let has_start = match ev.data["session_id"].as_str() {
@@ -865,6 +867,26 @@ tiers=[{tier=\"bronze\",at=100,xp=5},{tier=\"silver\",at=1000,xp=50},{tier=\"gol
         assert!(o.unlocks.is_empty());
         assert_eq!(store.unlock_count("committed.bronze").unwrap(), 1);
         assert_eq!(store.unlock_count("committed.silver").unwrap(), 1);
+    }
+
+    #[test]
+    fn steps_earn_xp_per_full_thousand_and_unlock_a_streak() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = Rules {
+            list: vec![rule("ten_k_streak", EventKind::StepsDaily, "filter = { steps = { min = 10000 } }
+counter = { type = \"streak_days\" }
+at = 2", 50)],
+            ..Rules::default()
+        };
+        let day = |d: &str, steps: u64| mk(EventKind::StepsDaily, &format!("{d}T23:59:59Z"), serde_json::json!({"date": d, "steps": steps}));
+        let o = run(&store, &rules, &day("2026-01-01", 12_345));
+        assert_eq!(o.xp_gains[0].amount, 12);
+        assert_eq!(o.xp_gains[0].label, "steps");
+        assert!(o.unlocks.is_empty());
+        let o = run(&store, &rules, &day("2026-01-02", 10_000));
+        assert_eq!(o.unlocks.len(), 1, "two 10k days in a row");
+        assert_eq!(o.unlocks[0].rule_id, "ten_k_streak");
+        assert_eq!(base_label(EventKind::StepsDaily), Some("steps"));
     }
 
     #[test]

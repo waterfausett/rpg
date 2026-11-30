@@ -4042,7 +4042,7 @@ dependencies = [
 
 [[package]]
 name = "rpg-app"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -4072,7 +4072,7 @@ dependencies = [
 
 [[package]]
 name = "rpg-cli"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "assert_cmd",
  "rpg-core",
@@ -4082,7 +4082,7 @@ dependencies = [
 
 [[package]]
 name = "rpg-core"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4100,6 +4100,22 @@ dependencies = [
  "ulid",
  "wait-timeout",
  "which",
+]
+
+[[package]]
+name = "rpg-mobile"
+version = "0.19.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "include_dir",
+ "rpg-core",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-health",
+ "tempfile",
 ]
 
 [[package]]
@@ -5241,6 +5257,16 @@ dependencies = [
  "thiserror 2.0.21",
  "toml 1.2.2+spec-1.1.0",
  "url",
+]
+
+[[package]]
+name = "tauri-plugin-health"
+version = "0.19.0"
+dependencies = [
+ "serde",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/rpg-core", "crates/rpg-cli", "crates/rpg-app"]
+members = ["crates/rpg-core", "crates/rpg-cli", "crates/rpg-app", "crates/rpg-mobile", "crates/tauri-plugin-health"]
 
 # The one place to bump for a release (the app, installer and updater all read it).
 [workspace.package]
-version = "0.18.0"
+version = "0.19.0"

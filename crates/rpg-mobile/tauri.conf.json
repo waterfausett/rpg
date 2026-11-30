@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "rpg",
+  "identifier": "dev.rpg.mobile",
+  "build": {
+    "frontendDist": "../../ui"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "rpg",
+        "url": "mobile/index.html",
+        "width": 412,
+        "height": 880
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    },
+    "withGlobalTauri": true
+  },
+  "bundle": {
+    "active": true,
+    "icon": [
+      "../rpg-app/icons/32x32.png",
+      "../rpg-app/icons/128x128.png",
+      "../rpg-app/icons/128x128@2x.png",
+      "../rpg-app/icons/icon.icns",
+      "../rpg-app/icons/icon.ico"
+    ],
+    "android": {
+      "minSdkVersion": 26
+    }
+  }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "tauri-plugin-health"
+version.workspace = true
+edition = "2021"
+description = "Reads daily step totals from Android Health Connect for the rpg mobile app."
+publish = false
+links = "tauri-plugin-health"
+
+[dependencies]
+tauri = "2"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

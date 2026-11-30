@@ -15,6 +15,8 @@ pub enum EventKind {
     ClaudeSessionEnd,
     QuestCompleted,
     QuestFailed,
+    /// One local day's step total from Health Connect (Android), sent once the day is over.
+    StepsDaily,
 }
 
 impl EventKind {
@@ -30,6 +32,7 @@ impl EventKind {
             EventKind::ClaudeSessionEnd => "claude_session_end",
             EventKind::QuestCompleted => "quest_completed",
             EventKind::QuestFailed => "quest_failed",
+            EventKind::StepsDaily => "steps_daily",
         }
     }
 
@@ -46,6 +49,7 @@ pub enum Source {
     Github,
     Claude,
     Quest,
+    Health,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

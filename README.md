@@ -222,6 +222,21 @@ include = ['C:/work', 'octo/*']                # optional: only these count
 - `exclude` wins over `include`. A non-empty `include` drops everything that doesn't match it. Events with no repo always count.
 - Only new events are filtered; past ones keep their exp. A bad pattern makes the whole config invalid (the app logs it to `rpg.log` and uses defaults).
 
+## Android app (experimental)
+
+`crates/rpg-mobile` is a separate Android app on the same engine. It earns exp from your daily steps instead of dev work: it reads step totals from Health Connect (`crates/tauri-plugin-health`), records one `steps_daily` event per finished day, and runs them through phone-only starter achievements (`crates/rpg-mobile/rules`). Today's steps show live but only count once the day is over. It syncs when opened or resumed, reading up to 30 days back, and each day is recorded once. Its UI is `ui/mobile`. Nothing is shared with the desktop app yet.
+
+Requirements: Android Studio (for its JDK, SDK and an emulator), NDK 27, and Windows **Developer Mode** on (Settings → System → For developers), because the build symlinks the Rust library into the Android project. Then, from `crates/rpg-mobile`:
+
+```
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+$env:NDK_HOME  = "$env:LOCALAPPDATA\Android\Sdk\ndk\27.1.12297006"
+cargo tauri android dev                                   # run on a device or emulator
+cargo tauri android build --debug --apk --target x86_64   # or build an APK
+```
+
+Debug builds show an **Add test steps** button that writes a week of sample steps to Health Connect (an emulator has none). Release builds only ask for read access.
+
 ## Privacy
 
 - Everything is stored locally. The character sheet listens on `127.0.0.1` only and rejects requests with any other `Host` header.

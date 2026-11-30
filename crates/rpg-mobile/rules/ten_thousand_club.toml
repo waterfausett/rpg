@@ -1,0 +1,14 @@
+id = "ten_thousand_club"
+name = "Ten Thousand Club"
+trigger = ["steps_daily"]
+filter = { steps = { min = 10000 } }
+counter = { type = "lifetime" }
+tiers = [
+  { tier = "bronze", at = 1 },
+  { tier = "silver", at = 10 },
+  { tier = "gold", at = 50 },
+  { tier = "platinum", at = 100 },
+  { tier = "legendary", at = 365 },
+]
+hint = "Ten thousand steps in one day. The number is made up. Do it anyway."
+fallback = "Another ten-thousand-step day. A marketing department invented that number in 1965 and you are still obeying it."

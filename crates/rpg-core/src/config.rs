@@ -119,11 +119,13 @@ pub struct XpConfig {
     pub pr_merged: u64,
     pub review: u64,
     pub claude_session: u64,
+    /// Per full 1000 steps in a `steps_daily` event.
+    pub per_1000_steps: u64,
 }
 
 impl Default for XpConfig {
     fn default() -> Self {
-        Self { commit: 10, push: 25, pr_opened: 50, pr_merged: 100, review: 40, claude_session: 15 }
+        Self { commit: 10, push: 25, pr_opened: 50, pr_merged: 100, review: 40, claude_session: 15, per_1000_steps: 1 }
     }
 }
 

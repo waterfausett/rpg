@@ -9,6 +9,8 @@ pr_opened = 50
 pr_merged = 100
 review = 40
 claude_session = 15
+# Android app: exp per full 1000 steps in a day.
+per_1000_steps = 1
 
 [levels]
 base = 1000.0

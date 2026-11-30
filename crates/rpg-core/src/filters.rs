@@ -56,6 +56,7 @@ pub struct RawFilter {
     pub dates: Option<Vec<String>>,
     pub pr_open_minutes: Option<RawRange>,
     pub session_minutes: Option<RawRange>,
+    pub steps: Option<RawRange>,
     pub message_length: Option<RawRange>,
     pub open_sessions: Option<RawMin>,
     pub chain: Option<RawRange>,
@@ -85,6 +86,7 @@ pub struct Filter {
     dates: Option<Vec<(u32, u32)>>,
     pr_open_minutes: Option<RawRange>,
     session_minutes: Option<RawRange>,
+    steps: Option<RawRange>,
     message_length: Option<RawRange>,
     open_sessions: Option<u64>,
     chain: Option<RawRange>,
@@ -217,6 +219,7 @@ impl TryFrom<RawFilter> for Filter {
             dates,
             pr_open_minutes: r.pr_open_minutes,
             session_minutes: r.session_minutes,
+            steps: r.steps,
             message_length: r.message_length,
             open_sessions: r.open_sessions.map(|o| o.min),
             chain: r.chain,
@@ -269,6 +272,7 @@ impl Filter {
             dates,
             pr_open_minutes,
             session_minutes,
+            steps,
             message_length,
             open_sessions,
             chain,
@@ -293,6 +297,7 @@ impl Filter {
             && dates.is_none()
             && pr_open_minutes.is_none()
             && session_minutes.is_none()
+            && steps.is_none()
             && message_length.is_none()
             && open_sessions.is_none()
             && chain.is_none()
@@ -328,6 +333,7 @@ impl Filter {
             && (!self.wants_files() || data["files"].is_array())
             && (self.lines.is_none() || lines_keys.is_some_and(|(a, r)| num(a) && num(r)))
             && (self.session_minutes.is_none() || num("session_minutes"))
+            && (self.steps.is_none() || num("steps"))
             && (self.chain.is_none() || num("chain"))
             && (self.quest.is_none() || text("quest_id"))
             && (self.open_sessions.is_none() || num("open_sessions"))
@@ -417,6 +423,11 @@ impl Filter {
                 return false;
             }
         }
+        if let Some(r) = &self.steps {
+            if !data["steps"].as_f64().is_some_and(|v| in_range(r, v)) {
+                return false;
+            }
+        }
         if let Some(r) = &self.chain {
             if !data["chain"].as_f64().is_some_and(|v| in_range(r, v)) {
                 return false;
@@ -478,13 +489,14 @@ impl Filter {
         use EventKind::*;
         let commit_only =
             self.message.is_some() || self.hash.is_some() || self.hash_palindrome.is_some() || self.message_length.is_some();
-        let checks: [(&str, bool, &[EventKind]); 8] = [
+        let checks: [(&str, bool, &[EventKind]); 9] = [
             ("message/hash/message_length", commit_only, &[Commit]),
             ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
             ("pr_open_minutes", self.pr_open_minutes.is_some(), &[PrMerged]),
             ("session_minutes", self.session_minutes.is_some(), &[ClaudeSessionEnd]),
             ("open_sessions", self.open_sessions.is_some(), &[ClaudeSessionStart]),
+            ("steps", self.steps.is_some(), &[StepsDaily]),
             ("chain", self.chain.is_some(), &[QuestCompleted]),
             ("quest", self.quest.is_some(), &[QuestCompleted, QuestFailed]),
         ];
@@ -733,6 +745,17 @@ not = { files_any = ['tests/**', '*.test.*'] }";
         assert!(kinds.starts_with("`not`: filter `message"), "{kinds}");
         assert!(filt(UNTESTED).kinds_ok(&[EventKind::Commit, EventKind::PrOpened, EventKind::PrMerged]).is_ok());
         assert!(filt(UNTESTED).kinds_ok(&[EventKind::Push]).is_err());
+    }
+
+    #[test]
+    fn steps_range() {
+        let day = |steps| ev(EventKind::StepsDaily, "2026-01-05T23:59:59Z", json!({"date": "2026-01-05", "steps": steps}));
+        let f = filt("steps = { min = 10000 }");
+        assert!(f.matches(&day(10000), utc()));
+        assert!(!f.matches(&day(9999), utc()));
+        assert!(!f.matches(&ev(EventKind::StepsDaily, "2026-01-05T23:59:59Z", json!({})), utc()));
+        assert!(f.kinds_ok(&[EventKind::StepsDaily]).is_ok());
+        assert!(f.kinds_ok(&[EventKind::Commit]).is_err());
     }
 
     #[test]
