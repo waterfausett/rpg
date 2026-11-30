@@ -11,6 +11,7 @@
     "allow-settings-choose-sound",
     "allow-settings-add-folder",
     "allow-settings-preview-sound",
+    "allow-settings-test-achievement",
     "allow-settings-open-sounds-folder",
     "allow-settings-open-config-file"
   ]
