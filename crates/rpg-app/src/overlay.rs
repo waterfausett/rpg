@@ -10,7 +10,7 @@ use rpg_core::event::Event;
 use rpg_core::flavor;
 use rpg_core::paths::Paths;
 use rpg_core::quests::state::{Offer, QuestStatus, QuestView};
-use rpg_core::rules::Tier;
+use rpg_core::rules::{Announce, Tier};
 use serde::{Deserialize, Serialize};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::Ordering;
@@ -393,6 +393,12 @@ impl OverlaySink {
     /// Show the result of a user action (see `Presenter::notice`).
     pub fn notice(&self, ok: bool, title: &str, detail: &str) {
         self.0.flow().presenter.notice(ok, title, detail);
+        pump(&self.0);
+    }
+
+    /// Show a sample achievement (see `Presenter::test_achievement`).
+    pub fn test_achievement(&self, tier: Tier, announce: Announce) {
+        self.0.flow().presenter.test_achievement(tier, announce);
         pump(&self.0);
     }
 }
@@ -780,7 +786,7 @@ fn payload(id: u64, b: &Banner, offer_seconds: u64) -> BannerPayload {
     BannerPayload {
         id,
         kind: match b.kind {
-            BannerKind::Achievement => "achievement",
+            BannerKind::Achievement | BannerKind::TestAchievement => "achievement",
             BannerKind::LevelUp => "level_up",
             BannerKind::AwaySummary => "summary",
             BannerKind::Notice => "notice",

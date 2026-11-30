@@ -6,6 +6,7 @@ fn main() {
         "settings_choose_sound",
         "settings_add_folder",
         "settings_preview_sound",
+        "settings_test_achievement",
         "settings_open_sounds_folder",
         "settings_open_config_file",
     ])))
