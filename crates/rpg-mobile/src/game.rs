@@ -16,7 +16,7 @@ use rpg_core::xp;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
-use tauri_plugin_phone::{CallEnded, DailyData, DayCalls, DayScreen, DaySleep, DaySteps, Morning, PhoneBreak};
+use tauri_plugin_phone::{CallEnded, DailyData, DayCalls, DayScreen, DaySleep, DaySteps, Morning, NightUse, PhoneBreak};
 
 use crate::quests::{self, ActiveQuest, OfferView};
 use crate::settings::{ScreenSummary, Settings};
@@ -24,7 +24,7 @@ use crate::settings::{ScreenSummary, Settings};
 /// The phone's daily records.
 pub const DAILY_KINDS: [EventKind; 4] = [EventKind::StepsDaily, EventKind::ScreenDaily, EventKind::CallsDaily, EventKind::SleepDaily];
 /// Everything the phone records: the daily records, and the ones sent as they happen.
-pub const PHONE_KINDS: [EventKind; 8] = [
+pub const PHONE_KINDS: [EventKind; 9] = [
     EventKind::StepsDaily,
     EventKind::ScreenDaily,
     EventKind::CallsDaily,
@@ -33,6 +33,7 @@ pub const PHONE_KINDS: [EventKind; 8] = [
     EventKind::Call,
     EventKind::PhoneBreak,
     EventKind::Morning,
+    EventKind::Night,
 ];
 /// Step milestones that send a `steps_reached` event.
 pub const STEP_MILESTONES: [u64; 8] = [5_000, 7_500, 10_000, 12_500, 15_000, 20_000, 25_000, 30_000];
@@ -241,6 +242,9 @@ impl Game {
         }
         for m in &data.mornings {
             events.push((m.date.clone(), morning_event(m)?));
+        }
+        for n in &data.nights {
+            events.push((n.date.clone(), night_event(n, &self.settings)?));
         }
         for d in data.screen.iter().filter(|d| d.date.as_str() < today) {
             events.push((d.date.clone(), screen_event(d, &self.settings.summarize(d))?));
@@ -632,6 +636,16 @@ fn morning_event(m: &Morning) -> Result<(Event, FixedOffset)> {
     live_event(EventKind::Morning, Source::Phone, format!("morning-{}", m.date), &m.date, m.offset_seconds, millis(m.at_millis)?, data)
 }
 
+/// Totals only, after the ignore list; `last_use` only when there was any use.
+fn night_event(n: &NightUse, settings: &Settings) -> Result<(Event, FixedOffset)> {
+    let (late, last) = settings.summarize_night(n);
+    let mut data = object(serde_json::json!({ "late_minutes": late }));
+    if let Some(l) = last {
+        data.insert("last_use".into(), l.into());
+    }
+    live_event(EventKind::Night, Source::Phone, format!("night-{}", n.date), &n.date, n.offset_seconds, millis(n.at_millis)?, data)
+}
+
 /// Stage totals only when the source records stages.
 fn sleep_event(d: &DaySleep) -> Result<(Event, FixedOffset)> {
     let mut data = object(serde_json::json!({ "sleep_minutes": d.sleep_minutes, "bedtime": d.bedtime, "wake": d.wake }));
@@ -932,7 +946,7 @@ mod tests {
         assert!(page.offer.is_none());
         let active = page.active.expect("under way");
         assert_eq!((active.steps[0].have, active.steps[0].need), (0, 1));
-        assert_eq!(active.deadline, "2026-12-01T14:00:00+00:00", "end of the 30th (UTC-8) plus six hours");
+        assert_eq!(active.deadline, "2026-12-01T17:00:00+00:00", "end of the 30th (UTC-8) plus nine hours");
 
         // The first sync of Dec 1 records the 30th: 16k steps completes it.
         let r = game.record_at(&steps("2026-12-01", &[("2026-11-29", 12_000), ("2026-11-30", 16_000)])).unwrap();
@@ -985,11 +999,11 @@ mod tests {
         let game = Game::open(home.path()).unwrap();
         game.record_with(&steps("2026-11-30", &[("2026-11-29", 12_000)]), at("2026-11-30T09:00:00Z"), &mut lucky()).unwrap();
         game.accept_quest(at("2026-11-30T16:00:00Z")).unwrap();
-        // The 30th falls short; the quest stays open until 14:00 UTC on Dec 1.
+        // The 30th falls short; the quest stays open until 17:00 UTC on Dec 1.
         let data = steps("2026-12-01", &[("2026-11-30", 9_000)]);
         let r = game.record_with(&data, at("2026-12-01T10:00:00Z"), &mut || 1.0).unwrap();
         assert!(r.quests.is_empty());
-        let r = game.record_with(&data, at("2026-12-01T15:00:00Z"), &mut || 1.0).unwrap();
+        let r = game.record_with(&data, at("2026-12-01T18:00:00Z"), &mut || 1.0).unwrap();
         assert_eq!(r.quests.len(), 1);
         assert_eq!(r.quests[0].status, "failed");
         let page = game.quests_page(day("2026-12-01")).unwrap();
@@ -1053,8 +1067,8 @@ mod tests {
             mornings: vec![Morning {
                 date: "2026-11-30".into(),
                 offset_seconds: OFFSET,
-                at_millis: at("2026-11-30T15:30:00Z").timestamp_millis(),
-                first_pickup: 7.5,
+                at_millis: at("2026-11-30T17:30:00Z").timestamp_millis(),
+                first_pickup: 9.5,
             }],
             ..DailyData::default()
         };
@@ -1071,6 +1085,41 @@ mod tests {
         assert!(again.unlocks.is_empty());
     }
 
+    fn night(date: &str, at: &str, apps: Vec<(&str, u64, f64)>) -> NightUse {
+        NightUse {
+            date: date.into(),
+            offset_seconds: OFFSET,
+            at_millis: self::at(at).timestamp_millis(),
+            apps: apps
+                .into_iter()
+                .map(|(id, late, last)| tauri_plugin_phone::NightApp { id: id.into(), late_millis: late * 60_000, last_use: last })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn lights_out_is_decided_over_the_night() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let data = DailyData {
+            today: "2026-11-30".into(),
+            nights: vec![
+                // Down at 22:58, back at 00:05: the calendar day would have passed; the night doesn't.
+                night("2026-11-27", "2026-11-28T12:00:00Z", vec![("com.chess", 5, 24.2)]),
+                // Only Pixel Stand overnight, which is ignored by default.
+                night("2026-11-28", "2026-11-29T12:00:00Z", vec![("com.google.android.apps.dreamliner", 300, 27.0), ("com.chess", 0, 22.5)]),
+                // Nothing at all.
+                night("2026-11-29", "2026-11-30T12:00:00Z", vec![]),
+            ],
+            ..DailyData::default()
+        };
+        game.record_at(&data).unwrap();
+        assert_eq!(ach(&game.sheet().unwrap(), "lights_out").progress, Some(2));
+        let ev = game.store.event_data("night-2026-11-28").unwrap().unwrap();
+        assert_eq!((ev["late_minutes"].as_u64(), ev["last_use"].as_f64()), (Some(0), Some(22.5)));
+        assert!(game.store.event_data("night-2026-11-29").unwrap().unwrap().get("last_use").is_none());
+    }
+
     #[test]
     fn a_ring_someone_quest_completes_right_after_the_call() {
         let home = tempfile::tempdir().unwrap();
@@ -1085,7 +1134,7 @@ mod tests {
         assert_eq!(r.quests[0].status, "completed");
     }
 
-    fn night(date: &str, minutes: u64, bedtime: f64) -> DaySleep {
+    fn sleep_night(date: &str, minutes: u64, bedtime: f64) -> DaySleep {
         DaySleep { date: date.into(), offset_seconds: OFFSET, sleep_minutes: minutes, bedtime, wake: 7.0, deep_minutes: Some(60), rem_minutes: None }
     }
 
@@ -1095,7 +1144,7 @@ mod tests {
         let game = Game::open(home.path()).unwrap();
         let data = DailyData {
             today: "2026-11-30".into(),
-            sleep: (24..=30).map(|d| night(&format!("2026-11-{d}"), 450, 23.0)).collect(),
+            sleep: (24..=30).map(|d| sleep_night(&format!("2026-11-{d}"), 450, 23.0)).collect(),
             ..DailyData::default()
         };
         let r = game.record_at(&data).unwrap();
@@ -1112,7 +1161,7 @@ mod tests {
     fn a_two_am_night_is_a_night_owl() {
         let home = tempfile::tempdir().unwrap();
         let game = Game::open(home.path()).unwrap();
-        let data = DailyData { today: "2026-11-30".into(), sleep: vec![night("2026-11-30", 300, 26.5)], ..DailyData::default() };
+        let data = DailyData { today: "2026-11-30".into(), sleep: vec![sleep_night("2026-11-30", 300, 26.5)], ..DailyData::default() };
         let names: Vec<String> = game.record_at(&data).unwrap().unlocks.into_iter().map(|u| u.name).collect();
         assert!(names.iter().any(|n| n.starts_with("Night Owl")), "{names:?}");
         assert!(!names.iter().any(|n| n.starts_with("Well Rested")));

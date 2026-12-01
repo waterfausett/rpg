@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use tauri_plugin_phone::DayScreen;
+use tauri_plugin_phone::{DayScreen, NightUse};
 
 pub const FILE: &str = "phone.toml";
 const DEFAULT: &str = include_str!("../phone.default.toml");
@@ -92,6 +92,14 @@ impl Settings {
         Ok(settings)
     }
 
+    /// A night's late use (whole minutes, rounded up) and last use, leaving out ignored apps.
+    pub fn summarize_night(&self, night: &NightUse) -> (u64, Option<f64>) {
+        let apps = night.apps.iter().filter(|a| !self.ignore.contains(&a.id));
+        let (late, last) = apps.fold((0, None::<f64>), |(late, last), a| (late + a.late_millis, Some(last.map_or(a.last_use, |l| l.max(a.last_use)))));
+        // Rounded up: a 20-second check at midnight is still use.
+        (late.div_ceil(60_000), last)
+    }
+
     pub fn summarize(&self, day: &DayScreen) -> ScreenSummary {
         let mut total = 0;
         let mut by_cat: BTreeMap<&str, u64> = BTreeMap::new();
@@ -143,6 +151,20 @@ mod tests {
         let want: BTreeMap<String, u64> =
             [("game", 40), ("messaging", 15), ("scroll", 20)].into_iter().map(|(c, m)| (c.to_string(), m)).collect();
         assert_eq!(sum.categories, want);
+    }
+
+    #[test]
+    fn any_late_use_counts_as_a_minute() {
+        let night = |late_millis| NightUse {
+            date: "2026-11-29".into(),
+            offset_seconds: 0,
+            at_millis: 0,
+            apps: vec![tauri_plugin_phone::NightApp { id: "com.chess".into(), late_millis, last_use: 23.5 }],
+        };
+        let s = Settings::builtin();
+        assert_eq!(s.summarize_night(&night(20_000)), (1, Some(23.5)));
+        assert_eq!(s.summarize_night(&night(0)).0, 0);
+        assert_eq!(s.summarize_night(&night(61_000)).0, 2);
     }
 
     #[test]

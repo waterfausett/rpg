@@ -35,7 +35,7 @@ object Sync {
         withContext(Dispatchers.IO) {
             if (Usage.allowed(ctx)) {
                 val scan = Usage.scan(ctx)
-                for (k in listOf("screen", "breaks", "mornings")) out.put(k, scan.getJSONArray(k))
+                for (k in listOf("screen", "breaks", "mornings", "nights")) out.put(k, scan.getJSONArray(k))
             }
             if (Calls.allowed(ctx)) {
                 out.put("calls", Calls.daily(ctx, days))

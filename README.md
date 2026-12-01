@@ -230,10 +230,13 @@ include = ['C:/work', 'octo/*']                # optional: only these count
 
 - `steps_reached`: today's steps passing 5k, 7.5k, 10k, 12.5k, 15k, 20k, 25k or 30k. Ten Thousand Club, Forced March and the step quests use these, so they unlock mid-walk.
 - `call`: each call that connected, after it ends (Chatterbox, Marathon Call, Ring Someone).
-- `phone_break`: an hour or more with the screen off during waking hours (07:00 to 23:00), sent when it comes back on (Off the Grid: 3 hours).
-- `morning`: the day's first screen-on after 4 am, so a late night doesn't spoil it (Slow Mornings).
+- `phone_break`: an hour or more from locking the phone to next unlocking it, counting one day's waking hours (07:00 to 23:00), so sleeping doesn't count. Sent at the unlock (Off the Grid: 3 hours).
+- `morning`: the day's first unlock after 4 am, so a late night doesn't spoil it and an alarm or a glance at the clock isn't a pickup (Slow Mornings: nothing before 9 am).
+- `night`: each night, 4 am to 4 am, sent at the 4 am that ends it, with the app use after 11 pm (Lights Out: none) and when the last use ended (the Early Night quest). Unlike a calendar day, putting the phone down at 22:58 and picking it back up at 00:05 doesn't pass.
 
-A phone that's switched off or out of battery isn't rewarded: Android's shutdown and startup records mark the time it was off. A break that spans it isn't a break, a morning it was off for isn't recorded, and neither is a screen-time day with 3 or more waking hours of it.
+Pickups and breaks go by unlocks; a phone with no lock screen at all falls back to the screen turning on.
+
+A phone that's switched off or out of battery isn't rewarded: Android's shutdown and startup records mark the time it was off. A break that spans it isn't a break, and a morning, a night (from 11 pm), or a screen-time day with 3 or more waking hours of it isn't recorded.
 
 With sleep access too, each night's main sleep (its longest session) becomes a `sleep_daily` event dated the morning it ended, so sleep achievements land when you wake up rather than at midnight: Well Rested (7h+ asleep), Early to Bed (asleep by 11 pm, as a streak) and Night Owl (asleep after 2 am).
 

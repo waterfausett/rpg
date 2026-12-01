@@ -58,8 +58,10 @@ object Usage {
     /** Waking hours, for breaks and for how long the phone was off: 07:00 to 23:00. */
     private const val WAKE_FROM = 7L
     private const val WAKE_TO = 23L
-    /** A day's first pickup counts from 4 am, so a late night doesn't count as the morning. */
+    /** A day's first pickup counts from 4 am, so a late night doesn't count as the morning; a night runs 4 am to 4 am. */
     private const val MORNING_FROM = 4L
+    /** "Late" in a night: from 11 pm. */
+    private const val LATE_FROM = 23L
     /** A day the phone spent this long switched off (in waking hours) isn't recorded. */
     private const val MAX_OFF_MINUTES = 180L
     /** Breaks shorter than this aren't sent. */
@@ -74,11 +76,18 @@ object Usage {
      *   covered when the history has something from before it, so a day the history starts
      *   halfway through isn't recorded as a quiet one; nor is a day the phone spent three
      *   waking hours or more switched off (or dead).
-     * - `breaks`: stretches of an hour or more with the screen off, counting waking hours only,
-     *   that have ended: `{date, offsetSeconds, startMillis, endMillis, minutes}`. A stretch
-     *   the phone was switched off for isn't a break.
-     * - `mornings`: each day's first screen-on after 4 am: `{date, offsetSeconds, atMillis,
+     * - `breaks`: stretches from the screen going off to the next unlock, that have ended:
+     *   `{date, offsetSeconds, startMillis, endMillis, minutes}`. `minutes` counts one day's
+     *   waking hours only (the longest daytime part of a stretch that runs overnight), and must
+     *   be an hour or more. A stretch the phone was switched off for isn't a break.
+     * - `mornings`: each day's first unlock after 4 am: `{date, offsetSeconds, atMillis,
      *   firstPickup}`. Left out for a morning the phone was off.
+     * - `nights`: each night (4 am to 4 am) that has ended, by app: `{date, offsetSeconds,
+     *   atMillis, apps: [{id, lateMillis, lastUse}]}`, late meaning 11 pm to 4 am and `lastUse`
+     *   in hours after the evening's midnight. Left out for a night the phone was off late.
+     *
+     * Pickups and breaks go by unlocks, so an alarm or a glance at the lock screen isn't using
+     * the phone. On a phone with no lock screen (no unlocks at all), the screen turning on counts.
      */
     fun scan(ctx: Context, days: Int = DAYS): JSONObject {
         val zone = ZoneId.systemDefault()
@@ -109,37 +118,56 @@ object Usage {
         var earliest: Long? = null
         var current: String? = null
         var since = 0L
+        val spans = mutableListOf<Triple<String, Long, Long>>()
         fun close(t: Long) {
-            current?.let { addSpan(it, since, t) }
+            current?.let {
+                addSpan(it, since, t)
+                if (it !in skip && t > since) spans += Triple(it, since, t)
+            }
             current = null
         }
         // Switched off (or dead): from the shutdown, or the last thing seen, to the startup.
         val off = mutableListOf<LongArray>()
         var lastT = start
         var shutdownAt: Long? = null
-        var screenOffAt: Long? = null
-        val candidateBreaks = mutableListOf<LongArray>()
-        val pickups = TreeMap<LocalDate, Long>()
-        fun pickedUp(t: Long) {
+        // Two versions of breaks and pickups: by unlock, and by screen-on for phones without a
+        // lock screen. Unlocks win when there are any.
+        var offSinceUnlock: Long? = null
+        var offSinceScreen: Long? = null
+        val unlockBreaks = mutableListOf<LongArray>()
+        val screenBreaks = mutableListOf<LongArray>()
+        val unlockPickups = TreeMap<LocalDate, Long>()
+        val screenPickups = TreeMap<LocalDate, Long>()
+        fun pickedUp(into: TreeMap<LocalDate, Long>, t: Long) {
             val local = Instant.ofEpochMilli(t).atZone(zone)
-            if (local.hour >= MORNING_FROM) pickups.putIfAbsent(local.toLocalDate(), t)
+            if (local.hour >= MORNING_FROM) into.putIfAbsent(local.toLocalDate(), t)
         }
         val e = UsageEvents.Event()
         while (events.getNextEvent(e)) {
             val t = e.timeStamp
             if (earliest == null) earliest = t
             when (e.eventType) {
-                SCREEN_NON_INTERACTIVE -> screenOffAt = screenOffAt ?: t
+                SCREEN_NON_INTERACTIVE -> {
+                    offSinceUnlock = offSinceUnlock ?: t
+                    offSinceScreen = offSinceScreen ?: t
+                }
                 SCREEN_INTERACTIVE -> {
-                    screenOffAt?.let { candidateBreaks += longArrayOf(it, t) }
-                    screenOffAt = null
-                    pickedUp(t)
+                    offSinceScreen?.let { screenBreaks += longArrayOf(it, t) }
+                    offSinceScreen = null
+                    pickedUp(screenPickups, t)
+                }
+                KEYGUARD_HIDDEN -> {
+                    offSinceUnlock?.let { unlockBreaks += longArrayOf(it, t) }
+                    offSinceUnlock = null
+                    pickedUp(unlockPickups, t)
                 }
                 DEVICE_SHUTDOWN -> shutdownAt = t
                 DEVICE_STARTUP -> {
                     off += longArrayOf(shutdownAt ?: lastT, t)
                     shutdownAt = null
-                    screenOffAt = null // Not a break: the phone was off.
+                    // Not a break: the phone was off.
+                    offSinceUnlock = null
+                    offSinceScreen = null
                 }
             }
             @Suppress("DEPRECATION")
@@ -153,35 +181,35 @@ object Usage {
                 }
                 UsageEvents.Event.MOVE_TO_BACKGROUND -> if (current == e.packageName) close(t) // ACTIVITY_PAUSED
                 SCREEN_NON_INTERACTIVE, KEYGUARD_SHOWN, DEVICE_SHUTDOWN -> close(t)
-                KEYGUARD_HIDDEN -> {
-                    day(t).unlocks++
-                    pickedUp(t)
-                }
+                KEYGUARD_HIDDEN -> day(t).unlocks++
             }
             lastT = t
         }
         close(now) // Whatever is on screen now (this app, usually) counts up to now.
 
         fun offset(t: Long) = zone.rules.getOffset(Instant.ofEpochMilli(t)).totalSeconds
-        /** Minutes of `[from, to)` inside waking hours, over every day it spans. */
-        fun wakingMinutes(from: Long, to: Long): Long {
-            var total = 0L
+        /** Minutes of `[from, to)` inside each day's waking hours, as a list (one per day it spans). */
+        fun wakingParts(from: Long, to: Long): List<Long> {
+            val parts = mutableListOf<Long>()
             var d = Instant.ofEpochMilli(from).atZone(zone).toLocalDate()
             val last = Instant.ofEpochMilli(to).atZone(zone).toLocalDate()
             while (!d.isAfter(last)) {
                 val a = d.atStartOfDay(zone).plusHours(WAKE_FROM).toInstant().toEpochMilli()
                 val b = d.atStartOfDay(zone).plusHours(WAKE_TO).toInstant().toEpochMilli()
-                total += maxOf(0L, minOf(to, b) - maxOf(from, a))
+                parts += maxOf(0L, minOf(to, b) - maxOf(from, a)) / 60_000
                 d = d.plusDays(1)
             }
-            return total / 60_000
+            return parts
         }
+        fun wakingMinutes(from: Long, to: Long) = wakingParts(from, to).sum()
         fun offDuring(from: Long, to: Long) = off.any { it[0] < to && it[1] > from }
 
+        val sawUnlocks = unlockPickups.isNotEmpty() || unlockBreaks.isNotEmpty()
         val breaks = JSONArray()
-        for ((from, to) in candidateBreaks.map { it[0] to it[1] }) {
+        for ((from, to) in (if (sawUnlocks) unlockBreaks else screenBreaks).map { it[0] to it[1] }) {
             if (offDuring(from, to)) continue
-            val minutes = wakingMinutes(from, to)
+            // The night resets it: only the longest single day's waking part counts.
+            val minutes = wakingParts(from, to).maxOrNull() ?: 0L
             if (minutes < MIN_BREAK_MINUTES) continue
             breaks.put(
                 JSONObject()
@@ -194,7 +222,7 @@ object Usage {
         }
 
         val mornings = JSONArray()
-        for ((date, at) in pickups) {
+        for ((date, at) in if (sawUnlocks) unlockPickups else screenPickups) {
             val from = date.atStartOfDay(zone).plusHours(MORNING_FROM).toInstant().toEpochMilli()
             if (earliest == null || earliest!! >= from || offDuring(from, at)) continue
             mornings.put(
@@ -204,6 +232,39 @@ object Usage {
                     .put("atMillis", at)
                     .put("firstPickup", hours(at, date.atStartOfDay(zone).toInstant().toEpochMilli())),
             )
+        }
+
+        val nights = JSONArray()
+        var night = today.minusDays(days.toLong())
+        while (true) {
+            val begin = night.atStartOfDay(zone).plusHours(MORNING_FROM).toInstant().toEpochMilli()
+            val end = night.plusDays(1).atStartOfDay(zone).plusHours(MORNING_FROM).toInstant().toEpochMilli()
+            if (end > now) break
+            val late = night.atStartOfDay(zone).plusHours(LATE_FROM).toInstant().toEpochMilli()
+            val midnight = night.atStartOfDay(zone).toInstant().toEpochMilli()
+            if (earliest != null && earliest!! < begin && !offDuring(late, end)) {
+                val byApp = HashMap<String, LongArray>() // [late millis, last end]
+                for ((pkg, from, to) in spans) {
+                    val a = maxOf(from, begin)
+                    val b = minOf(to, end)
+                    if (b <= a) continue
+                    val acc = byApp.getOrPut(pkg) { longArrayOf(0L, 0L) }
+                    acc[0] += maxOf(0L, b - maxOf(a, late))
+                    acc[1] = maxOf(acc[1], b)
+                }
+                val apps = JSONArray()
+                for ((pkg, acc) in byApp) {
+                    apps.put(JSONObject().put("id", pkg).put("lateMillis", acc[0]).put("lastUse", hours(acc[1], midnight)))
+                }
+                nights.put(
+                    JSONObject()
+                        .put("date", night.toString())
+                        .put("offsetSeconds", offset(begin))
+                        .put("atMillis", end)
+                        .put("apps", apps),
+                )
+            }
+            night = night.plusDays(1)
         }
 
         val out = JSONArray()
@@ -236,7 +297,7 @@ object Usage {
             }
             d = d.plusDays(1)
         }
-        return JSONObject().put("screen", out).put("breaks", breaks).put("mornings", mornings)
+        return JSONObject().put("screen", out).put("breaks", breaks).put("mornings", mornings).put("nights", nights)
     }
 
     /**

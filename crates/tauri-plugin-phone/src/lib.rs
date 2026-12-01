@@ -161,7 +161,31 @@ pub struct PhoneBreak {
     pub minutes: u64,
 }
 
-/// A day's first screen-on after 4 am. Left out for a morning the phone spent switched off.
+/// One night of phone use, 04:00 to 04:00, by app (rpg-mobile applies the ignore list and
+/// stores only the totals). Left out for a night the phone was switched off.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NightUse {
+    /// The evening it began.
+    pub date: String,
+    pub offset_seconds: i32,
+    /// The 04:00 that ended it.
+    pub at_millis: i64,
+    #[serde(default)]
+    pub apps: Vec<NightApp>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NightApp {
+    pub id: String,
+    /// Use from 23:00 to 04:00.
+    pub late_millis: u64,
+    /// When its last use that night ended, in hours after the evening's midnight (00:30 is 24.5).
+    pub last_use: f64,
+}
+
+/// A day's first unlock after 4 am. Left out for a morning the phone spent switched off.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Morning {
@@ -202,6 +226,9 @@ pub struct DailyData {
     /// Each day's first pickup, oldest first (usage access).
     #[serde(default)]
     pub mornings: Vec<Morning>,
+    /// Nights that have ended, oldest first (usage access).
+    #[serde(default)]
+    pub nights: Vec<NightUse>,
 }
 
 /// An app used in the last week (from usage stats), for the settings screen.

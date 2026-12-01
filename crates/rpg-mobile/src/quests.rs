@@ -4,7 +4,7 @@
 //! - The sync that records yesterday may offer a quest built on it (the quest file's `trigger`
 //!   and `filter` match yesterday's day). The offer waits in the store for the rest of today.
 //! - Accepting in the app starts it, due at the end of today (plus [`GRACE_HOURS`], so the
-//!   record that arrives after midnight still counts). Today's record completes it.
+//!   records that arrive overnight still count). Today's record completes it.
 //! - An offer left alone until tomorrow counts as passed, like an ignored offer on desktop.
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveTime, TimeZone, Utc};
@@ -18,8 +18,9 @@ use serde::{Deserialize, Serialize};
 
 /// The meta key holding the waiting offer (JSON), or empty.
 const OFFER_KEY: &str = "phone_quest_offer";
-/// Hours after midnight an accepted quest stays open, for today's record to arrive.
-pub const GRACE_HOURS: i64 = 6;
+/// Hours after midnight an accepted quest stays open, for today's records to arrive (the
+/// night's comes at 4 am, and a sleeping phone may sync late).
+pub const GRACE_HOURS: i64 = 9;
 
 /// An offer waiting for Accept or Pass.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -237,6 +238,6 @@ mod tests {
     #[test]
     fn due_is_the_end_of_the_day_plus_grace() {
         let d = due("2026-11-30", -6 * 3600).unwrap();
-        assert_eq!(d.to_rfc3339(), "2026-12-01T12:00:00+00:00", "midnight CST is 06:00 UTC, plus six hours");
+        assert_eq!(d.to_rfc3339(), "2026-12-01T15:00:00+00:00", "midnight CST is 06:00 UTC, plus nine hours");
     }
 }

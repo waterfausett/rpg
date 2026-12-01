@@ -69,6 +69,7 @@ pub struct RawFilter {
     pub wake: Option<RawRange>,
     pub break_minutes: Option<RawRange>,
     pub first_pickup: Option<RawRange>,
+    pub late_minutes: Option<RawRange>,
     pub message_length: Option<RawRange>,
     pub open_sessions: Option<RawMin>,
     pub chain: Option<RawRange>,
@@ -247,6 +248,7 @@ impl TryFrom<RawFilter> for Filter {
                 ("wake", r.wake),
                 ("break_minutes", r.break_minutes),
                 ("first_pickup", r.first_pickup),
+                ("late_minutes", r.late_minutes),
             ]
             .into_iter()
             .filter_map(|(k, r)| Some((k, r?)))
@@ -543,9 +545,9 @@ impl Filter {
         let commit_only =
             self.message.is_some() || self.hash.is_some() || self.hash_palindrome.is_some() || self.message_length.is_some();
         let has = |k: &str| self.phone.iter().any(|(p, _)| *p == k);
-        let screen = has("screen_minutes") || has("unlocks") || has("first_use") || has("last_use") || self.category_minutes.is_some();
+        let screen = has("screen_minutes") || has("unlocks") || has("first_use") || self.category_minutes.is_some();
         let sleep = has("sleep_minutes") || has("bedtime") || has("wake");
-        let checks: [(&str, bool, &[EventKind]); 15] = [
+        let checks: [(&str, bool, &[EventKind]); 17] = [
             ("message/hash/message_length", commit_only, &[Commit]),
             ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
@@ -553,7 +555,9 @@ impl Filter {
             ("session_minutes", self.session_minutes.is_some(), &[ClaudeSessionEnd]),
             ("open_sessions", self.open_sessions.is_some(), &[ClaudeSessionStart]),
             ("steps", self.steps.is_some(), &[StepsDaily, StepsReached]),
-            ("screen_minutes/unlocks/first_use/last_use/category_minutes", screen, &[ScreenDaily]),
+            ("screen_minutes/unlocks/first_use/category_minutes", screen, &[ScreenDaily]),
+            ("last_use", has("last_use"), &[ScreenDaily, Night]),
+            ("late_minutes", has("late_minutes"), &[Night]),
             ("calls", has("calls"), &[CallsDaily]),
             ("call_minutes", has("call_minutes"), &[CallsDaily, Call]),
             ("break_minutes", has("break_minutes"), &[PhoneBreak]),
@@ -852,6 +856,11 @@ not = { files_any = ['tests/**', '*.test.*'] }";
         let morning = filt("first_pickup = { min = 7 }");
         assert!(morning.matches(&ev(EventKind::Morning, "2026-01-05T15:00:00Z", json!({"first_pickup": 7.25})), utc()));
         assert!(morning.kinds_ok(&[EventKind::ScreenDaily]).is_err());
+        let night = filt("late_minutes = { max = 0 }");
+        let n = |m| ev(EventKind::Night, "2026-01-06T10:00:00Z", json!({"late_minutes": m}));
+        assert!(night.matches(&n(0), utc()) && !night.matches(&n(1), utc()));
+        assert!(night.kinds_ok(&[EventKind::Night]).is_ok() && night.kinds_ok(&[EventKind::ScreenDaily]).is_err());
+        assert!(filt("last_use = { max = 22.5 }").kinds_ok(&[EventKind::Night, EventKind::ScreenDaily]).is_ok());
     }
 
     #[test]

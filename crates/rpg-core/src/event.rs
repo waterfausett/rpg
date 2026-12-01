@@ -31,6 +31,8 @@ pub enum EventKind {
     PhoneBreak,
     /// The day's first pickup after 4 am, sent when it happens.
     Morning,
+    /// One night of phone use (4 am to 4 am), sent at the 4 am that ends it.
+    Night,
 }
 
 impl EventKind {
@@ -54,6 +56,7 @@ impl EventKind {
             EventKind::Call => "call",
             EventKind::PhoneBreak => "phone_break",
             EventKind::Morning => "morning",
+            EventKind::Night => "night",
         }
     }
 
