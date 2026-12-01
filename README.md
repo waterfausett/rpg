@@ -224,7 +224,7 @@ include = ['C:/work', 'octo/*']                # optional: only these count
 
 ## Android app (experimental)
 
-`crates/rpg-mobile` is a separate Android app on the same engine. It earns exp from your daily steps instead of dev work: it reads step totals from Health Connect, records one `steps_daily` event per finished day, and runs them through phone-only starter achievements (`crates/rpg-mobile/rules`). Today's steps show live but only count once the day is over. Each day is recorded once, reading up to 30 days back.
+`crates/rpg-mobile` is a separate Android app on the same engine. It earns exp from your daily steps instead of dev work: it reads step totals from Health Connect, records one `steps_daily` event per finished day, and runs them through phone-only starter achievements (`crates/rpg-mobile/rules`). Today's steps show live but only count once the day is over. Each day is recorded once, reading up to 30 days back. Starter rules and quests are copied into the app's config once; when an update changes one, a copy you haven't edited is updated to match (a fingerprint of what was written is kept in `data/seeded-phone-rules.txt`), and one you've edited or deleted is left alone.
 
 **Live events.** Not everything waits for midnight. These are sent as soon as a sync sees them (every 15 minutes, or at each unlock in Always on mode):
 

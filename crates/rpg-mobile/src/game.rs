@@ -445,30 +445,77 @@ impl Game {
     }
 }
 
-/// Write each starter file in `files` not seeded before into `dest`. A file the player deleted
-/// stays deleted, because the manifest remembers it was seeded (as `prefix` + its name).
+/// The manifest of seeded starter files: one line per file, `name` or `name<TAB>fingerprint`
+/// (of the content last written), in `data/`.
+const MANIFEST: &str = "seeded-phone-rules.txt";
+
+/// FNV-1a, 64-bit: a fingerprint that stays the same across Rust versions, unlike `std`'s hasher.
+fn fingerprint(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Bring each starter file in `files` into `dest`:
+///
+/// - Never seeded: write it (unless a file of that name is already there).
+/// - Seeded, and the copy still matches what was written last time: replace it with this
+///   version, so changes to the starter files reach existing installs.
+/// - Seeded, but the copy was edited (or predates fingerprints and doesn't match this version):
+///   leave it. A deleted one stays deleted.
 fn seed(paths: &Paths, files: &Dir, dest: &Path, prefix: &str) -> Result<()> {
-    let manifest = paths.data.join("seeded-phone-rules.txt");
-    let mut seeded: BTreeSet<String> = std::fs::read_to_string(&manifest)
-        .unwrap_or_default()
+    let manifest = paths.data.join(MANIFEST);
+    let text = std::fs::read_to_string(&manifest).unwrap_or_default();
+    let mut seeded: std::collections::BTreeMap<String, Option<String>> = text
         .lines()
-        .map(str::to_string)
+        .filter(|l| !l.is_empty())
+        .map(|l| match l.split_once('\t') {
+            Some((name, fp)) => (name.to_string(), Some(fp.to_string())),
+            None => (l.to_string(), None),
+        })
         .collect();
-    let before = seeded.len();
+    let before = seeded.clone();
     for file in files.files() {
         let name = file.path().to_string_lossy().to_string();
         let key = format!("{prefix}{name}");
-        if seeded.contains(&key) {
-            continue;
-        }
         let path = dest.join(&name);
-        if !path.exists() {
-            std::fs::write(&path, file.contents()).with_context(|| format!("writing {}", path.display()))?;
+        let new = fingerprint(file.contents());
+        let current = std::fs::read(&path).ok().map(|b| fingerprint(&b));
+        let write = |path: &Path| std::fs::write(path, file.contents()).with_context(|| format!("writing {}", path.display()));
+        match (seeded.get(&key), current) {
+            // First time: write it, unless the player already has a file by that name.
+            (None, None) => {
+                write(&path)?;
+                seeded.insert(key, Some(new));
+            }
+            (None, Some(cur)) => {
+                seeded.insert(key, (cur == new).then_some(new));
+            }
+            // Deleted by the player: stays deleted.
+            (Some(_), None) => {}
+            (Some(_), Some(cur)) if cur == new => {
+                seeded.insert(key, Some(new));
+            }
+            // Untouched since rpg wrote it: update it.
+            (Some(Some(last)), Some(cur)) if *last == cur => {
+                write(&path)?;
+                seeded.insert(key, Some(new));
+            }
+            // Edited (or from before fingerprints): the player's version stays.
+            (Some(_), Some(_)) => {}
         }
-        seeded.insert(key);
     }
-    if seeded.len() != before {
-        let text: String = seeded.iter().map(|s| format!("{s}\n")).collect();
+    if seeded != before {
+        let text: String = seeded
+            .iter()
+            .map(|(k, fp)| match fp {
+                Some(fp) => format!("{k}\t{fp}\n"),
+                None => format!("{k}\n"),
+            })
+            .collect();
         std::fs::write(&manifest, text).with_context(|| format!("writing {}", manifest.display()))?;
     }
     Ok(())
@@ -806,6 +853,55 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         drop(Game::open(home.path()).unwrap());
         assert!(!file.exists());
+    }
+
+    /// Pretend `name` was seeded at an older version, `old`: the file holds it and the
+    /// manifest has its fingerprint (`with_fp`) or no fingerprint at all.
+    fn seeded_at(home: &Path, name: &str, old: &str, with_fp: bool) {
+        std::fs::write(home.join("config/rules").join(name), old).unwrap();
+        let manifest = home.join("data").join(MANIFEST);
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let line = if with_fp { format!("{name}\t{}", fingerprint(old.as_bytes())) } else { name.to_string() };
+        let text: String = text.lines().map(|l| if l.split('\t').next() == Some(name) { line.clone() } else { l.to_string() } + "\n").collect();
+        std::fs::write(manifest, text).unwrap();
+    }
+
+    #[test]
+    fn untouched_starter_rules_update_and_edited_ones_stay() {
+        let home = tempfile::tempdir().unwrap();
+        drop(Game::open(home.path()).unwrap());
+        let shipped = std::fs::read_to_string(home.path().join("config/rules/odometer.toml")).unwrap();
+        let old = shipped.replace("Odometer", "Old Odometer");
+
+        // Written by an older rpg and never touched: updated.
+        seeded_at(home.path(), "odometer.toml", &old, true);
+        drop(Game::open(home.path()).unwrap());
+        assert_eq!(std::fs::read_to_string(home.path().join("config/rules/odometer.toml")).unwrap(), shipped);
+
+        // Edited by the player after rpg wrote it: kept.
+        seeded_at(home.path(), "odometer.toml", &old, true);
+        let edited = old.replace("at = 100000", "at = 50000");
+        std::fs::write(home.path().join("config/rules/odometer.toml"), &edited).unwrap();
+        drop(Game::open(home.path()).unwrap());
+        assert_eq!(std::fs::read_to_string(home.path().join("config/rules/odometer.toml")).unwrap(), edited);
+
+        // Seeded before fingerprints and different now: can't tell, so kept.
+        seeded_at(home.path(), "odometer.toml", &old, false);
+        drop(Game::open(home.path()).unwrap());
+        assert_eq!(std::fs::read_to_string(home.path().join("config/rules/odometer.toml")).unwrap(), old);
+
+        // Quests update the same way.
+        let quest = home.path().join("config/rules/quests/long_haul.toml");
+        let shipped_quest = std::fs::read_to_string(&quest).unwrap();
+        std::fs::write(&quest, "old").unwrap();
+        let manifest = home.path().join("data").join(MANIFEST);
+        let text = std::fs::read_to_string(&manifest).unwrap().replace(
+            &format!("quests/long_haul.toml\t{}", fingerprint(shipped_quest.as_bytes())),
+            &format!("quests/long_haul.toml\t{}", fingerprint(b"old")),
+        );
+        std::fs::write(&manifest, text).unwrap();
+        drop(Game::open(home.path()).unwrap());
+        assert_eq!(std::fs::read_to_string(&quest).unwrap(), shipped_quest);
     }
 
     #[test]
