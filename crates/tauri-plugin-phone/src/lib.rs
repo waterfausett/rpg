@@ -68,25 +68,35 @@ pub struct DaySteps {
     pub offset_seconds: i32,
 }
 
-/// One local day of screen use, from Android's usage stats.
+/// One local day of screen use, from Android's usage stats. Per-app detail is only passed
+/// along to be totalled: rpg stores the day's totals, never which apps were used.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DayScreen {
     pub date: String,
     pub offset_seconds: i32,
-    /// Time with an app in the foreground, the home screen not counted.
-    pub screen_minutes: u64,
     /// Times the lock screen was dismissed. Left out where Android doesn't report it (before
     /// Android 9, or with no lock screen).
     pub unlocks: Option<u64>,
-    /// When the first and last app use of the day began and ended, in hours after local
-    /// midnight (`7.5` is 07:30). Left out on a day without any use.
-    pub first_use: Option<f64>,
-    pub last_use: Option<f64>,
-    /// Minutes per app category (`social`, `game`, `video`, `audio`, `image`, `news`, `maps`,
-    /// `productivity`, `accessibility`, `other`). Categories with no use are left out.
+    /// Apps in the foreground that day, the home screen and system UI not counted.
     #[serde(default)]
-    pub categories: std::collections::BTreeMap<String, u64>,
+    pub apps: Vec<AppUse>,
+}
+
+/// One app's use on one day.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUse {
+    /// The package name (`com.google.android.youtube`).
+    pub id: String,
+    /// The category the app declares: `social`, `game`, `video`, `audio`, `image`, `news`,
+    /// `maps`, `productivity`, `accessibility` or `other`.
+    pub category: String,
+    /// Time in the foreground.
+    pub millis: u64,
+    /// When its first use began and its last ended, in hours after local midnight (`7.5` is 07:30).
+    pub first_use: f64,
+    pub last_use: f64,
 }
 
 /// One local day of phone calls, from the call log.

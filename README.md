@@ -231,7 +231,14 @@ It can also track screen time and calls, each behind its own opt-in:
 - **Usage access** (a special setting, turned on under Settings › Usage access): one `screen_daily` event per day with screen minutes, unlocks, first and last use, and minutes per app category. Android keeps about a week of usage history, so that is as far back as it reaches; a day the history starts partway through isn't recorded.
 - **Call log**: one `calls_daily` event per day with connected calls, their minutes, and missed calls. Calls inside apps (WhatsApp, Discord, ...) aren't in the call log. Google Play only allows this permission for default phone apps, so a Play release would have to drop it.
 
-Only daily totals are stored: no app names, phone numbers or contacts. Its UI is `ui/mobile`; its Android side (Health Connect, background sync, banners) is the Kotlin plugin in `crates/tauri-plugin-phone`. Nothing is shared with the desktop app yet.
+Only daily totals are stored: no app names, phone numbers or contacts.
+
+Phone settings live in `config/phone.toml` in the app's data folder (written with defaults on first run, from `crates/rpg-mobile/phone.default.toml`):
+
+- `ignore`: apps whose time isn't screen time. Defaults: the Pixel Stand charging screen and Android Auto.
+- `[categories]`: the category an app's time counts toward, replacing the one it declares. Apps' own categories are unreliable (Reddit calls itself `news`, chat apps call themselves `social`), so the defaults put feeds (Reddit, YouTube, Instagram, TikTok, X, ...) in `scroll`, which Doomscroll Resistance watches, and chat apps in `messaging`.
+
+There's no editor in the app yet; on a debug build: `adb shell run-as dev.rpg.mobile cat config/phone.toml`. Its UI is `ui/mobile`; its Android side (Health Connect, background sync, banners) is the Kotlin plugin in `crates/tauri-plugin-phone`. Nothing is shared with the desktop app yet.
 
 **Background sync and unlock banners.** Syncing also runs while the app is closed, so achievements unlock on their own. Background sync calls the engine through a JNI entry point (`crates/rpg-mobile/src/jni_bridge.rs`), without starting Tauri. Unlocks show as the gold banner drawn over whatever app is open (with **Display over other apps** allowed), and only once the phone is unlocked: until then they wait in a queue. Without that permission they're posted as notifications. The **Background sync** setting picks how:
 

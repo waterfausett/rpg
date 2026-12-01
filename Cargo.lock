@@ -4117,6 +4117,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-phone",
  "tempfile",
+ "toml 0.8.2",
 ]
 
 [[package]]

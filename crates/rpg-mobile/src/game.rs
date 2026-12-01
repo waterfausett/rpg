@@ -16,6 +16,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use tauri_plugin_phone::{DailyData, DayCalls, DayScreen, DaySteps};
 
+use crate::settings::{ScreenSummary, Settings};
+
 /// The event kinds the phone records.
 pub const PHONE_KINDS: [EventKind; 3] = [EventKind::StepsDaily, EventKind::ScreenDaily, EventKind::CallsDaily];
 
@@ -30,6 +32,7 @@ pub struct Game {
     store: Store,
     rules: Rules,
     cfg: Config,
+    settings: Settings,
     rule_errors: Vec<String>,
 }
 
@@ -108,8 +111,12 @@ impl Game {
         let cfg = Config::load(&paths.config_file())?;
         let (rules, errors) = rules::load_dir(&paths.rules());
         let store = Store::open(&paths.db())?;
-        let rule_errors = errors.iter().map(|e| format!("{}: {}", e.file.display(), e.message)).collect();
-        Ok(Game { store, rules, cfg, rule_errors })
+        let mut rule_errors: Vec<String> = errors.iter().map(|e| format!("{}: {}", e.file.display(), e.message)).collect();
+        let settings = Settings::load(&paths.config_file().with_file_name(crate::settings::FILE)).unwrap_or_else(|e| {
+            rule_errors.push(format!("{e:#}"));
+            Settings::builtin()
+        });
+        Ok(Game { store, rules, cfg, settings, rule_errors })
     }
 
     /// Record each finished day in `data` that isn't recorded yet, oldest first (and on one
@@ -118,7 +125,7 @@ impl Game {
         let today = data.today.as_str();
         let mut report = SyncReport {
             today_steps: data.steps.iter().find(|d| d.date == today).map_or(0, |d| d.steps),
-            today_screen_minutes: data.screen.iter().find(|d| d.date == today).map(|d| d.screen_minutes),
+            today_screen_minutes: data.screen.iter().find(|d| d.date == today).map(|d| self.settings.summarize(d).screen_minutes),
             today_call_minutes: data.calls.iter().find(|d| d.date == today).map(|d| d.call_minutes),
             ..SyncReport::default()
         };
@@ -127,7 +134,7 @@ impl Game {
             events.push((d.date.clone(), steps_event(d)?));
         }
         for d in data.screen.iter().filter(|d| d.date.as_str() < today) {
-            events.push((d.date.clone(), screen_event(d)?));
+            events.push((d.date.clone(), screen_event(d, &self.settings.summarize(d))?));
         }
         for d in data.calls.iter().filter(|d| d.date.as_str() < today) {
             events.push((d.date.clone(), calls_event(d)?));
@@ -263,13 +270,14 @@ fn steps_event(d: &DaySteps) -> Result<(Event, FixedOffset)> {
     day_event(EventKind::StepsDaily, Source::Health, "steps", &d.date, d.offset_seconds, data)
 }
 
-/// `unlocks`, `first_use` and `last_use` only when known, so filters on them skip the day.
-fn screen_event(d: &DayScreen) -> Result<(Event, FixedOffset)> {
-    let mut data = object(serde_json::json!({ "screen_minutes": d.screen_minutes, "categories": d.categories }));
+/// The day's totals only (no app ids). `unlocks`, `first_use` and `last_use` only when known,
+/// so filters on them skip the day.
+fn screen_event(d: &DayScreen, s: &ScreenSummary) -> Result<(Event, FixedOffset)> {
+    let mut data = object(serde_json::json!({ "screen_minutes": s.screen_minutes, "categories": s.categories }));
     if let Some(u) = d.unlocks {
         data.insert("unlocks".into(), u.into());
     }
-    for (k, v) in [("first_use", d.first_use), ("last_use", d.last_use)] {
+    for (k, v) in [("first_use", s.first_use), ("last_use", s.last_use)] {
         if let Some(v) = v {
             data.insert(k.into(), v.into());
         }
@@ -318,6 +326,7 @@ fn progress(rule: &Rule, days: &[Event]) -> (Option<u64>, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tauri_plugin_phone::AppUse;
 
     const OFFSET: i32 = -8 * 3600;
 
@@ -329,15 +338,21 @@ mod tests {
         }
     }
 
-    fn screen(date: &str, minutes: u64, unlocks: u64, last_use: f64, social: u64) -> DayScreen {
+    fn app(id: &str, category: &str, minutes: u64, first_use: f64, last_use: f64) -> AppUse {
+        AppUse { id: id.into(), category: category.into(), millis: minutes * 60_000, first_use, last_use }
+    }
+
+    /// `minutes` of use: `reddit` of them in Reddit (a `scroll` app by default), the rest in a
+    /// game, ending at `last_use`.
+    fn screen(date: &str, minutes: u64, unlocks: u64, last_use: f64, reddit: u64) -> DayScreen {
         DayScreen {
             date: date.into(),
             offset_seconds: OFFSET,
-            screen_minutes: minutes,
             unlocks: Some(unlocks),
-            first_use: Some(8.0),
-            last_use: Some(last_use),
-            categories: [("social".to_string(), social)].into(),
+            apps: vec![
+                app("com.reddit.frontpage", "news", reddit, 8.0, 12.0),
+                app("com.chess", "game", minutes - reddit, 9.0, last_use),
+            ],
         }
     }
 
@@ -434,10 +449,22 @@ mod tests {
         let game = Game::open(home.path()).unwrap();
         let mut day = screen("2026-11-29", 30, 0, 20.0, 0);
         day.unlocks = None;
-        let (ev, _) = screen_event(&day).unwrap();
+        let (ev, _) = screen_event(&day, &Settings::default().summarize(&day)).unwrap();
         assert!(ev.data.get("unlocks").is_none());
         game.record(&DailyData { today: "2026-11-30".into(), screen: vec![day], ..DailyData::default() }).unwrap();
         assert_eq!(ach(&game.sheet().unwrap(), "steady_hands").progress, Some(0));
+    }
+
+    #[test]
+    fn scroll_apps_count_toward_doomscroll_resistance() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let days: Vec<DayScreen> = (20..27).map(|d| screen(&format!("2026-11-{d}"), 60, 20, 21.0, 25)).collect();
+        game.record(&DailyData { today: "2026-11-30".into(), screen: days, ..DailyData::default() }).unwrap();
+        assert_eq!(ach(&game.sheet().unwrap(), "doomscroll_resistance").progress, Some(7));
+        let ev = game.store.event_data("screen-2026-11-20").unwrap().unwrap();
+        assert_eq!(ev["categories"], serde_json::json!({"scroll": 25, "game": 35}));
+        assert!(!ev.to_string().contains("reddit"), "no app ids stored: {ev}");
     }
 
     #[test]

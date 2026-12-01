@@ -6,6 +6,7 @@
 //! which calls [`jni_bridge`] from Kotlin without Tauri. [`ENGINE`] keeps them from recording
 //! at the same time.
 pub mod game;
+pub mod settings;
 #[cfg(target_os = "android")]
 mod jni_bridge;
 

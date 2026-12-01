@@ -20,8 +20,9 @@ import org.json.JSONObject
 
 /**
  * Screen time from usage stats ("Usage access", a special permission the user turns on in
- * Settings). Per local day: minutes with an app in the foreground (the home screen and system
- * UI not counted), unlocks, the first and last use, and minutes per app category.
+ * Settings). Per local day: unlocks, and for each app used (the home screen and system UI not
+ * counted) its time in the foreground, first and last use, and declared category. rpg-mobile
+ * applies the player's ignore list and category overrides and stores only the day's totals.
  */
 object Usage {
     /** Usage history goes back about a week; one more day than that shows where it starts. */
@@ -45,16 +46,19 @@ object Usage {
     }
 
     private class Day {
-        var ms = 0L
-        val categories = HashMap<String, Long>()
+        val apps = HashMap<String, App>()
         var unlocks = 0L
-        var first: Long? = null
-        var last: Long? = null
+    }
+
+    private class App(val first: Long) {
+        var ms = 0L
+        var last = first
     }
 
     /**
      * One entry per day the history fully covers, plus today (still growing), oldest first:
-     * `{date, offsetSeconds, screenMinutes, unlocks?, firstUse?, lastUse?, categories}`.
+     * `{date, offsetSeconds, unlocks?, apps: [{id, category, millis, firstUse, lastUse}]}`, with
+     * first and last use in hours after local midnight.
      * A day only counts as covered when the history has something from before it, so a day
      * the history starts halfway through isn't recorded as a quiet one.
      */
@@ -67,23 +71,19 @@ object Usage {
         val events = usm.queryEvents(start, now)
         val skip = setOfNotNull(launcher(ctx), "com.android.systemui")
         val byDay = TreeMap<LocalDate, Day>()
-        val categoryOf = HashMap<String, String>()
         fun day(t: Long) = byDay.getOrPut(Instant.ofEpochMilli(t).atZone(zone).toLocalDate()) { Day() }
 
         /** Adds `[from, to)` in [pkg] to each local day it covers. */
         fun addSpan(pkg: String, from: Long, to: Long) {
             if (to <= from || pkg in skip) return
-            val cat = categoryOf.getOrPut(pkg) { category(ctx, pkg) }
             var t = from
             while (t < to) {
                 val date = Instant.ofEpochMilli(t).atZone(zone).toLocalDate()
                 val dayEnd = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
                 val end = minOf(to, dayEnd)
-                val d = day(t)
-                d.ms += end - t
-                d.categories[cat] = (d.categories[cat] ?: 0L) + (end - t)
-                if (d.first == null) d.first = t
-                d.last = end
+                val app = day(t).apps.getOrPut(pkg) { App(t) }
+                app.ms += end - t
+                app.last = end
                 t = end
             }
         }
@@ -116,6 +116,7 @@ object Usage {
         close(now) // Whatever is on screen now (this app, usually) counts up to now.
 
         val out = JSONArray()
+        val categoryOf = HashMap<String, String>()
         var d = today.minusDays(days.toLong())
         while (!d.isAfter(today)) {
             val dayStart = d.atStartOfDay(zone).toInstant().toEpochMilli()
@@ -125,17 +126,20 @@ object Usage {
                 val o = JSONObject()
                     .put("date", d.toString())
                     .put("offsetSeconds", zone.rules.getOffset(Instant.ofEpochMilli(dayStart)).totalSeconds)
-                    .put("screenMinutes", Math.round(day.ms / 60_000.0))
                 // Android 9+ reports unlocks; none at all on a day of use means no lock screen.
-                if (Build.VERSION.SDK_INT >= 28 && (day.unlocks > 0 || day.ms == 0L)) o.put("unlocks", day.unlocks)
-                day.first?.let { o.put("firstUse", hours(it, dayStart)) }
-                day.last?.let { o.put("lastUse", hours(it, dayStart)) }
-                val cats = JSONObject()
-                for ((c, ms) in day.categories) {
-                    val m = Math.round(ms / 60_000.0)
-                    if (m > 0) cats.put(c, m)
+                if (Build.VERSION.SDK_INT >= 28 && (day.unlocks > 0 || day.apps.isEmpty())) o.put("unlocks", day.unlocks)
+                val apps = JSONArray()
+                for ((pkg, app) in day.apps) {
+                    apps.put(
+                        JSONObject()
+                            .put("id", pkg)
+                            .put("category", categoryOf.getOrPut(pkg) { category(ctx, pkg) })
+                            .put("millis", app.ms)
+                            .put("firstUse", hours(app.first, dayStart))
+                            .put("lastUse", hours(app.last, dayStart)),
+                    )
                 }
-                out.put(o.put("categories", cats))
+                out.put(o.put("apps", apps))
             }
             d = d.plusDays(1)
         }
