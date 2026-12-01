@@ -68,6 +68,11 @@
                 android:value="Listens for the phone being unlocked to show achievement banners when the user can see them" />
         </service>
 
+        <!-- The quest offer notification's Accept and Pass. -->
+        <receiver
+            android:name="dev.rpg.phone.QuestActionReceiver"
+            android:exported="false" />
+
         <receiver
             android:name="dev.rpg.phone.BootReceiver"
             android:exported="true">

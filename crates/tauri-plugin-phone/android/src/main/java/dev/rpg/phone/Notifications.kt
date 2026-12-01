@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 
@@ -19,6 +20,8 @@ object Notifications {
     /** ...or quiet, when rpg plays the banner's own sound. */
     const val UNLOCKS_QUIET = "unlocks_popup_quiet"
     const val SERVICE = "background"
+    /** The quest offer notification (one offer at a time), replaced by the answer. */
+    const val OFFER_ID = 3
     /** Default-importance channels from earlier versions: an app can't raise a channel's
      *  importance, so they were replaced. */
     private val OLD = listOf("unlocks", "unlocks_quiet")
@@ -53,11 +56,11 @@ object Notifications {
         return PendingIntent.getActivity(ctx, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    /** The tier's color: the banner's, gold for level-ups and quest offers. */
+    /** The tier's color: the banner's, gold for level-ups. */
     private fun color(tier: String): Int = BannerOverlay.TIERS[tier] ?: BannerOverlay.GOLD
 
-    /** A round badge in the tier's color with its initial, for the notification's large icon. */
-    private fun badge(ctx: Context, tier: String): Bitmap {
+    /** A round badge in the tier's color with its initial (or [glyph]), for the notification's large icon. */
+    private fun badge(ctx: Context, tier: String, glyph: String? = null): Bitmap {
         val size = (64 * ctx.resources.displayMetrics.density).toInt()
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
@@ -73,11 +76,7 @@ object Notifications {
         paint.textAlign = Paint.Align.CENTER
         paint.textSize = size * 0.5f
         paint.typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-        val initial = when (tier) {
-            "level up" -> "↑"
-            "quest offered" -> "?"
-            else -> tier.take(1).uppercase()
-        }
+        val initial = glyph ?: if (tier == "level up") "↑" else tier.take(1).uppercase()
         c.drawText(initial, r, r - (paint.descent() + paint.ascent()) / 2, paint)
         return bmp
     }
@@ -118,5 +117,69 @@ object Notifications {
             }
         }
         return true
+    }
+
+    private fun action(ctx: Context, action: String, name: String, code: Int): PendingIntent {
+        val intent = Intent(ctx, QuestActionReceiver::class.java).setAction(action).putExtra(QuestActionReceiver.NAME, name)
+        return PendingIntent.getBroadcast(ctx, code, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
+    /**
+     * A quest offer: pops up with Accept and Pass, and goes away at midnight, when an offer left
+     * alone counts as passed. Tapping it opens rpg. False when notifications aren't allowed.
+     */
+    fun postOffer(ctx: Context, b: Banner): Boolean {
+        if (!allowed(ctx)) return false
+        ensureChannels(ctx)
+        Sounds.alert(ctx, "", b.volume)
+        val tier = b.tier.replaceFirstChar { it.uppercase() }
+        val reward = if (b.xp > 0) "+%,d exp if you finish it today".format(b.xp) else ""
+        val n = NotificationCompat.Builder(ctx, UNLOCKS_QUIET)
+            .setSmallIcon(R.drawable.rpg_stat_icon)
+            .setColor(color(b.tier))
+            .setLargeIcon(badge(ctx, b.tier, "?"))
+            .setSubText("$tier quest offer")
+            .setContentTitle(b.title)
+            .setContentText(b.text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(listOf(b.text, reward).filter { it.isNotEmpty() }.joinToString("\n")))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(openApp(ctx))
+            .addAction(0, "Accept", action(ctx, QuestActionReceiver.ACCEPT, b.title, 1))
+            .addAction(0, "Pass", action(ctx, QuestActionReceiver.PASS, b.title, 2))
+            .apply { if (b.expires > System.currentTimeMillis()) setTimeoutAfter(b.expires - System.currentTimeMillis()) }
+            .build()
+        return try {
+            NotificationManagerCompat.from(ctx).notify(OFFER_ID, n)
+            true
+        } catch (e: SecurityException) {
+            false
+        }
+    }
+
+    /** Replaces the offer with what its button did; it clears itself after a few seconds. */
+    fun questAnswered(ctx: Context, title: String, text: String) {
+        if (!allowed(ctx)) return
+        ensureChannels(ctx)
+        val n = NotificationCompat.Builder(ctx, UNLOCKS_QUIET)
+            .setSmallIcon(R.drawable.rpg_stat_icon)
+            .setColor(BannerOverlay.GOLD)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(openApp(ctx))
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setTimeoutAfter(8000)
+            .build()
+        try {
+            NotificationManagerCompat.from(ctx).notify(OFFER_ID, n)
+        } catch (e: SecurityException) {
+            Log.w("rpg", "couldn't show the quest answer: ${e.message}")
+        }
+    }
+
+    /** The offer was answered in the app: its notification goes. */
+    fun cancelOffer(ctx: Context) {
+        NotificationManagerCompat.from(ctx).cancel(OFFER_ID)
     }
 }

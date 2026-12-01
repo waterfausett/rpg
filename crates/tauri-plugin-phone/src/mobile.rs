@@ -138,6 +138,11 @@ impl<R: Runtime> Phone<R> {
         let r: Played = self.0.run_mobile_plugin("playSound", SoundArgs { path, volume, preview })?;
         Ok(r.played)
     }
+    /// Removes the quest offer notification (the offer was answered in the app).
+    pub fn cancel_offer(&self) -> Result<()> {
+        let _: Empty = self.0.run_mobile_plugin("cancelOffer", ())?;
+        Ok(())
+    }
     /// Lets the player pick an audio file; returns a copy of it in the app's cache, or `None`
     /// when they backed out.
     pub fn pick_sound(&self) -> Result<Option<String>> {

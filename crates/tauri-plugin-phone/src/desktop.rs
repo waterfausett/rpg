@@ -55,6 +55,9 @@ impl<R: Runtime> Phone<R> {
     pub fn play_sound(&self, _path: &str, _volume: f32, _preview: bool) -> Result<bool> {
         Err(Error::Unsupported)
     }
+    pub fn cancel_offer(&self) -> Result<()> {
+        Ok(())
+    }
     pub fn pick_sound(&self) -> Result<Option<String>> {
         Err(Error::Unsupported)
     }

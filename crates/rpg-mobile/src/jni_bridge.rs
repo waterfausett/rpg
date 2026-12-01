@@ -30,6 +30,34 @@ pub extern "system" fn Java_dev_rpg_phone_Native_recordDays<'l>(
     }
 }
 
+/// The quest offer notification's buttons: `action` is `accept` or `pass`. Returns
+/// `{"ok": true, "broke": bool}` or `{"error": "..."}`. Never throws into the JVM.
+#[no_mangle]
+pub extern "system" fn Java_dev_rpg_phone_Native_questAction<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    home: JString<'l>,
+    action: JString<'l>,
+) -> jstring {
+    let result = (|| -> anyhow::Result<serde_json::Value> {
+        let home: String = env.get_string(&home)?.into();
+        let action: String = env.get_string(&action)?.into();
+        let _engine = crate::ENGINE.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let game = Game::open(Path::new(&home))?;
+        let broke = match action.as_str() {
+            "accept" => game.accept_quest(chrono::Utc::now()).map(|_| false)?,
+            "pass" => game.pass_quest()?,
+            other => anyhow::bail!("unknown quest action `{other}`"),
+        };
+        Ok(serde_json::json!({ "ok": true, "broke": broke }))
+    })();
+    let out = result.unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") })).to_string();
+    match env.new_string(out) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
 fn record(home: &Path, data: &DailyData) -> anyhow::Result<crate::game::SyncReport> {
     let _engine = crate::ENGINE.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
     Game::open(home)?.record(data, chrono::Utc::now())

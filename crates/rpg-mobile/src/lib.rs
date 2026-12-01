@@ -66,17 +66,26 @@ fn quests(state: State<'_, AppState>) -> Result<QuestsPage, String> {
     state.0.lock().map_err(err)?.quests_page(today()).map_err(err)
 }
 
+/// Async (off the main thread) so it can drop the offer's notification.
 #[tauri::command]
-fn accept_quest(state: State<'_, AppState>) -> Result<(), String> {
-    let _engine = ENGINE.lock().map_err(err)?;
-    state.0.lock().map_err(err)?.accept_quest(chrono::Utc::now()).map_err(err)
+async fn accept_quest(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    {
+        let _engine = ENGINE.lock().map_err(err)?;
+        state.0.lock().map_err(err)?.accept_quest(chrono::Utc::now()).map_err(err)?;
+    }
+    let _ = app.phone().cancel_offer();
+    Ok(())
 }
 
 /// Returns whether passing broke the quest chain.
 #[tauri::command]
-fn pass_quest(state: State<'_, AppState>) -> Result<bool, String> {
-    let _engine = ENGINE.lock().map_err(err)?;
-    state.0.lock().map_err(err)?.pass_quest().map_err(err)
+async fn pass_quest(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
+    let broke = {
+        let _engine = ENGINE.lock().map_err(err)?;
+        state.0.lock().map_err(err)?.pass_quest().map_err(err)?
+    };
+    let _ = app.phone().cancel_offer();
+    Ok(broke)
 }
 
 #[derive(Serialize)]

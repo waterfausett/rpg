@@ -22,18 +22,22 @@ object Presenter {
 
     fun flush(ctx: Context) {
         if (!Prefs.hasQueued(ctx)) return
+        val (offers, banners) = Prefs.takeQueue(ctx).partition { it.kind == Banner.OFFER }
+        // A quest offer is answered from its notification, so it goes out at once and waits in
+        // the shade (and on the lock screen).
+        offers.lastOrNull()?.let { if (!Notifications.postOffer(ctx, it)) Log.w("rpg", "dropped a quest offer: no notification permission") }
+        if (banners.isEmpty()) return
         if (overlayAllowed(ctx)) {
             if (!unlocked(ctx)) {
                 Log.i("rpg", "banners wait: screen locked")
+                Prefs.enqueue(ctx, banners)
                 // The always-on service shows them on unlock; the scheduled mode checks back.
                 if (Prefs.mode(ctx) == Prefs.SCHEDULED) Background.retryPresentSoon(ctx)
                 return
             }
-            val banners = Prefs.takeQueue(ctx)
             Log.i("rpg", "showing ${banners.size} banners over other apps")
             BannerOverlay.show(ctx, banners)
         } else {
-            val banners = Prefs.takeQueue(ctx)
             if (!Notifications.post(ctx, banners)) Log.w("rpg", "dropped ${banners.size} banners: no overlay or notification permission")
         }
     }

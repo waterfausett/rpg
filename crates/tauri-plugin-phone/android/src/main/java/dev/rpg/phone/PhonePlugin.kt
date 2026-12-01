@@ -301,6 +301,13 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(JSObject())
     }
 
+    /** The offer was answered in the app: drop its notification. */
+    @Command
+    fun cancelOffer(invoke: Invoke) {
+        Notifications.cancelOffer(activity)
+        invoke.resolve(JSObject())
+    }
+
     // ---- Sounds ----
 
     /** A banner's buzz and sound (an empty path just buzzes), as the ringer and Do Not Disturb

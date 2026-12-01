@@ -4,7 +4,11 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** One banner: an unlock or a level-up, with the sound file to play (empty: none) and its volume. */
+/**
+ * One banner: an unlock, a level-up or a quest offer ([kind] [OFFER], which goes out as a
+ * notification with Accept and Pass, and lapses at [expires], epoch millis), with the sound
+ * file to play (empty: none) and its volume.
+ */
 data class Banner(
     val tier: String,
     val title: String,
@@ -12,11 +16,16 @@ data class Banner(
     val xp: Long,
     val sound: String = "",
     val volume: Float = 0.8f,
+    val kind: String = "",
+    val expires: Long = 0,
 ) {
     fun toJson(): JSONObject =
-        JSONObject().put("tier", tier).put("title", title).put("text", text).put("xp", xp).put("sound", sound).put("volume", volume.toDouble())
+        JSONObject().put("tier", tier).put("title", title).put("text", text).put("xp", xp).put("sound", sound)
+            .put("volume", volume.toDouble()).put("kind", kind).put("expires", expires)
 
     companion object {
+        const val OFFER = "offer"
+
         fun fromJson(o: JSONObject) = Banner(
             o.optString("tier"),
             o.optString("title"),
@@ -24,6 +33,8 @@ data class Banner(
             o.optLong("xp"),
             o.optString("sound"),
             o.optDouble("volume", 0.8).toFloat(),
+            o.optString("kind"),
+            o.optLong("expires"),
         )
     }
 }

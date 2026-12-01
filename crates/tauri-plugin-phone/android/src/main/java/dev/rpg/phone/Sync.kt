@@ -80,8 +80,12 @@ object Sync {
             out += Banner("level up", "Level ${levels.getInt(levels.length() - 1)}", "", 0, sound(report, "level_up_sound"), volume)
         }
         report.optJSONObject("offer")?.let { o ->
-            val hint = o.optString("hint").takeIf { it.isNotEmpty() && it != "null" } ?: o.optString("text")
-            out += Banner("quest offered", o.optString("name"), "$hint Open rpg to accept.", o.optLong("reward"))
+            val hint = if (o.isNull("hint")) o.optString("text") else o.optString("hint")
+            // It's for today: it lapses at midnight.
+            val expires = runCatching {
+                LocalDate.parse(o.optString("date")).plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            }.getOrDefault(0L)
+            out += Banner(o.optString("tier"), o.optString("name"), hint, o.optLong("reward"), kind = Banner.OFFER, expires = expires)
         }
         return out
     }

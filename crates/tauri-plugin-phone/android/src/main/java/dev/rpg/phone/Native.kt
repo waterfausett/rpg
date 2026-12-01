@@ -19,6 +19,10 @@ object Native {
      */
     external fun recordDays(home: String, dataJson: String): String
 
+    /** Accepts or passes (`accept` / `pass`) the waiting quest offer under [home]; returns
+     *  `{"ok": true, "broke": bool}` (whether passing broke the chain) or `{"error": "..."}`. */
+    external fun questAction(home: String, action: String): String
+
     /** The app's `app_data_dir()`, which the app reports on every start (see `startBackground`);
      *  Tauri's Android data dir before that. */
     fun home(ctx: Context): String = Prefs.home(ctx) ?: ctx.dataDir.absolutePath
