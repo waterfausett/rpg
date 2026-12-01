@@ -385,6 +385,18 @@ impl Filter {
             && self.not.as_ref().is_none_or(|n| n.has_fields(ev))
     }
 
+    /// Whether a total in `data` is already above one of this filter's `max`es (`steps`, the
+    /// phone-day numbers, `category_minutes`). For a record still being added to, whose
+    /// numbers only grow: once over, it can't match any more.
+    pub fn over_max(&self, data: &serde_json::Value) -> bool {
+        let over = |r: &RawRange, v: Option<f64>| r.max.zip(v).is_some_and(|(m, v)| v > m);
+        self.steps.as_ref().is_some_and(|r| over(r, data["steps"].as_f64()))
+            || self.phone.iter().any(|(k, r)| over(r, data[*k].as_f64()))
+            || self.category_minutes.as_ref().is_some_and(|cats| {
+                cats.iter().any(|(c, r)| over(r, data["categories"].get(c).and_then(|v| v.as_f64())))
+            })
+    }
+
     pub fn matches(&self, ev: &Event, tz: FixedOffset) -> bool {
         let data = &ev.data;
         let text = |k: &str| data[k].as_str();
@@ -877,6 +889,16 @@ not = { files_any = ['tests/**', '*.test.*'] }";
     #[test]
     fn category_minutes_treats_unused_categories_as_zero() {
         let day = |d: Value| ev(EventKind::ScreenDaily, "2026-01-05T23:59:59Z", d);
+        let over = |f: &str, data: Value| filt(f).over_max(&data);
+        assert!(over("screen_minutes = { max = 150 }", json!({ "screen_minutes": 151 })));
+        assert!(!over("screen_minutes = { max = 150 }", json!({ "screen_minutes": 150 })));
+        assert!(!over("screen_minutes = { min = 150 }", json!({ "screen_minutes": 500 })), "only maxes");
+        assert!(!over("last_use = { max = 22.5 }", json!({})), "nothing yet");
+        assert!(over("last_use = { max = 22.5 }", json!({ "last_use": 23.0 })));
+        assert!(over("category_minutes = { scroll = { max = 20 } }", json!({ "categories": { "scroll": 21 } })));
+        assert!(!over("category_minutes = { scroll = { max = 20 } }", json!({ "categories": { "game": 90 } })));
+        assert!(over("steps = { max = 3000 }", json!({ "steps": 3001 })));
+
         let f = filt("category_minutes = { social = { max = 30 }, game = { min = 1 } }");
         assert!(f.matches(&day(json!({"categories": {"social": 12, "game": 40}})), utc()));
         assert!(!f.matches(&day(json!({"categories": {"social": 31, "game": 40}})), utc()));

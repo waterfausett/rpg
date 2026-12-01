@@ -85,6 +85,8 @@ object Usage {
      * - `nights`: each night (4 am to 4 am) that has ended, by app: `{date, offsetSeconds,
      *   atMillis, apps: [{id, lateMillis, lastUse}]}`, late meaning 11 pm to 4 am and `lastUse`
      *   in hours after the evening's midnight. Left out for a night the phone was off late.
+     * - `tonight`: the night under way, so far, in the same shape (`atMillis` is the 04:00 that
+     *   will end it); absent when the history doesn't cover its start.
      *
      * Pickups and breaks go by unlocks, so an alarm or a glance at the lock screen isn't using
      * the phone. On a phone with no lock screen (no unlocks at all), the screen turning on counts.
@@ -235,14 +237,17 @@ object Usage {
         }
 
         val nights = JSONArray()
+        var tonight: JSONObject? = null
         var night = today.minusDays(days.toLong())
         while (true) {
             val begin = night.atStartOfDay(zone).plusHours(MORNING_FROM).toInstant().toEpochMilli()
             val end = night.plusDays(1).atStartOfDay(zone).plusHours(MORNING_FROM).toInstant().toEpochMilli()
-            if (end > now) break
+            if (begin > now) break
+            val ended = end <= now
             val late = night.atStartOfDay(zone).plusHours(LATE_FROM).toInstant().toEpochMilli()
             val midnight = night.atStartOfDay(zone).toInstant().toEpochMilli()
-            if (earliest != null && earliest!! < begin && !offDuring(late, end)) {
+            // An ended night the phone was off late is left out; tonight's so far always counts.
+            if (earliest != null && earliest!! < begin && (!ended || !offDuring(late, end))) {
                 val byApp = HashMap<String, LongArray>() // [late millis, last end]
                 for ((pkg, from, to) in spans) {
                     val a = maxOf(from, begin)
@@ -256,13 +261,12 @@ object Usage {
                 for ((pkg, acc) in byApp) {
                     apps.put(JSONObject().put("id", pkg).put("lateMillis", acc[0]).put("lastUse", hours(acc[1], midnight)))
                 }
-                nights.put(
-                    JSONObject()
-                        .put("date", night.toString())
-                        .put("offsetSeconds", offset(begin))
-                        .put("atMillis", end)
-                        .put("apps", apps),
-                )
+                val entry = JSONObject()
+                    .put("date", night.toString())
+                    .put("offsetSeconds", offset(begin))
+                    .put("atMillis", end)
+                    .put("apps", apps)
+                if (ended) nights.put(entry) else tonight = entry
             }
             night = night.plusDays(1)
         }
@@ -297,7 +301,7 @@ object Usage {
             }
             d = d.plusDays(1)
         }
-        return JSONObject().put("screen", out).put("breaks", breaks).put("mornings", mornings).put("nights", nights)
+        return JSONObject().put("screen", out).put("breaks", breaks).put("mornings", mornings).put("nights", nights).apply { tonight?.let { put("tonight", it) } }
     }
 
     /**

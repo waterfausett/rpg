@@ -229,6 +229,9 @@ pub struct DailyData {
     /// Nights that have ended, oldest first (usage access).
     #[serde(default)]
     pub nights: Vec<NightUse>,
+    /// The night under way, so far (`at_millis` is the 04:00 that will end it).
+    #[serde(default)]
+    pub tonight: Option<NightUse>,
 }
 
 /// An app used in the last week (from usage stats), for the settings screen.

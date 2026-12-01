@@ -1,6 +1,7 @@
 package dev.rpg.phone
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -36,6 +37,7 @@ object Sync {
             if (Usage.allowed(ctx)) {
                 val scan = Usage.scan(ctx)
                 for (k in listOf("screen", "breaks", "mornings", "nights")) out.put(k, scan.getJSONArray(k))
+                scan.optJSONObject("tonight")?.let { out.put("tonight", it) }
             }
             if (Calls.allowed(ctx)) {
                 out.put("calls", Calls.daily(ctx, days))
@@ -48,12 +50,20 @@ object Sync {
     /** Returns how many banners it queued. Does nothing without any access. */
     suspend fun run(ctx: Context): Int = lock.withLock {
         if (!anything(ctx)) return 0
+        val t0 = SystemClock.elapsedRealtime()
         val data = collect(ctx, DAYS)
-        val report = JSONObject(withContext(Dispatchers.IO) { Native.recordDays(Native.home(ctx), data.toString()) })
+        val t1 = SystemClock.elapsedRealtime()
+        val json = data.toString()
+        val report = JSONObject(withContext(Dispatchers.IO) { Native.recordDays(Native.home(ctx), json) })
+        val t2 = SystemClock.elapsedRealtime()
         if (report.has("error")) throw IllegalStateException(report.getString("error"))
         val banners = banners(report)
         Prefs.enqueue(ctx, banners)
-        Log.i(TAG, "background sync: ${report.optInt("new_days")} new days, ${banners.size} banners")
+        Log.i(
+            TAG,
+            "background sync: ${report.optInt("new_days")} new days, ${banners.size} banners; " +
+                "read ${t1 - t0} ms (${json.length / 1024} KB), engine ${t2 - t1} ms",
+        )
         banners.size
     }
 

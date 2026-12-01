@@ -235,7 +235,8 @@ impl Game {
 
     /// Record each finished day in `data` that isn't recorded yet, oldest first (and on one
     /// day: steps, then screen, then calls); then maybe offer a quest from yesterday's records,
-    /// and fail a quest whose time ran out.
+    /// and fail a quest whose time ran out. A "stay under" quest fails as soon as it's broken:
+    /// by today's screen time or tonight's use so far, or by a record that lands over its limit.
     pub fn record(&self, data: &DailyData, now: DateTime<Utc>) -> Result<SyncReport> {
         self.record_with(data, now, &mut || fastrand::f64())
     }
@@ -253,6 +254,17 @@ impl Game {
             last_sleep_minutes: data.sleep.iter().find(|d| d.date == today).map(|d| d.sleep_minutes),
             ..SyncReport::default()
         };
+        // Today's screen time and tonight's use so far, stamped with the time their records will have.
+        let mut so_far = Vec::new();
+        if let Some(d) = data.screen.iter().find(|d| d.date == today) {
+            so_far.push(screen_event(d, &self.settings.summarize(d))?);
+        }
+        if let Some(n) = &data.tonight {
+            so_far.push(night_event(n, &self.settings)?);
+        }
+        for (ev, tz) in &so_far {
+            self.break_quest(ev, now, *tz, &mut report)?;
+        }
         let mut events = Vec::new();
         // Milestones first: today's as they're seen (now), a finished day's at its end, just
         // before its total.
@@ -295,6 +307,8 @@ impl Game {
             if self.store.event_data(&ev.id)?.is_some() {
                 continue;
             }
+            // Over a quest's limit: it fails first, so this record may offer the next one.
+            self.break_quest(&ev, now, tz, &mut report)?;
             let out = engine::process(&self.store, &self.rules, &self.cfg, &ev, &[], tz)?;
             if DAILY_KINDS.contains(&ev.kind) {
                 new_dates.insert(date);
@@ -324,15 +338,21 @@ impl Game {
         }
         report.new_days = new_dates.len() as u32;
         if let Some((_, out, view)) = engine::expire_quest(&self.store, &self.rules, &self.cfg, now, local_offset(data))? {
-            report.xp += out.xp_gains.iter().map(|g| g.amount).sum::<u64>();
-            report.level_ups.extend(out.level_ups);
-            report.quests.push(QuestResult { name: view.name, tier: view.tier.as_str().to_string(), status: "failed", xp: 0, sound: None });
+            failed(&mut report, out, view);
         }
         if !report.level_ups.is_empty() {
             report.level_up_sound = self.sound(&SoundKey::LevelUp);
         }
         report.volume = self.cfg.sound.volume.clamp(0.0, 1.0);
         Ok(report)
+    }
+
+    /// Fail the active quest if `ev` puts it out of reach (see [`engine::break_quest`]).
+    fn break_quest(&self, ev: &Event, now: DateTime<Utc>, tz: FixedOffset, report: &mut SyncReport) -> Result<()> {
+        if let Some((_, out, view)) = engine::break_quest(&self.store, &self.rules, &self.cfg, ev, now, tz)? {
+            failed(report, out, view);
+        }
+        Ok(())
     }
 
     pub fn quests_page(&self, today: NaiveDate) -> Result<QuestsPage> {
@@ -690,6 +710,13 @@ fn screen_event(d: &DayScreen, s: &ScreenSummary) -> Result<(Event, FixedOffset)
         }
     }
     day_event(EventKind::ScreenDaily, Source::Phone, "screen", &d.date, d.offset_seconds, data)
+}
+
+/// A failed quest into the report (its rules may still pay exp).
+fn failed(report: &mut SyncReport, out: engine::Outcome, view: rpg_core::quests::state::QuestView) {
+    report.xp += out.xp_gains.iter().map(|g| g.amount).sum::<u64>();
+    report.level_ups.extend(out.level_ups);
+    report.quests.push(QuestResult { name: view.name, tier: view.tier.as_str().to_string(), status: "failed", xp: 0, sound: None });
 }
 
 /// The last second of local day `date`.
@@ -1258,6 +1285,68 @@ mod tests {
         let ev = game.store.event_data("night-2026-11-28").unwrap().unwrap();
         assert_eq!((ev["late_minutes"].as_u64(), ev["last_use"].as_f64()), (Some(0), Some(22.5)));
         assert!(game.store.event_data("night-2026-11-29").unwrap().unwrap().get("last_use").is_none());
+    }
+
+    fn failed_quest(name: &str, tier: &str) -> Vec<QuestResult> {
+        vec![QuestResult { name: name.into(), tier: tier.into(), status: "failed", xp: 0, sound: None }]
+    }
+
+    #[test]
+    fn early_night_fails_as_soon_as_the_phone_is_used_late_and_frees_the_next_offer() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let late = |today: &str| DailyData {
+            today: today.into(),
+            nights: vec![night("2026-11-29", "2026-11-30T12:00:00Z", vec![("com.chess", 30, 24.5)])],
+            ..DailyData::default()
+        };
+        let offer = game.record_with(&late("2026-11-30"), at("2026-11-30T12:30:00Z"), &mut lucky()).unwrap().offer.expect("offered");
+        assert_eq!(offer.quest_id, "early_night");
+        game.accept_quest(at("2026-11-30T16:00:00Z")).unwrap();
+
+        let tonight = |last: f64| DailyData { tonight: Some(night("2026-11-30", "2026-12-01T12:00:00Z", vec![("com.chess", 0, last)])), ..late("2026-11-30") };
+        // 22:00: used until 21:30, still on track.
+        let r = game.record_with(&tonight(21.5), at("2026-12-01T06:00:00Z"), &mut || 1.0).unwrap();
+        assert!(r.quests.is_empty());
+        assert!(game.quests_page(day("2026-11-30")).unwrap().active.is_some());
+        // 23:00: used until 22:54, past 22:30. It fails now, not at 9 am.
+        let r = game.record_with(&tonight(22.9), at("2026-12-01T07:00:00Z"), &mut || 1.0).unwrap();
+        assert_eq!(r.quests, failed_quest("Early Night", "silver"));
+        let page = game.quests_page(day("2026-11-30")).unwrap();
+        assert_eq!((page.failed, page.active.is_none()), (1, true));
+        assert_eq!(page.log[0].ts.as_deref(), Some("2026-12-01T07:00:00+00:00"));
+
+        // So the first sync of Dec 1 can offer the next quest.
+        let r = game.record_with(&steps("2026-12-01", &[("2026-11-30", 16_000)]), at("2026-12-01T08:10:00Z"), &mut lucky()).unwrap();
+        assert!(r.offer.is_some());
+    }
+
+    #[test]
+    fn screen_quests_fail_when_today_goes_over_or_a_day_lands_over() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let busy = DailyData { today: "2026-11-30".into(), screen: vec![screen("2026-11-29", 300, 40, 23.5, 60)], ..DailyData::default() };
+        let offer = game.record_with(&busy, at("2026-11-30T09:00:00Z"), &mut lucky()).unwrap().offer.expect("offered");
+        assert_eq!(offer.quest_id, "scroll_detox");
+        game.accept_quest(at("2026-11-30T16:00:00Z")).unwrap();
+        let today = |reddit: u64| DailyData { screen: vec![screen("2026-11-29", 300, 40, 23.5, 60), screen("2026-11-30", 60, 10, 12.0, reddit)], ..busy.clone() };
+        assert!(game.record_with(&today(15), at("2026-11-30T20:00:00Z"), &mut || 1.0).unwrap().quests.is_empty());
+        let r = game.record_with(&today(25), at("2026-11-30T22:00:00Z"), &mut || 1.0).unwrap();
+        assert_eq!(r.quests, failed_quest("Scroll Detox", "silver"));
+
+        // Unplugged, never seen over during the day: the day's record fails it when it lands,
+        // and the same record may offer the next quest.
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let busy = DailyData { today: "2026-11-30".into(), screen: vec![screen("2026-11-29", 300, 40, 23.5, 10)], ..DailyData::default() };
+        let offer = game.record_with(&busy, at("2026-11-30T09:00:00Z"), &mut lucky()).unwrap().offer.expect("offered");
+        assert_eq!(offer.quest_id, "unplugged");
+        game.accept_quest(at("2026-11-30T16:00:00Z")).unwrap();
+        let next = DailyData { today: "2026-12-01".into(), screen: vec![screen("2026-11-30", 200, 30, 23.0, 50)], ..DailyData::default() };
+        let r = game.record_with(&next, at("2026-12-01T08:30:00Z"), &mut lucky()).unwrap();
+        assert_eq!(r.quests, failed_quest("Unplugged", "gold"));
+        assert_eq!(game.quests_page(day("2026-12-01")).unwrap().log[0].ts.as_deref(), Some("2026-12-01T07:59:59+00:00"), "at the day's end");
+        assert_eq!(r.offer.map(|o| o.quest_id).as_deref(), Some("scroll_detox"));
     }
 
     #[test]

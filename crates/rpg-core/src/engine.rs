@@ -230,9 +230,34 @@ pub fn expire_quest(
         }
         let mut out = Outcome::default();
         let before = store.total_xp()?;
-        let (ev, view) = quests::state::fail(store, rules, cfg, &row, tz, &mut out)?;
+        let (ev, view) = quests::state::fail(store, rules, cfg, &row, row.deadline, tz, &mut out)?;
         finish(store, cfg, before, &mut out)?;
         Ok(Some((ev, out, view)))
+    })
+}
+
+/// Fail the active quest now if `ev` puts it out of reach: a record of a "stay under" step's
+/// kind, in the quest's time, already over its limit. `ev` may be a record still being added to
+/// (today's screen time so far), stamped with the time it will have; it isn't stored. The
+/// failure is at `ev`'s time or `now`, whichever is earlier. One transaction.
+pub fn break_quest(
+    store: &Store,
+    rules: &Rules,
+    cfg: &Config,
+    ev: &Event,
+    now: DateTime<Utc>,
+    tz: FixedOffset,
+) -> Result<Option<(Event, Outcome, QuestView)>> {
+    in_tx(store, || {
+        let Some(row) = store.active_quest()? else { return Ok(None) };
+        if !quests::state::out_of_reach(&row, ev) {
+            return Ok(None);
+        }
+        let mut out = Outcome::default();
+        let before = store.total_xp()?;
+        let (qev, view) = quests::state::fail(store, rules, cfg, &row, ev.ts.min(now), tz, &mut out)?;
+        finish(store, cfg, before, &mut out)?;
+        Ok(Some((qev, out, view)))
     })
 }
 
