@@ -58,6 +58,14 @@ object Prefs {
         prefs(ctx).edit().putString("mode", mode).apply()
     }
 
+    /** The last background sync that worked: when (epoch millis) and the local date then. */
+    fun lastSync(ctx: Context): Pair<Long, String?> =
+        prefs(ctx).getLong("synced_at", 0L) to prefs(ctx).getString("synced_date", null)
+
+    fun setLastSync(ctx: Context, at: Long, date: String) {
+        prefs(ctx).edit().putLong("synced_at", at).putString("synced_date", date).apply()
+    }
+
     @Synchronized
     fun enqueue(ctx: Context, banners: List<Banner>) {
         if (banners.isEmpty()) return

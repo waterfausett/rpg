@@ -9,12 +9,15 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import org.json.JSONObject
 
 /** Background sync: read what the phone allows, record finished days, queue their banners. */
 object Sync {
     private const val TAG = "rpg"
     private const val DAYS = 30
+    /** A background sync this soon after the last one is skipped (unlocks come in bursts). */
+    private const val MIN_GAP_MS = 2 * 60_000L
     private val lock = Mutex()
 
     /** Something to read is granted (steps, usage access or the call log). */
@@ -26,43 +29,74 @@ object Sync {
      * Steps, sleep, screen time and calls for the last [days] days, from whatever access is
      * granted, as the JSON rpg-mobile's `DailyData` expects: `{today, steps, sleep, screen, calls}`.
      */
-    suspend fun collect(ctx: Context, days: Int): JSONObject {
+    suspend fun collect(ctx: Context, days: Int, timing: MutableMap<String, Long>? = null): JSONObject {
+        val usageDays = minOf(Usage.DAYS, days)
         val out = JSONObject().put("today", LocalDate.now(ZoneId.systemDefault()).toString())
-        if (Health.available(ctx)) {
-            val granted = Health.granted(ctx)
-            if (granted.contains(Health.READ)) out.put("steps", Health.dailySteps(ctx, days))
-            if (granted.contains(Health.SLEEP)) out.put("sleep", Health.dailySleep(ctx, days))
+        // Each source's time, in ms, for the log.
+        suspend fun <T> timed(name: String, f: suspend () -> T): T {
+            val t = SystemClock.elapsedRealtime()
+            return f().also { timing?.put(name, SystemClock.elapsedRealtime() - t) }
         }
+        val granted = timed("access") { if (Health.available(ctx)) Health.granted(ctx) else emptySet() }
+        if (granted.contains(Health.READ)) out.put("steps", timed("steps") { Health.dailySteps(ctx, days) })
+        if (granted.contains(Health.SLEEP)) out.put("sleep", timed("sleep") { Health.dailySleep(ctx, days) })
         withContext(Dispatchers.IO) {
             if (Usage.allowed(ctx)) {
-                val scan = Usage.scan(ctx)
+                val scan = timed("usage") { Usage.scan(ctx, usageDays) }
                 for (k in listOf("screen", "breaks", "mornings", "nights")) out.put(k, scan.getJSONArray(k))
                 scan.optJSONObject("tonight")?.let { out.put("tonight", it) }
             }
             if (Calls.allowed(ctx)) {
-                out.put("calls", Calls.daily(ctx, days))
-                out.put("callLog", Calls.recent(ctx, days))
+                out.put("calls", timed("calls") { Calls.daily(ctx, days) })
+                out.put("callLog", timed("call log") { Calls.recent(ctx, days) })
             }
         }
         return out
     }
 
-    /** Returns how many banners it queued. Does nothing without any access. */
+    /**
+     * How many days back a background sync reads: from the day before the last sync that worked
+     * (that day was still under way then; one more for steps a watch uploads late) to today, at
+     * least today and yesterday. Everything ([DAYS]) when there's no last sync; opening rpg
+     * always reads everything, which catches up on anything newly allowed.
+     */
+    private fun days(ctx: Context, today: LocalDate): Int {
+        val last = Prefs.lastSync(ctx).second?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: return DAYS
+        return (ChronoUnit.DAYS.between(last, today) + 2).coerceIn(2L, DAYS.toLong()).toInt()
+    }
+
+    /**
+     * Returns how many banners it queued. Does nothing without any access, or within
+     * [MIN_GAP_MS] of the last sync.
+     */
     suspend fun run(ctx: Context): Int = lock.withLock {
+        val wall = System.currentTimeMillis()
+        val since = wall - Prefs.lastSync(ctx).first
+        if (since in 0 until MIN_GAP_MS) {
+            Log.i(TAG, "background sync skipped: the last was ${since / 1000} s ago")
+            return 0
+        }
+        val ta = SystemClock.elapsedRealtime()
         if (!anything(ctx)) return 0
+        val checked = SystemClock.elapsedRealtime() - ta
+        val today = LocalDate.now(ZoneId.systemDefault())
+        val days = days(ctx, today)
         val t0 = SystemClock.elapsedRealtime()
-        val data = collect(ctx, DAYS)
+        val timing = linkedMapOf("check" to checked)
+        val data = collect(ctx, days, timing)
         val t1 = SystemClock.elapsedRealtime()
         val json = data.toString()
         val report = JSONObject(withContext(Dispatchers.IO) { Native.recordDays(Native.home(ctx), json) })
         val t2 = SystemClock.elapsedRealtime()
         if (report.has("error")) throw IllegalStateException(report.getString("error"))
+        Prefs.setLastSync(ctx, wall, today.toString())
         val banners = banners(report)
         Prefs.enqueue(ctx, banners)
         Log.i(
             TAG,
             "background sync: ${report.optInt("new_days")} new days, ${banners.size} banners; " +
-                "read ${t1 - t0} ms (${json.length / 1024} KB), engine ${t2 - t1} ms",
+                "read $days days in ${t1 - t0} ms (${json.length / 1024} KB: " +
+                timing.entries.joinToString { "${it.key} ${it.value}" } + "), engine ${t2 - t1} ms",
         )
         banners.size
     }
