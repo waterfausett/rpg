@@ -27,9 +27,9 @@ object BannerOverlay {
     private val pending = ArrayDeque<Banner>()
     private var showing = false
 
-    private const val GOLD = 0xFFFFC83D.toInt()
+    const val GOLD = 0xFFFFC83D.toInt()
     private const val TEXT = 0xFFFFF3CF.toInt()
-    private val TIERS = mapOf(
+    val TIERS = mapOf(
         "bronze" to 0xFFCD7F32.toInt(),
         "silver" to 0xFFC0C8D0.toInt(),
         "gold" to GOLD,

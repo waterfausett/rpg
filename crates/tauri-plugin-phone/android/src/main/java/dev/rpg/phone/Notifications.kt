@@ -5,22 +5,35 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 
 /** Notification channels: unlocks (the banner fallback) and the always-on service's own. */
 object Notifications {
-    const val UNLOCKS = "unlocks"
-    /** Unlocks that bring their own rpg sound: the channel stays quiet and rpg plays it. */
-    const val UNLOCKS_QUIET = "unlocks_quiet"
+    /** Unlocks pop up over whatever is on screen (high importance), with the phone's sound... */
+    const val UNLOCKS = "unlocks_popup"
+    /** ...or quiet, when rpg plays the banner's own sound. */
+    const val UNLOCKS_QUIET = "unlocks_popup_quiet"
     const val SERVICE = "background"
+    /** Default-importance channels from earlier versions: an app can't raise a channel's
+     *  importance, so they were replaced. */
+    private val OLD = listOf("unlocks", "unlocks_quiet")
     private var nextId = 1000
 
     fun ensureChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(UNLOCKS, "Achievement unlocks", NotificationManager.IMPORTANCE_DEFAULT))
+        OLD.forEach { nm.deleteNotificationChannel(it) }
         nm.createNotificationChannel(
-            NotificationChannel(UNLOCKS_QUIET, "Achievement unlocks with rpg sounds", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            NotificationChannel(UNLOCKS, "Achievement unlocks", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Unlocks without an rpg sound, with the phone's notification sound"
+            },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(UNLOCKS_QUIET, "Achievement unlocks with rpg sounds", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Unlocks that play their rpg sound instead of the notification sound"
                 setSound(null, null)
             },
@@ -40,7 +53,40 @@ object Notifications {
         return PendingIntent.getActivity(ctx, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    /** One notification per banner, and the first banner's sound. False when notifications aren't allowed. */
+    /** The tier's color: the banner's, gold for level-ups and quest offers. */
+    private fun color(tier: String): Int = BannerOverlay.TIERS[tier] ?: BannerOverlay.GOLD
+
+    /** A round badge in the tier's color with its initial, for the notification's large icon. */
+    private fun badge(ctx: Context, tier: String): Bitmap {
+        val size = (64 * ctx.resources.displayMetrics.density).toInt()
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val r = size / 2f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = 0xFF1A1206.toInt()
+        c.drawCircle(r, r, r, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = size * 0.07f
+        paint.color = color(tier)
+        c.drawCircle(r, r, r - paint.strokeWidth, paint)
+        paint.style = Paint.Style.FILL
+        paint.textAlign = Paint.Align.CENTER
+        paint.textSize = size * 0.5f
+        paint.typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+        val initial = when (tier) {
+            "level up" -> "↑"
+            "quest offered" -> "?"
+            else -> tier.take(1).uppercase()
+        }
+        c.drawText(initial, r, r - (paint.descent() + paint.ascent()) / 2, paint)
+        return bmp
+    }
+
+    /**
+     * One notification per banner: the name as the title, the tier in the header (in its color,
+     * with a matching badge), and the text and exp below. They pop up over whatever is on screen;
+     * the first banner's sound plays. False when notifications aren't allowed.
+     */
     fun post(ctx: Context, banners: List<Banner>): Boolean {
         if (banners.isEmpty()) return true
         if (!allowed(ctx)) return false
@@ -49,16 +95,20 @@ object Notifications {
         // One sound and buzz for the batch (Sounds checks the ringer and Do Not Disturb).
         banners.firstOrNull { it.sound.isNotEmpty() }?.let { Sounds.alert(ctx, it.sound, it.volume) }
         for (b in banners) {
-            val body = listOf(b.text, if (b.xp > 0) "+%,d exp".format(b.xp) else "").filter { it.isNotEmpty() }.joinToString(" ")
+            val exp = if (b.xp > 0) "+%,d exp".format(b.xp) else ""
+            val body = listOf(b.text, exp).filter { it.isNotEmpty() }.joinToString("\n")
             // A banner with an rpg sound posts quietly; one without keeps the notification sound.
             val n = NotificationCompat.Builder(ctx, if (b.sound.isNotEmpty()) UNLOCKS_QUIET else UNLOCKS)
                 .setSmallIcon(R.drawable.rpg_stat_icon)
-                .setContentTitle("${b.title} · ${b.tier.replaceFirstChar { it.uppercase() }}")
-                .setContentText(body)
+                .setColor(color(b.tier))
+                .setLargeIcon(badge(ctx, b.tier))
+                .setSubText(b.tier.replaceFirstChar { it.uppercase() })
+                .setContentTitle(b.title)
+                .setContentText(b.text.ifEmpty { exp })
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setContentIntent(openApp(ctx))
                 .setAutoCancel(true)
-                .setGroup(UNLOCKS)
                 .build()
             try {
                 // Ids only need to differ from recent ones, across process restarts too.
