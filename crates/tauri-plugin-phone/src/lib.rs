@@ -131,6 +131,22 @@ pub struct DailyData {
     pub calls: Vec<DayCalls>,
 }
 
+/// An app used in the last week (from usage stats), for the settings screen.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentApp {
+    pub id: String,
+    pub label: String,
+    /// The category the app declares.
+    pub category: String,
+    pub minutes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RecentApps {
+    pub apps: Vec<RecentApp>,
+}
+
 /// Usage access and call log access.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

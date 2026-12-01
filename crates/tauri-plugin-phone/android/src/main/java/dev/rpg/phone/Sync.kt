@@ -48,9 +48,16 @@ object Sync {
         banners.size
     }
 
-    /** Every unlock, then the highest level reached, from a `SyncReport`. */
+    /** Finished quests, every unlock, the highest level reached, then a quest offer, from a `SyncReport`. */
     fun banners(report: JSONObject): List<Banner> {
         val out = mutableListOf<Banner>()
+        val quests = report.optJSONArray("quests")
+        for (i in 0 until (quests?.length() ?: 0)) {
+            val q = quests!!.getJSONObject(i)
+            if (q.optString("status") == "completed") {
+                out += Banner(q.optString("tier"), "Quest complete: ${q.optString("name")}", "", q.optLong("xp"))
+            }
+        }
         val unlocks = report.optJSONArray("unlocks")
         for (i in 0 until (unlocks?.length() ?: 0)) {
             val u = unlocks!!.getJSONObject(i)
@@ -59,6 +66,10 @@ object Sync {
         val levels = report.optJSONArray("level_ups")
         if (levels != null && levels.length() > 0) {
             out += Banner("level up", "Level ${levels.getInt(levels.length() - 1)}", "", 0)
+        }
+        report.optJSONObject("offer")?.let { o ->
+            val hint = o.optString("hint").takeIf { it.isNotEmpty() && it != "null" } ?: o.optString("text")
+            out += Banner("quest offered", o.optString("name"), "$hint Open rpg to accept.", o.optLong("reward"))
         }
         return out
     }

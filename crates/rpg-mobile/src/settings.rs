@@ -47,6 +47,51 @@ impl Settings {
         toml::from_str(&text).with_context(|| format!("{}", path.display()))
     }
 
+    /// Set how app `id` counts in the file at `path`: `category` replaces the one it declares
+    /// (`None` drops the override) and `ignored` leaves it out of screen time. Comments and
+    /// the rest of the file are kept. Returns the new settings.
+    pub fn set_app(path: &Path, id: &str, category: Option<&str>, ignored: bool) -> Result<Settings> {
+        let ok_id = !id.is_empty() && id.len() <= 255 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_');
+        anyhow::ensure!(ok_id, "bad app id `{id}`");
+        if let Some(c) = category {
+            let ok = !c.is_empty() && c.len() <= 32 && c.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            anyhow::ensure!(ok, "bad category `{c}` (lowercase letters, digits and _)");
+        }
+        let text = if path.exists() { std::fs::read_to_string(path)? } else { DEFAULT.to_string() };
+        let mut doc: toml_edit::DocumentMut = text.parse().with_context(|| format!("{}", path.display()))?;
+
+        if !doc.contains_key("ignore") {
+            doc.insert("ignore", toml_edit::value(toml_edit::Array::new()));
+        }
+        let ignore = doc["ignore"].as_array_mut().context("`ignore` is not a list")?;
+        let at = ignore.iter().position(|v| v.as_str() == Some(id));
+        match (at, ignored) {
+            (None, true) => ignore.push(id),
+            (Some(i), false) => {
+                ignore.remove(i);
+            }
+            _ => {}
+        }
+
+        if !doc.contains_key("categories") {
+            doc.insert("categories", toml_edit::Item::Table(toml_edit::Table::new()));
+        }
+        let cats = doc["categories"].as_table_mut().context("`categories` is not a table")?;
+        match category {
+            Some(c) => {
+                cats.insert(id, toml_edit::value(c));
+            }
+            None => {
+                cats.remove(id);
+            }
+        }
+
+        let out = doc.to_string();
+        let settings: Settings = toml::from_str(&out).with_context(|| format!("{}", path.display()))?;
+        rpg_core::config_edit::write_atomic(path, &out).with_context(|| format!("writing {}", path.display()))?;
+        Ok(settings)
+    }
+
     pub fn summarize(&self, day: &DayScreen) -> ScreenSummary {
         let mut total = 0;
         let mut by_cat: BTreeMap<&str, u64> = BTreeMap::new();
@@ -104,6 +149,25 @@ mod tests {
     fn a_day_without_use() {
         let sum = Settings::builtin().summarize(&day(vec![]));
         assert_eq!(sum, ScreenSummary::default());
+    }
+
+    #[test]
+    fn set_app_edits_in_place_and_keeps_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        Settings::load(&path).unwrap();
+        let s = Settings::set_app(&path, "com.chess", Some("scroll"), true).unwrap();
+        assert_eq!(s.categories["com.chess"], "scroll");
+        assert!(s.ignore.contains("com.chess"));
+        let s = Settings::set_app(&path, "com.reddit.frontpage", None, false).unwrap();
+        assert!(!s.categories.contains_key("com.reddit.frontpage"));
+        let s = Settings::set_app(&path, "com.chess", None, false).unwrap();
+        assert!(!s.ignore.contains("com.chess") && !s.categories.contains_key("com.chess"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# Pixel Stand charging screen"), "comments kept");
+        assert_eq!(Settings::load(&path).unwrap().categories, s.categories);
+        assert!(Settings::set_app(&path, "bad id", None, false).is_err());
+        assert!(Settings::set_app(&path, "com.chess", Some("Not OK"), false).is_err());
     }
 
     #[test]

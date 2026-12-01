@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 @InvokeArg
 class DaysArgs {
@@ -133,6 +134,18 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
         ret.put("usage", Usage.allowed(activity))
         ret.put("callLog", Calls.allowed(activity))
         invoke.resolve(ret)
+    }
+
+    @Command
+    fun recentApps(invoke: Invoke) {
+        if (!Usage.allowed(activity)) {
+            invoke.reject("usage access is off")
+            return
+        }
+        launch(invoke) {
+            val apps = kotlinx.coroutines.withContext(Dispatchers.IO) { Usage.recentApps(activity) }
+            invoke.resolve(JSObject(JSONObject().put("apps", apps).toString()))
+        }
     }
 
     @Command

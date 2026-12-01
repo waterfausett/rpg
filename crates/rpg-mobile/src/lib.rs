@@ -6,11 +6,13 @@
 //! which calls [`jni_bridge`] from Kotlin without Tauri. [`ENGINE`] keeps them from recording
 //! at the same time.
 pub mod game;
+pub mod quests;
 pub mod settings;
 #[cfg(target_os = "android")]
 mod jni_bridge;
 
-use game::{Game, Sheet, SyncReport};
+use game::{Game, QuestsPage, Sheet, SyncReport};
+use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{Manager, State};
 use tauri_plugin_phone::{AccessStatus, BannerStatus, Granted, PhoneExt, Status};
@@ -26,6 +28,11 @@ struct AppState(Mutex<Game>);
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+/// The phone's local date.
+fn today() -> chrono::NaiveDate {
+    chrono::Local::now().date_naive()
 }
 
 #[tauri::command]
@@ -48,7 +55,87 @@ async fn connect_health(app: tauri::AppHandle) -> Result<Granted, String> {
 async fn sync(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<SyncReport, String> {
     let data = app.phone().daily_data(SYNC_DAYS).map_err(err)?;
     let _engine = ENGINE.lock().map_err(err)?;
-    state.0.lock().map_err(err)?.record(&data).map_err(err)
+    state.0.lock().map_err(err)?.record(&data, chrono::Utc::now()).map_err(err)
+}
+
+#[tauri::command]
+fn quests(state: State<'_, AppState>) -> Result<QuestsPage, String> {
+    let _engine = ENGINE.lock().map_err(err)?;
+    state.0.lock().map_err(err)?.quests_page(today()).map_err(err)
+}
+
+#[tauri::command]
+fn accept_quest(state: State<'_, AppState>) -> Result<(), String> {
+    let _engine = ENGINE.lock().map_err(err)?;
+    state.0.lock().map_err(err)?.accept_quest(chrono::Utc::now()).map_err(err)
+}
+
+/// Returns whether passing broke the quest chain.
+#[tauri::command]
+fn pass_quest(state: State<'_, AppState>) -> Result<bool, String> {
+    let _engine = ENGINE.lock().map_err(err)?;
+    state.0.lock().map_err(err)?.pass_quest().map_err(err)
+}
+
+#[derive(Serialize)]
+struct SettingsView {
+    name: String,
+    quests_enabled: bool,
+    apps: Vec<AppRow>,
+}
+
+/// An app used in the last week, and how its time counts.
+#[derive(Serialize)]
+struct AppRow {
+    id: String,
+    label: String,
+    minutes: u64,
+    /// The category the app declares.
+    declared: String,
+    /// The category its time counts toward (an override, or `declared`).
+    category: String,
+    overridden: bool,
+    ignored: bool,
+}
+
+#[tauri::command]
+async fn settings_view(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<SettingsView, String> {
+    // No usage access (or desktop): just no app list.
+    let recent = app.phone().recent_apps().unwrap_or_default();
+    let game = state.0.lock().map_err(err)?;
+    let s = game.settings();
+    let apps = recent
+        .into_iter()
+        .map(|a| {
+            let over = s.categories.get(&a.id);
+            AppRow {
+                category: over.cloned().unwrap_or_else(|| a.category.clone()),
+                overridden: over.is_some(),
+                ignored: s.ignore.contains(&a.id),
+                declared: a.category,
+                minutes: a.minutes,
+                label: a.label,
+                id: a.id,
+            }
+        })
+        .collect();
+    Ok(SettingsView { name: game.name().to_string(), quests_enabled: game.quests_enabled(), apps })
+}
+
+#[tauri::command]
+fn set_name(state: State<'_, AppState>, name: String) -> Result<(), String> {
+    state.0.lock().map_err(err)?.set_config("profile.name", serde_json::Value::String(name)).map_err(err)
+}
+
+#[tauri::command]
+fn set_quests_enabled(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    state.0.lock().map_err(err)?.set_config("quests.enabled", serde_json::Value::Bool(enabled)).map_err(err)
+}
+
+/// `category` null drops the override (the app's own category counts again).
+#[tauri::command]
+fn set_app(state: State<'_, AppState>, id: String, category: Option<String>, ignored: bool) -> Result<(), String> {
+    state.0.lock().map_err(err)?.set_app(&id, category.as_deref(), ignored).map_err(err)
 }
 
 #[tauri::command]
@@ -137,6 +224,13 @@ pub fn run() {
             health_status,
             connect_health,
             sync,
+            quests,
+            accept_quest,
+            pass_quest,
+            settings_view,
+            set_name,
+            set_quests_enabled,
+            set_app,
             access_status,
             request_usage,
             request_call_log,

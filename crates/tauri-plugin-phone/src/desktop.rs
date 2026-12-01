@@ -1,4 +1,4 @@
-use crate::{AccessStatus, BannerStatus, DailyData, Error, Granted, Result, Status};
+use crate::{AccessStatus, BannerStatus, DailyData, Error, Granted, RecentApp, Result, Status};
 use serde::de::DeserializeOwned;
 use tauri::{plugin::PluginApi, AppHandle, Runtime};
 
@@ -17,6 +17,9 @@ impl<R: Runtime> Phone<R> {
         Err(Error::Unsupported)
     }
     pub fn daily_data(&self, _days: u32) -> Result<DailyData> {
+        Err(Error::Unsupported)
+    }
+    pub fn recent_apps(&self) -> Result<Vec<RecentApp>> {
         Err(Error::Unsupported)
     }
     pub fn access_status(&self) -> Result<AccessStatus> {

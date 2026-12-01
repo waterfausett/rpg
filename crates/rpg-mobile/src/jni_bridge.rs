@@ -32,5 +32,5 @@ pub extern "system" fn Java_dev_rpg_phone_Native_recordDays<'l>(
 
 fn record(home: &Path, data: &DailyData) -> anyhow::Result<crate::game::SyncReport> {
     let _engine = crate::ENGINE.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-    Game::open(home)?.record(data)
+    Game::open(home)?.record(data, chrono::Utc::now())
 }

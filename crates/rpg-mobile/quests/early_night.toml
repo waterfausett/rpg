@@ -1,0 +1,12 @@
+id = "early_night"
+name = "Early Night"
+tier = "silver"
+trigger = ["screen_daily"]
+filter = { last_use = { min = 23 } }
+chance = 0.35
+cooldown_hours = 48
+minutes = 1440
+xp = 150
+steps = [{ kind = "screen_daily", filter = { last_use = { max = 22.5 } }, label = "Phone down by 10:30 pm" }]
+hint = "Phone down by 10:30 tonight."
+fallback = "Last night the phone stayed up past eleven, and so did you. Tonight it goes down by ten thirty."

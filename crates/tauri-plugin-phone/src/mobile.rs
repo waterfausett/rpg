@@ -1,4 +1,4 @@
-use crate::{AccessStatus, BannerStatus, DailyData, Granted, Result, Status};
+use crate::{AccessStatus, BannerStatus, DailyData, Granted, RecentApp, RecentApps, Result, Status};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tauri::{
     plugin::{PluginApi, PluginHandle},
@@ -63,6 +63,11 @@ impl<R: Runtime> Phone<R> {
     /// whatever access is granted.
     pub fn daily_data(&self, days: u32) -> Result<DailyData> {
         Ok(self.0.run_mobile_plugin("dailyData", DaysArgs { days })?)
+    }
+    /// Apps used in the last week, most used first (needs usage access).
+    pub fn recent_apps(&self) -> Result<Vec<RecentApp>> {
+        let r: RecentApps = self.0.run_mobile_plugin("recentApps", ())?;
+        Ok(r.apps)
     }
     pub fn access_status(&self) -> Result<AccessStatus> {
         Ok(self.0.run_mobile_plugin("accessStatus", ())?)

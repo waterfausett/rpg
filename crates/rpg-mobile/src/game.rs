@@ -2,20 +2,23 @@
 //! `steps_daily`, `screen_daily` and `calls_daily` event per finished day (each when its access
 //! is granted). No Tauri here, so it is tested on any platform.
 use anyhow::{Context, Result};
-use chrono::{FixedOffset, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime, TimeZone, Utc};
 use include_dir::{include_dir, Dir};
 use rpg_core::config::Config;
+use rpg_core::config_edit;
 use rpg_core::engine;
 use rpg_core::event::{Event, EventKind, Source};
 use rpg_core::paths::Paths;
 use rpg_core::rules::{self, Counter, Rule, Rules};
 use rpg_core::store::Store;
+use rpg_core::quests::state::QuestStatus;
 use rpg_core::xp;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
 use tauri_plugin_phone::{DailyData, DayCalls, DayScreen, DaySteps};
 
+use crate::quests::{self, ActiveQuest, OfferView};
 use crate::settings::{ScreenSummary, Settings};
 
 /// The event kinds the phone records.
@@ -23,12 +26,15 @@ pub const PHONE_KINDS: [EventKind; 3] = [EventKind::StepsDaily, EventKind::Scree
 
 /// Phone starter achievements. The desktop's git and GitHub rules are not seeded here.
 static STARTER_RULES: Dir = include_dir!("$CARGO_MANIFEST_DIR/rules");
+/// Phone starter quests, built on day records (see [`crate::quests`]).
+static STARTER_QUESTS: Dir = include_dir!("$CARGO_MANIFEST_DIR/quests");
 
 /// Sample steps for the week before today, yesterday first (debug "add test steps"): a
 /// five-day 10k streak up to yesterday, a lazy day before it, and a 10k day before that.
 pub const TEST_WEEK: [u64; 7] = [12_400, 10_300, 11_050, 10_000, 15_300, 4_200, 10_900];
 
 pub struct Game {
+    paths: Paths,
     store: Store,
     rules: Rules,
     cfg: Config,
@@ -48,6 +54,19 @@ pub struct SyncReport {
     pub today_steps: u64,
     pub today_screen_minutes: Option<u64>,
     pub today_call_minutes: Option<u64>,
+    /// A quest offered by this sync (from yesterday's record).
+    pub offer: Option<OfferView>,
+    /// Quests this sync finished.
+    pub quests: Vec<QuestResult>,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct QuestResult {
+    pub name: String,
+    pub tier: String,
+    /// `completed` or `failed`.
+    pub status: &'static str,
+    pub xp: u64,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -82,6 +101,48 @@ pub struct AchievementView {
     /// The counter's current value (days, steps or streak length), when it has one.
     pub progress: Option<u64>,
     pub unit: &'static str,
+    /// Times any tier unlocked, and the last time.
+    pub count: u32,
+    pub last_at: Option<String>,
+    /// The latest unlock's text when unlocked, else nothing (the hint shows instead).
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct QuestsPage {
+    pub enabled: bool,
+    pub chain: u32,
+    pub multiplier: f64,
+    pub best_chain: u32,
+    pub completed: u32,
+    pub failed: u32,
+    pub offer: Option<OfferView>,
+    pub active: Option<ActiveQuest>,
+    pub log: Vec<QuestLogRow>,
+    pub board: Vec<BoardRow>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct QuestLogRow {
+    pub name: String,
+    pub tier: String,
+    pub status: String,
+    pub reward: Option<u64>,
+    pub chain_lost: Option<u64>,
+    pub ts: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BoardRow {
+    pub id: String,
+    pub name: String,
+    pub tier: String,
+    pub hint: Option<String>,
+    pub chance: f64,
+    pub cooldown_hours: u64,
+    pub xp: u64,
+    pub completions: u32,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -107,22 +168,36 @@ impl Game {
         for d in [&paths.data, &paths.rules()] {
             std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
         }
-        seed_rules(&paths)?;
+        std::fs::create_dir_all(paths.quests()).with_context(|| format!("creating {}", paths.quests().display()))?;
+        seed(&paths, &STARTER_RULES, &paths.rules(), "")?;
+        seed(&paths, &STARTER_QUESTS, &paths.quests(), "quests/")?;
         let cfg = Config::load(&paths.config_file())?;
-        let (rules, errors) = rules::load_dir(&paths.rules());
+        let (mut rules, errors) = rules::load_dir(&paths.rules());
+        let (quest_defs, quest_errors) = rpg_core::quests::load_dir(&paths.quests());
+        rules.quests = quest_defs;
         let store = Store::open(&paths.db())?;
-        let mut rule_errors: Vec<String> = errors.iter().map(|e| format!("{}: {}", e.file.display(), e.message)).collect();
+        let mut rule_errors: Vec<String> =
+            errors.iter().chain(&quest_errors).map(|e| format!("{}: {}", e.file.display(), e.message)).collect();
         let settings = Settings::load(&paths.config_file().with_file_name(crate::settings::FILE)).unwrap_or_else(|e| {
             rule_errors.push(format!("{e:#}"));
             Settings::builtin()
         });
-        Ok(Game { store, rules, cfg, settings, rule_errors })
+        Ok(Game { paths, store, rules, cfg, settings, rule_errors })
     }
 
     /// Record each finished day in `data` that isn't recorded yet, oldest first (and on one
-    /// day: steps, then screen, then calls).
-    pub fn record(&self, data: &DailyData) -> Result<SyncReport> {
+    /// day: steps, then screen, then calls); then maybe offer a quest from yesterday's records,
+    /// and fail a quest whose time ran out.
+    pub fn record(&self, data: &DailyData, now: DateTime<Utc>) -> Result<SyncReport> {
+        self.record_with(data, now, &mut || fastrand::f64())
+    }
+
+    /// [`Game::record`] with the quest dice supplied.
+    pub fn record_with(&self, data: &DailyData, now: DateTime<Utc>, roll: &mut dyn FnMut() -> f64) -> Result<SyncReport> {
         let today = data.today.as_str();
+        let today_date = NaiveDate::parse_from_str(today, "%Y-%m-%d").with_context(|| format!("bad date {today}"))?;
+        // An offer from an earlier day that was never answered counts as passed.
+        quests::current_offer(&self.store, &self.rules, &self.cfg, today_date)?;
         let mut report = SyncReport {
             today_steps: data.steps.iter().find(|d| d.date == today).map_or(0, |d| d.steps),
             today_screen_minutes: data.screen.iter().find(|d| d.date == today).map(|d| self.settings.summarize(d).screen_minutes),
@@ -148,6 +223,12 @@ impl Game {
             }
             let out = engine::process(&self.store, &self.rules, &self.cfg, &ev, &[], tz)?;
             new_dates.insert(date);
+            if let Some(q) = out.quest.as_ref().filter(|q| q.status == QuestStatus::Completed) {
+                report.quests.push(QuestResult { name: q.name.clone(), tier: q.tier.as_str().to_string(), status: "completed", xp: q.reward });
+            }
+            if report.offer.is_none() && out.quest.is_none() {
+                report.offer = quests::maybe_offer(&self.store, &self.rules, &self.cfg, &ev, tz, today_date, roll)?;
+            }
             report.xp += out.xp_gains.iter().map(|g| g.amount).sum::<u64>();
             report.level_ups.extend(out.level_ups);
             report.unlocks.extend(out.unlocks.iter().map(|u| UnlockView {
@@ -159,13 +240,116 @@ impl Game {
             }));
         }
         report.new_days = new_dates.len() as u32;
+        if let Some((_, out, view)) = engine::expire_quest(&self.store, &self.rules, &self.cfg, now, local_offset(data))? {
+            report.xp += out.xp_gains.iter().map(|g| g.amount).sum::<u64>();
+            report.level_ups.extend(out.level_ups);
+            report.quests.push(QuestResult { name: view.name, tier: view.tier.as_str().to_string(), status: "failed", xp: 0 });
+        }
         Ok(report)
+    }
+
+    pub fn quests_page(&self, today: NaiveDate) -> Result<QuestsPage> {
+        let ch = rpg_core::quests::state::chain(&self.store)?;
+        let counts = self.store.quest_counts()?;
+        let (completed, failed) = counts.iter().fold((0, 0), |(c, f), (_, a, b)| (c + a, f + b));
+        let mult = (rpg_core::quests::state::multiplier(ch.n, &self.cfg.quests) * 1000.0).round() / 1000.0;
+        let log = self
+            .store
+            .list_quests(30)?
+            .iter()
+            .filter(|q| q.status == "completed" || q.status == "failed")
+            .map(|q| {
+                let done = q.status == "completed";
+                let data = q.result_event_id.as_deref().and_then(|id| self.store.event_data(id).ok().flatten());
+                QuestLogRow {
+                    name: q.name.clone(),
+                    tier: q.tier.clone(),
+                    status: q.status.clone(),
+                    reward: done.then(|| {
+                        data.as_ref()
+                            .and_then(|d| d["xp"].as_u64())
+                            .unwrap_or_else(|| rpg_core::quests::state::reward(q.xp, q.multiplier))
+                    }),
+                    chain_lost: (!done)
+                        .then(|| data.as_ref().and_then(|d| d["chain_lost"].as_u64()).unwrap_or(q.chain_at_start as u64)),
+                    ts: q.resolved_at.map(|t| t.to_rfc3339()),
+                }
+            })
+            .collect();
+        let board = self
+            .rules
+            .quests
+            .iter()
+            .map(|q| BoardRow {
+                id: q.id.clone(),
+                name: q.name.clone(),
+                tier: q.tier.as_str().to_string(),
+                hint: q.hint.clone(),
+                chance: q.chance,
+                cooldown_hours: q.cooldown_hours,
+                xp: q.xp,
+                completions: counts.iter().find(|(id, _, _)| *id == q.id).map_or(0, |(_, c, _)| *c),
+                enabled: q.enabled,
+            })
+            .collect();
+        Ok(QuestsPage {
+            enabled: self.cfg.quests.enabled,
+            chain: ch.n,
+            multiplier: mult,
+            best_chain: ch.best,
+            completed,
+            failed,
+            offer: quests::current_offer(&self.store, &self.rules, &self.cfg, today)?,
+            active: quests::active(&self.store, &self.rules)?,
+            log,
+            board,
+        })
+    }
+
+    pub fn accept_quest(&self, now: DateTime<Utc>) -> Result<()> {
+        quests::accept(&self.store, &self.rules, &self.cfg, now).map(|_| ())
+    }
+
+    /// Returns whether passing broke the chain.
+    pub fn pass_quest(&self) -> Result<bool> {
+        quests::pass(&self.store, &self.cfg)
+    }
+
+    pub fn name(&self) -> &str {
+        &self.cfg.profile.name
+    }
+
+    pub fn quests_enabled(&self) -> bool {
+        self.cfg.quests.enabled
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Set one allow-listed `config.toml` key (`profile.name`, `quests.enabled`), keeping the
+    /// file's comments, and use the new config from now on.
+    pub fn set_config(&mut self, key: &str, value: serde_json::Value) -> Result<()> {
+        let path = self.paths.config_file();
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let (text, cfg) = config_edit::apply_edit(&text, key, &value).map_err(|e| anyhow::anyhow!("{e}"))?;
+        config_edit::write_atomic(&path, &text).with_context(|| format!("writing {}", path.display()))?;
+        self.cfg = cfg;
+        Ok(())
+    }
+
+    /// Change how one app counts toward screen time (see [`Settings::set_app`]).
+    pub fn set_app(&mut self, id: &str, category: Option<&str>, ignored: bool) -> Result<()> {
+        let path = self.paths.config_file().with_file_name(crate::settings::FILE);
+        self.settings = Settings::set_app(&path, id, category, ignored)?;
+        Ok(())
     }
 
     pub fn sheet(&self) -> Result<Sheet> {
         let total = self.store.total_xp()?;
         let (level, level_xp, level_need) = xp::progress(total, &self.cfg.levels);
         let days = self.store.events_of(&PHONE_KINDS, None)?;
+        let unlocks = self.store.list_unlocks()?;
         let mut achievements = Vec::new();
         for rule in self.rules.list.iter().filter(|r| r.enabled) {
             let tiers = rule
@@ -184,11 +368,20 @@ impl Game {
                 continue;
             }
             let (progress, unit) = progress(rule, &days);
-            achievements.push(AchievementView { id: rule.id.clone(), name: rule.name.clone(), hint: rule.hint.clone(), tiers, progress, unit });
+            let mine: Vec<_> = unlocks.iter().filter(|u| u.rule_id.split('.').next() == Some(rule.id.as_str())).collect();
+            achievements.push(AchievementView {
+                id: rule.id.clone(),
+                name: rule.name.clone(),
+                hint: rule.hint.clone(),
+                tiers,
+                progress,
+                unit,
+                count: mine.len() as u32,
+                last_at: mine.first().map(|u| u.ts.to_rfc3339()),
+                text: mine.first().map(|u| u.flavor_text.clone().unwrap_or_else(|| rule.fallback.clone())),
+            });
         }
-        let recent = self
-            .store
-            .list_unlocks()?
+        let recent = unlocks
             .into_iter()
             .take(10)
             .map(|u| RecentUnlock { name: u.name, tier: u.tier, xp: u.xp, ts: u.ts.to_rfc3339() })
@@ -207,9 +400,9 @@ impl Game {
     }
 }
 
-/// Write each starter rule not seeded before. A rule the player deleted stays deleted, because
-/// the manifest remembers it was seeded.
-fn seed_rules(paths: &Paths) -> Result<()> {
+/// Write each starter file in `files` not seeded before into `dest`. A file the player deleted
+/// stays deleted, because the manifest remembers it was seeded (as `prefix` + its name).
+fn seed(paths: &Paths, files: &Dir, dest: &Path, prefix: &str) -> Result<()> {
     let manifest = paths.data.join("seeded-phone-rules.txt");
     let mut seeded: BTreeSet<String> = std::fs::read_to_string(&manifest)
         .unwrap_or_default()
@@ -217,22 +410,36 @@ fn seed_rules(paths: &Paths) -> Result<()> {
         .map(str::to_string)
         .collect();
     let before = seeded.len();
-    for file in STARTER_RULES.files() {
+    for file in files.files() {
         let name = file.path().to_string_lossy().to_string();
-        if seeded.contains(&name) {
+        let key = format!("{prefix}{name}");
+        if seeded.contains(&key) {
             continue;
         }
-        let dest = paths.rules().join(&name);
-        if !dest.exists() {
-            std::fs::write(&dest, file.contents()).with_context(|| format!("writing {}", dest.display()))?;
+        let path = dest.join(&name);
+        if !path.exists() {
+            std::fs::write(&path, file.contents()).with_context(|| format!("writing {}", path.display()))?;
         }
-        seeded.insert(name);
+        seeded.insert(key);
     }
     if seeded.len() != before {
         let text: String = seeded.iter().map(|s| format!("{s}\n")).collect();
         std::fs::write(&manifest, text).with_context(|| format!("writing {}", manifest.display()))?;
     }
     Ok(())
+}
+
+/// The phone's UTC offset, from the newest day in `data` (UTC when it has none).
+fn local_offset(data: &DailyData) -> FixedOffset {
+    let newest = [
+        data.steps.last().map(|d| (&d.date, d.offset_seconds)),
+        data.screen.last().map(|d| (&d.date, d.offset_seconds)),
+        data.calls.last().map(|d| (&d.date, d.offset_seconds)),
+    ]
+    .into_iter()
+    .flatten()
+    .max_by(|a, b| a.0.cmp(b.0));
+    newest.and_then(|(_, s)| FixedOffset::east_opt(s)).unwrap_or_else(|| FixedOffset::east_opt(0).expect("zero offset"))
 }
 
 /// A finished day's event, at that day's last second (local), with a stable id
@@ -330,6 +537,21 @@ mod tests {
 
     const OFFSET: i32 = -8 * 3600;
 
+    fn at(ts: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(ts).unwrap().with_timezone(&Utc)
+    }
+
+    fn day(date: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap()
+    }
+
+    impl Game {
+        /// A sync at noon (UTC) on `data.today` whose dice never offer a quest.
+        fn record_at(&self, data: &DailyData) -> Result<SyncReport> {
+            self.record_with(data, at(&format!("{}T12:00:00Z", data.today)), &mut || 1.0)
+        }
+    }
+
     fn steps(today: &str, days: &[(&str, u64)]) -> DailyData {
         DailyData {
             today: today.into(),
@@ -378,14 +600,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let game = Game::open(home.path()).unwrap();
         let s = steps("2026-11-30", &[("2026-11-28", 12_000), ("2026-11-29", 10_500), ("2026-11-30", 3_000)]);
-        let r = game.record(&s).unwrap();
+        let r = game.record_at(&s).unwrap();
         assert_eq!((r.new_days, r.today_steps), (2, 3_000));
         assert!(r.xp >= 12 + 10, "base exp for both days, plus any unlocks: {}", r.xp);
         let names: Vec<&str> = r.unlocks.iter().map(|u| u.name.as_str()).collect();
         assert!(names.iter().any(|n| n.starts_with("Ten Thousand Club")), "{names:?}");
         assert!(r.unlocks.iter().all(|u| !u.text.is_empty()));
 
-        let again = game.record(&s).unwrap();
+        let again = game.record_at(&s).unwrap();
         assert_eq!((again.new_days, again.xp, again.unlocks.len()), (0, 0, 0));
 
         let sheet = game.sheet().unwrap();
@@ -407,7 +629,7 @@ mod tests {
     fn a_short_day_breaks_the_streak() {
         let home = tempfile::tempdir().unwrap();
         let game = Game::open(home.path()).unwrap();
-        game.record(&steps("2026-11-30", &[("2026-11-27", 11_000), ("2026-11-28", 2_000), ("2026-11-29", 10_000)])).unwrap();
+        game.record_at(&steps("2026-11-30", &[("2026-11-27", 11_000), ("2026-11-28", 2_000), ("2026-11-29", 10_000)])).unwrap();
         assert_eq!(ach(&game.sheet().unwrap(), "forced_march").progress, Some(1));
     }
 
@@ -426,14 +648,14 @@ mod tests {
             calls: vec![calls("2026-11-28", 2, 35), calls("2026-11-29", 1, 30), calls("2026-11-30", 4, 90)],
             ..DailyData::default()
         };
-        let r = game.record(&data).unwrap();
+        let r = game.record_at(&data).unwrap();
         assert_eq!((r.new_days, r.today_screen_minutes, r.today_call_minutes), (3, Some(600), Some(90)));
         assert_eq!(r.xp, r.unlocks.iter().map(|u| u.xp).sum::<u64>(), "screen and call days earn no base exp");
         let names: Vec<&str> = r.unlocks.iter().map(|u| u.name.as_str()).collect();
         assert!(names.iter().any(|n| n.starts_with("Touch Grass")), "three days under two hours: {names:?}");
         assert!(!names.iter().any(|n| n.starts_with("Eye Strain")), "today's 10 hours isn't recorded yet: {names:?}");
 
-        let again = game.record(&data).unwrap();
+        let again = game.record_at(&data).unwrap();
         assert_eq!((again.new_days, again.unlocks.len()), (0, 0));
 
         let sheet = game.sheet().unwrap();
@@ -451,7 +673,7 @@ mod tests {
         day.unlocks = None;
         let (ev, _) = screen_event(&day, &Settings::default().summarize(&day)).unwrap();
         assert!(ev.data.get("unlocks").is_none());
-        game.record(&DailyData { today: "2026-11-30".into(), screen: vec![day], ..DailyData::default() }).unwrap();
+        game.record_at(&DailyData { today: "2026-11-30".into(), screen: vec![day], ..DailyData::default() }).unwrap();
         assert_eq!(ach(&game.sheet().unwrap(), "steady_hands").progress, Some(0));
     }
 
@@ -460,7 +682,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let game = Game::open(home.path()).unwrap();
         let days: Vec<DayScreen> = (20..27).map(|d| screen(&format!("2026-11-{d}"), 60, 20, 21.0, 25)).collect();
-        game.record(&DailyData { today: "2026-11-30".into(), screen: days, ..DailyData::default() }).unwrap();
+        game.record_at(&DailyData { today: "2026-11-30".into(), screen: days, ..DailyData::default() }).unwrap();
         assert_eq!(ach(&game.sheet().unwrap(), "doomscroll_resistance").progress, Some(7));
         let ev = game.store.event_data("screen-2026-11-20").unwrap().unwrap();
         assert_eq!(ev["categories"], serde_json::json!({"scroll": 25, "game": 35}));
@@ -481,5 +703,116 @@ mod tests {
     fn test_week_has_a_five_day_streak() {
         assert!(TEST_WEEK[..5].iter().all(|&s| s >= 10_000));
         assert!(TEST_WEEK[5] < 10_000);
+    }
+
+    /// Dice that always hit, and pick the first of several hits (`long_haul` sorts before
+    /// `second_wind`).
+    fn lucky() -> impl FnMut() -> f64 {
+        || 0.0
+    }
+
+    #[test]
+    fn yesterday_offers_a_quest_that_today_completes() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        // The first sync of Nov 30 (local 01:00) records the 29th and offers a quest for the 30th.
+        let r = game.record_with(&steps("2026-11-30", &[("2026-11-29", 12_000)]), at("2026-11-30T09:00:00Z"), &mut lucky()).unwrap();
+        let offer = r.offer.expect("offered");
+        assert_eq!((offer.quest_id.as_str(), offer.date.as_str(), offer.reward), ("long_haul", "2026-11-30", 300));
+        let page = game.quests_page(day("2026-11-30")).unwrap();
+        assert_eq!(page.offer.as_ref().map(|o| o.quest_id.as_str()), Some("long_haul"));
+
+        game.accept_quest(at("2026-11-30T16:00:00Z")).unwrap();
+        let page = game.quests_page(day("2026-11-30")).unwrap();
+        assert!(page.offer.is_none());
+        let active = page.active.expect("under way");
+        assert_eq!((active.steps[0].have, active.steps[0].need), (0, 1));
+        assert_eq!(active.deadline, "2026-12-01T14:00:00+00:00", "end of the 30th (UTC-8) plus six hours");
+
+        // The first sync of Dec 1 records the 30th: 16k steps completes it.
+        let r = game.record_at(&steps("2026-12-01", &[("2026-11-29", 12_000), ("2026-11-30", 16_000)])).unwrap();
+        assert_eq!(r.quests, vec![QuestResult { name: "The Long Haul".into(), tier: "gold".into(), status: "completed", xp: 300 }]);
+        assert!(r.xp >= 16 + 300, "steps plus the quest reward: {}", r.xp);
+        let page = game.quests_page(day("2026-12-01")).unwrap();
+        assert_eq!((page.chain, page.completed, page.failed), (1, 1, 0));
+        assert!(page.active.is_none());
+        assert_eq!(page.log[0].reward, Some(300));
+        assert_eq!(page.board.iter().find(|b| b.id == "long_haul").unwrap().completions, 1);
+    }
+
+    #[test]
+    fn only_yesterday_offers_and_one_offer_waits_at_a_time() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let r = game.record_with(&steps("2026-11-30", &[("2026-11-27", 12_000)]), at("2026-11-30T09:00:00Z"), &mut lucky()).unwrap();
+        assert!(r.offer.is_none(), "an older day (a backfill) never offers");
+        let r = game.record_with(&steps("2026-11-30", &[("2026-11-29", 12_000)]), at("2026-11-30T09:00:00Z"), &mut lucky()).unwrap();
+        assert!(r.offer.is_some());
+        let mut screen_day = screen("2026-11-29", 300, 40, 23.5, 60);
+        screen_day.offset_seconds = OFFSET;
+        let data = DailyData { today: "2026-11-30".into(), screen: vec![screen_day], ..DailyData::default() };
+        let r = game.record_with(&data, at("2026-11-30T10:00:00Z"), &mut lucky()).unwrap();
+        assert!(r.offer.is_none(), "one is already waiting");
+    }
+
+    #[test]
+    fn passing_and_ignoring_offers_count_as_passes() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        game.record_with(&steps("2026-11-30", &[("2026-11-29", 12_000)]), at("2026-11-30T09:00:00Z"), &mut lucky()).unwrap();
+        assert!(!game.pass_quest().unwrap());
+        assert!(game.quests_page(day("2026-11-30")).unwrap().offer.is_none());
+        assert!(game.pass_quest().is_err(), "nothing waiting");
+        assert_eq!(rpg_core::quests::state::chain(&game.store).unwrap().passes, 1);
+
+        // Offered on Dec 1 (the 30th's record), never answered: Dec 2's sync passes it.
+        let days = [("2026-11-29", 12_000), ("2026-11-30", 12_000)];
+        let r = game.record_with(&steps("2026-12-01", &days), at("2026-12-04T09:00:00Z"), &mut lucky()).unwrap();
+        assert!(r.offer.is_some(), "cooldowns count in record time, and the 29th's offer was days earlier");
+        game.record_at(&steps("2026-12-02", &days)).unwrap();
+        assert!(game.quests_page(day("2026-12-02")).unwrap().offer.is_none());
+        assert_eq!(rpg_core::quests::state::chain(&game.store).unwrap().passes, 2);
+    }
+
+    #[test]
+    fn a_quest_whose_day_falls_short_fails_after_the_grace_period() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        game.record_with(&steps("2026-11-30", &[("2026-11-29", 12_000)]), at("2026-11-30T09:00:00Z"), &mut lucky()).unwrap();
+        game.accept_quest(at("2026-11-30T16:00:00Z")).unwrap();
+        // The 30th falls short; the quest stays open until 14:00 UTC on Dec 1.
+        let data = steps("2026-12-01", &[("2026-11-30", 9_000)]);
+        let r = game.record_with(&data, at("2026-12-01T10:00:00Z"), &mut || 1.0).unwrap();
+        assert!(r.quests.is_empty());
+        let r = game.record_with(&data, at("2026-12-01T15:00:00Z"), &mut || 1.0).unwrap();
+        assert_eq!(r.quests.len(), 1);
+        assert_eq!(r.quests[0].status, "failed");
+        let page = game.quests_page(day("2026-12-01")).unwrap();
+        assert_eq!((page.completed, page.failed, page.active.is_none()), (0, 1, true));
+    }
+
+    #[test]
+    fn starter_quests_all_load() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        assert!(game.rule_errors.is_empty(), "{:?}", game.rule_errors);
+        assert_eq!(game.rules.quests.len(), STARTER_QUESTS.files().count());
+        for q in &game.rules.quests {
+            assert!(q.trigger.iter().chain(q.steps.iter().map(|s| &s.kind)).all(|k| PHONE_KINDS.contains(k)), "{}", q.id);
+        }
+    }
+
+    #[test]
+    fn settings_edits_persist() {
+        let home = tempfile::tempdir().unwrap();
+        let mut game = Game::open(home.path()).unwrap();
+        game.set_config("profile.name", serde_json::json!("Adventurer")).unwrap();
+        game.set_config("quests.enabled", serde_json::json!(false)).unwrap();
+        game.set_app("com.chess", Some("scroll"), false).unwrap();
+        let game = Game::open(home.path()).unwrap();
+        assert_eq!((game.name(), game.quests_enabled()), ("Adventurer", false));
+        assert_eq!(game.settings().categories["com.chess"], "scroll");
+        let r = game.record_with(&steps("2026-11-30", &[("2026-11-29", 12_000)]), at("2026-11-30T09:00:00Z"), &mut lucky()).unwrap();
+        assert!(r.offer.is_none(), "quests off");
     }
 }

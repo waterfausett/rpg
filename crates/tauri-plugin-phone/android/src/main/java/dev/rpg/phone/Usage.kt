@@ -146,6 +146,33 @@ object Usage {
         return out
     }
 
+    /**
+     * Apps used in the last week, most used first, for the settings screen:
+     * `[{id, label, category, minutes}]`. The home screen and system UI are left out, as in
+     * [daily].
+     */
+    fun recentApps(ctx: Context): JSONArray {
+        val now = System.currentTimeMillis()
+        val usm = ctx.getSystemService(UsageStatsManager::class.java)
+        val stats = usm.queryAndAggregateUsageStats(now - 7L * 24 * 3600 * 1000, now)
+        val skip = setOfNotNull(launcher(ctx), "com.android.systemui")
+        val pm = ctx.packageManager
+        // An ArrayMap underneath: its entry set can't be sorted directly.
+        val used = stats.keys.map { it to stats[it]!!.totalTimeInForeground / 60_000 }
+            .filter { (pkg, min) -> min >= 1 && pkg !in skip }
+            .sortedByDescending { it.second }
+        val out = JSONArray()
+        for ((pkg, min) in used) {
+            val label = try {
+                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+            } catch (e: PackageManager.NameNotFoundException) {
+                pkg
+            }
+            out.put(JSONObject().put("id", pkg).put("label", label).put("category", category(ctx, pkg)).put("minutes", min))
+        }
+        return out
+    }
+
     // UsageEvents.Event constants added in Android 9 and 10, by value so they compile against
     // any SDK and simply never occur on older phones.
     private const val SCREEN_NON_INTERACTIVE = 16

@@ -238,7 +238,11 @@ Phone settings live in `config/phone.toml` in the app's data folder (written wit
 - `ignore`: apps whose time isn't screen time. Defaults: the Pixel Stand charging screen and Android Auto.
 - `[categories]`: the category an app's time counts toward, replacing the one it declares. Apps' own categories are unreliable (Reddit calls itself `news`, chat apps call themselves `social`), so the defaults put feeds (Reddit, YouTube, Instagram, TikTok, X, ...) in `scroll`, which Doomscroll Resistance watches, and chat apps in `messaging`.
 
-There's no editor in the app yet; on a debug build: `adb shell run-as dev.rpg.mobile cat config/phone.toml`. Its UI is `ui/mobile`; its Android side (Health Connect, background sync, banners) is the Kotlin plugin in `crates/tauri-plugin-phone`. Nothing is shared with the desktop app yet.
+Settings › Apps edits it: each app used this week, with a category picker and a switch to leave it out.
+
+**Pages.** A menu (☰) switches between Character (level, today, recent unlocks), Achievements (every tier, with progress to the next), Quests, and Settings (name, quests on/off, tracking access, apps, banners and background sync).
+
+**Quests.** Phone quests (`crates/rpg-mobile/quests`, seeded into `config/rules/quests`) run on days instead of minutes. The first sync after midnight may offer one built on yesterday's record (10k steps yesterday: "do it again today"); it waits on the Quests page (and as a banner) until you accept or pass. An accepted quest is decided by today's record, which arrives with the first sync after midnight; it stays open until 6 am to allow for that. An offer left until tomorrow counts as a pass. Chains and the exp multiplier work as on desktop. Its UI is `ui/mobile`; its Android side (Health Connect, background sync, banners) is the Kotlin plugin in `crates/tauri-plugin-phone`. Nothing is shared with the desktop app yet.
 
 **Background sync and unlock banners.** Syncing also runs while the app is closed, so achievements unlock on their own. Background sync calls the engine through a JNI entry point (`crates/rpg-mobile/src/jni_bridge.rs`), without starting Tauri. Unlocks show as the gold banner drawn over whatever app is open (with **Display over other apps** allowed), and only once the phone is unlocked: until then they wait in a queue. Without that permission they're posted as notifications. The **Background sync** setting picks how:
 
