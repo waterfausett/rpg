@@ -104,6 +104,10 @@ fn default_label(kind: EventKind) -> &'static str {
         EventKind::ScreenDaily => "Log a day of screen time",
         EventKind::CallsDaily => "Log a day of calls",
         EventKind::SleepDaily => "Log a night of sleep",
+        EventKind::StepsReached => "Reach a step milestone",
+        EventKind::Call => "Make or take a call",
+        EventKind::PhoneBreak => "Take a break from the phone",
+        EventKind::Morning => "Pick up the phone in the morning",
     }
 }
 

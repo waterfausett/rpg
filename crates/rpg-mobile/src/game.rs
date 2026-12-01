@@ -16,13 +16,26 @@ use rpg_core::xp;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
-use tauri_plugin_phone::{DailyData, DayCalls, DayScreen, DaySleep, DaySteps};
+use tauri_plugin_phone::{CallEnded, DailyData, DayCalls, DayScreen, DaySleep, DaySteps, Morning, PhoneBreak};
 
 use crate::quests::{self, ActiveQuest, OfferView};
 use crate::settings::{ScreenSummary, Settings};
 
-/// The event kinds the phone records.
-pub const PHONE_KINDS: [EventKind; 4] = [EventKind::StepsDaily, EventKind::ScreenDaily, EventKind::CallsDaily, EventKind::SleepDaily];
+/// The phone's daily records.
+pub const DAILY_KINDS: [EventKind; 4] = [EventKind::StepsDaily, EventKind::ScreenDaily, EventKind::CallsDaily, EventKind::SleepDaily];
+/// Everything the phone records: the daily records, and the ones sent as they happen.
+pub const PHONE_KINDS: [EventKind; 8] = [
+    EventKind::StepsDaily,
+    EventKind::ScreenDaily,
+    EventKind::CallsDaily,
+    EventKind::SleepDaily,
+    EventKind::StepsReached,
+    EventKind::Call,
+    EventKind::PhoneBreak,
+    EventKind::Morning,
+];
+/// Step milestones that send a `steps_reached` event.
+pub const STEP_MILESTONES: [u64; 8] = [5_000, 7_500, 10_000, 12_500, 15_000, 20_000, 25_000, 30_000];
 
 /// Phone starter achievements. The desktop's git and GitHub rules are not seeded here.
 static STARTER_RULES: Dir = include_dir!("$CARGO_MANIFEST_DIR/rules");
@@ -44,7 +57,7 @@ pub struct Game {
 
 #[derive(Debug, Serialize, Default)]
 pub struct SyncReport {
-    /// Finished days this sync recorded anything for.
+    /// Finished days this sync recorded a daily record for.
     pub new_days: u32,
     pub xp: u64,
     pub unlocks: Vec<UnlockView>,
@@ -208,8 +221,26 @@ impl Game {
             ..SyncReport::default()
         };
         let mut events = Vec::new();
+        // Milestones first: today's as they're seen (now), a finished day's at its end, just
+        // before its total.
+        for d in &data.steps {
+            for &m in STEP_MILESTONES.iter().filter(|&&m| d.steps >= m) {
+                let ts = if d.date.as_str() == today { now } else { day_end(&d.date, d.offset_seconds)? };
+                let data = object(serde_json::json!({ "steps": m }));
+                events.push((d.date.clone(), live_event(EventKind::StepsReached, Source::Health, format!("reached-{}-{m}", d.date), &d.date, d.offset_seconds, ts, data)?));
+            }
+        }
         for d in data.steps.iter().filter(|d| d.date.as_str() < today) {
             events.push((d.date.clone(), steps_event(d)?));
+        }
+        for c in &data.call_log {
+            events.push((c.date.clone(), call_event(c)?));
+        }
+        for b in &data.breaks {
+            events.push((b.date.clone(), break_event(b)?));
+        }
+        for m in &data.mornings {
+            events.push((m.date.clone(), morning_event(m)?));
         }
         for d in data.screen.iter().filter(|d| d.date.as_str() < today) {
             events.push((d.date.clone(), screen_event(d, &self.settings.summarize(d))?));
@@ -221,15 +252,17 @@ impl Game {
         for d in data.sleep.iter().filter(|d| d.date.as_str() <= today) {
             events.push((d.date.clone(), sleep_event(d)?));
         }
-        // Stable: same-day events keep the order above.
-        events.sort_by(|a, b| a.0.cmp(&b.0));
+        // By time; stable, so a day's records keep the order above.
+        events.sort_by_key(|(_, (ev, _))| ev.ts);
         let mut new_dates = BTreeSet::new();
         for (date, (ev, tz)) in events {
             if self.store.event_data(&ev.id)?.is_some() {
                 continue;
             }
             let out = engine::process(&self.store, &self.rules, &self.cfg, &ev, &[], tz)?;
-            new_dates.insert(date);
+            if DAILY_KINDS.contains(&ev.kind) {
+                new_dates.insert(date);
+            }
             if let Some(q) = out.quest.as_ref().filter(|q| q.status == QuestStatus::Completed) {
                 report.quests.push(QuestResult { name: q.name.clone(), tier: q.tier.as_str().to_string(), status: "completed", xp: q.reward });
             }
@@ -399,7 +432,12 @@ impl Game {
             total_xp: total,
             level_xp,
             level_need,
-            days_recorded: days.iter().filter_map(|e| e.data["date"].as_str()).collect::<BTreeSet<_>>().len() as u32,
+            days_recorded: days
+                .iter()
+                .filter(|e| DAILY_KINDS.contains(&e.kind))
+                .filter_map(|e| e.data["date"].as_str())
+                .collect::<BTreeSet<_>>()
+                .len() as u32,
             achievements,
             recent,
             rule_errors: self.rule_errors.clone(),
@@ -500,6 +538,53 @@ fn screen_event(d: &DayScreen, s: &ScreenSummary) -> Result<(Event, FixedOffset)
     day_event(EventKind::ScreenDaily, Source::Phone, "screen", &d.date, d.offset_seconds, data)
 }
 
+/// The last second of local day `date`.
+fn day_end(date: &str, offset_seconds: i32) -> Result<DateTime<Utc>> {
+    let tz = FixedOffset::east_opt(offset_seconds).context("bad UTC offset")?;
+    let day = NaiveDate::parse_from_str(date, "%Y-%m-%d").with_context(|| format!("bad date {date}"))?;
+    let last = day.and_time(NaiveTime::from_hms_opt(23, 59, 59).expect("valid time"));
+    Ok(tz.from_local_datetime(&last).single().context("ambiguous local time")?.with_timezone(&Utc))
+}
+
+/// An event sent as it happens: at `ts`, with a stable `id`. `data` gets `date` and `utc_offset`.
+fn live_event(
+    kind: EventKind,
+    source: Source,
+    id: String,
+    date: &str,
+    offset_seconds: i32,
+    ts: DateTime<Utc>,
+    mut data: serde_json::Map<String, serde_json::Value>,
+) -> Result<(Event, FixedOffset)> {
+    let tz = FixedOffset::east_opt(offset_seconds).context("bad UTC offset")?;
+    data.insert("date".into(), date.into());
+    data.insert("utc_offset".into(), offset_seconds.into());
+    let mut ev = Event::new(kind, source, None, serde_json::Value::Object(data));
+    ev.id = id;
+    ev.ts = ts;
+    Ok((ev, tz))
+}
+
+fn millis(ms: i64) -> Result<DateTime<Utc>> {
+    DateTime::from_timestamp_millis(ms).context("time out of range")
+}
+
+fn call_event(c: &CallEnded) -> Result<(Event, FixedOffset)> {
+    let data = object(serde_json::json!({ "call_minutes": (c.seconds + 30) / 60, "direction": c.direction }));
+    live_event(EventKind::Call, Source::Phone, format!("call-{}", c.id), &c.date, c.offset_seconds, millis(c.end_millis)?, data)
+}
+
+fn break_event(b: &PhoneBreak) -> Result<(Event, FixedOffset)> {
+    let data = object(serde_json::json!({ "break_minutes": b.minutes }));
+    let id = format!("break-{}", b.start_millis);
+    live_event(EventKind::PhoneBreak, Source::Phone, id, &b.date, b.offset_seconds, millis(b.end_millis)?, data)
+}
+
+fn morning_event(m: &Morning) -> Result<(Event, FixedOffset)> {
+    let data = object(serde_json::json!({ "first_pickup": m.first_pickup }));
+    live_event(EventKind::Morning, Source::Phone, format!("morning-{}", m.date), &m.date, m.offset_seconds, millis(m.at_millis)?, data)
+}
+
 /// Stage totals only when the source records stages.
 fn sleep_event(d: &DaySleep) -> Result<(Event, FixedOffset)> {
     let mut data = object(serde_json::json!({ "sleep_minutes": d.sleep_minutes, "bedtime": d.bedtime, "wake": d.wake }));
@@ -538,6 +623,10 @@ fn progress(rule: &Rule, days: &[Event]) -> (Option<u64>, &'static str) {
             let date = |e: &Event| e.data["date"].as_str().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
             let hit: BTreeSet<NaiveDate> = matching.iter().filter_map(|e| date(e)).collect();
             let Some(mut d) = days.iter().copied().filter_map(date).max() else { return (Some(0), "days") };
+            // A day still in progress (live records) doesn't break the streak until it's over.
+            if !hit.contains(&d) && rule.trigger.iter().any(|k| !DAILY_KINDS.contains(k)) {
+                d = d.pred_opt().expect("date in range");
+            }
             let mut n = 0;
             while hit.contains(&d) {
                 n += 1;
@@ -665,6 +754,7 @@ mod tests {
                 screen("2026-11-30", 600, 99, 23.9, 300),
             ],
             calls: vec![calls("2026-11-28", 2, 35), calls("2026-11-29", 1, 30), calls("2026-11-30", 4, 90)],
+            call_log: vec![call("1", "2026-11-28T18:00:00Z", 35 * 60), call("2", "2026-11-29T18:00:00Z", 30 * 60)],
             ..DailyData::default()
         };
         let r = game.record_at(&data).unwrap();
@@ -808,6 +898,95 @@ mod tests {
         assert_eq!(r.quests[0].status, "failed");
         let page = game.quests_page(day("2026-12-01")).unwrap();
         assert_eq!((page.completed, page.failed, page.active.is_none()), (0, 1, true));
+    }
+
+    fn call(id: &str, end: &str, seconds: u64) -> CallEnded {
+        let end = at(end);
+        let date = end.with_timezone(&FixedOffset::east_opt(OFFSET).unwrap()).date_naive().to_string();
+        CallEnded { id: id.into(), date, offset_seconds: OFFSET, end_millis: end.timestamp_millis(), seconds, direction: "outgoing".into() }
+    }
+
+    #[test]
+    fn todays_milestones_count_the_moment_theyre_seen() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        // Mid-afternoon: 10.2k so far today.
+        let now = at("2026-11-30T23:00:00Z");
+        let r = game.record_with(&steps("2026-11-30", &[("2026-11-30", 10_200)]), now, &mut || 1.0).unwrap();
+        let names: Vec<&str> = r.unlocks.iter().map(|u| u.name.as_str()).collect();
+        assert!(names.iter().any(|n| n.starts_with("Ten Thousand Club")), "{names:?}");
+        assert_eq!(r.new_days, 0, "milestones aren't days");
+        let ev = game.store.events_of(&[EventKind::StepsReached], None).unwrap();
+        let mut got: Vec<u64> = ev.iter().map(|e| e.data["steps"].as_u64().unwrap()).collect();
+        got.sort();
+        assert_eq!(got, vec![5_000, 7_500, 10_000]);
+        assert!(ev.iter().all(|e| e.ts == now));
+        // Later the same day, and after midnight: nothing twice, and the day's total still lands.
+        let r = game.record_with(&steps("2026-11-30", &[("2026-11-30", 12_600)]), now, &mut || 1.0).unwrap();
+        assert!(r.unlocks.iter().all(|u| !u.name.starts_with("Ten Thousand Club")));
+        game.record_at(&steps("2026-12-01", &[("2026-11-30", 13_000)])).unwrap();
+        assert_eq!(game.store.events_of(&[EventKind::StepsReached], None).unwrap().len(), 4, "5k, 7.5k, 10k, 12.5k");
+        let sheet = game.sheet().unwrap();
+        assert_eq!(ach(&sheet, "ten_thousand_club").progress, Some(1));
+        assert_eq!(ach(&sheet, "forced_march").progress, Some(1));
+        assert_eq!(ach(&sheet, "odometer").progress, Some(13_000));
+    }
+
+    #[test]
+    fn a_streak_on_milestones_survives_the_day_in_progress() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        game.record_at(&steps("2026-11-30", &[("2026-11-28", 10_500), ("2026-11-29", 11_000), ("2026-11-30", 6_000)])).unwrap();
+        assert_eq!(ach(&game.sheet().unwrap(), "forced_march").progress, Some(2), "today's 6k isn't a miss yet");
+    }
+
+    #[test]
+    fn calls_breaks_and_mornings_land_when_they_happen() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let data = DailyData {
+            today: "2026-11-30".into(),
+            call_log: vec![call("7", "2026-11-30T20:00:00Z", 75 * 60)],
+            breaks: vec![PhoneBreak {
+                date: "2026-11-30".into(),
+                offset_seconds: OFFSET,
+                start_millis: at("2026-11-30T17:00:00Z").timestamp_millis(),
+                end_millis: at("2026-11-30T20:30:00Z").timestamp_millis(),
+                minutes: 210,
+            }],
+            mornings: vec![Morning {
+                date: "2026-11-30".into(),
+                offset_seconds: OFFSET,
+                at_millis: at("2026-11-30T15:30:00Z").timestamp_millis(),
+                first_pickup: 7.5,
+            }],
+            ..DailyData::default()
+        };
+        let r = game.record_at(&data).unwrap();
+        let names: Vec<&str> = r.unlocks.iter().map(|u| u.name.as_str()).collect();
+        for want in ["Marathon Call", "Off the Grid", "Chatterbox"] {
+            assert!(names.iter().any(|n| n.starts_with(want)), "{want}: {names:?}");
+        }
+        let sheet = game.sheet().unwrap();
+        assert_eq!(ach(&sheet, "slow_mornings").progress, Some(1));
+        assert_eq!(ach(&sheet, "chatterbox").progress, Some(75));
+        assert_eq!(sheet.days_recorded, 0);
+        let again = game.record_at(&data).unwrap();
+        assert!(again.unlocks.is_empty());
+    }
+
+    #[test]
+    fn a_ring_someone_quest_completes_right_after_the_call() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let quiet = DailyData { today: "2026-11-30".into(), calls: vec![calls("2026-11-29", 0, 0)], ..DailyData::default() };
+        let offer = game.record_with(&quiet, at("2026-11-30T09:00:00Z"), &mut || 0.0).unwrap().offer.expect("offered");
+        assert_eq!(offer.quest_id, "ring_someone");
+        game.accept_quest(at("2026-11-30T16:00:00Z")).unwrap();
+        let data = DailyData { call_log: vec![call("9", "2026-11-30T19:00:00Z", 300)], ..quiet };
+        let r = game.record_with(&data, at("2026-11-30T19:05:00Z"), &mut || 1.0).unwrap();
+        assert_eq!(r.quests.len(), 1);
+        assert_eq!(r.quests[0].status, "completed");
     }
 
     fn night(date: &str, minutes: u64, bedtime: f64) -> DaySleep {

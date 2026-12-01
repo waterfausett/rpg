@@ -23,6 +23,14 @@ pub enum EventKind {
     CallsDaily,
     /// One night's sleep from Health Connect, dated the morning it ended.
     SleepDaily,
+    /// Today's steps crossed a milestone (Android), sent when the phone sees it.
+    StepsReached,
+    /// One phone call that connected, sent after it ends.
+    Call,
+    /// A stretch with the screen off during waking hours, sent when the screen comes back on.
+    PhoneBreak,
+    /// The day's first pickup after 4 am, sent when it happens.
+    Morning,
 }
 
 impl EventKind {
@@ -42,6 +50,10 @@ impl EventKind {
             EventKind::ScreenDaily => "screen_daily",
             EventKind::CallsDaily => "calls_daily",
             EventKind::SleepDaily => "sleep_daily",
+            EventKind::StepsReached => "steps_reached",
+            EventKind::Call => "call",
+            EventKind::PhoneBreak => "phone_break",
+            EventKind::Morning => "morning",
         }
     }
 

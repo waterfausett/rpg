@@ -437,7 +437,8 @@ fn github_key(e: &Event) -> Option<&str> {
     match e.kind {
         EventKind::Commit | EventKind::MergeConflictResolved | EventKind::Push => e.data["github_repo"].as_str(),
         EventKind::PrOpened | EventKind::PrMerged | EventKind::ReviewSubmitted => e.repo.as_deref(),
-        EventKind::ClaudeSessionStart | EventKind::ClaudeSessionEnd | EventKind::QuestCompleted | EventKind::QuestFailed | EventKind::StepsDaily | EventKind::ScreenDaily | EventKind::CallsDaily | EventKind::SleepDaily => None,
+        EventKind::ClaudeSessionStart | EventKind::ClaudeSessionEnd | EventKind::QuestCompleted | EventKind::QuestFailed | EventKind::StepsDaily | EventKind::ScreenDaily | EventKind::CallsDaily | EventKind::SleepDaily
+        | EventKind::StepsReached | EventKind::Call | EventKind::PhoneBreak | EventKind::Morning => None,
     }
     .filter(|k| !k.is_empty())
 }

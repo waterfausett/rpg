@@ -33,8 +33,14 @@ object Sync {
             if (granted.contains(Health.SLEEP)) out.put("sleep", Health.dailySleep(ctx, days))
         }
         withContext(Dispatchers.IO) {
-            if (Usage.allowed(ctx)) out.put("screen", Usage.daily(ctx))
-            if (Calls.allowed(ctx)) out.put("calls", Calls.daily(ctx, days))
+            if (Usage.allowed(ctx)) {
+                val scan = Usage.scan(ctx)
+                for (k in listOf("screen", "breaks", "mornings")) out.put(k, scan.getJSONArray(k))
+            }
+            if (Calls.allowed(ctx)) {
+                out.put("calls", Calls.daily(ctx, days))
+                out.put("callLog", Calls.recent(ctx, days))
+            }
         }
         return out
     }

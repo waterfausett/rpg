@@ -55,14 +55,32 @@ object Usage {
         var last = first
     }
 
+    /** Waking hours, for breaks and for how long the phone was off: 07:00 to 23:00. */
+    private const val WAKE_FROM = 7L
+    private const val WAKE_TO = 23L
+    /** A day's first pickup counts from 4 am, so a late night doesn't count as the morning. */
+    private const val MORNING_FROM = 4L
+    /** A day the phone spent this long switched off (in waking hours) isn't recorded. */
+    private const val MAX_OFF_MINUTES = 180L
+    /** Breaks shorter than this aren't sent. */
+    private const val MIN_BREAK_MINUTES = 60L
+
     /**
-     * One entry per day the history fully covers, plus today (still growing), oldest first:
-     * `{date, offsetSeconds, unlocks?, apps: [{id, category, millis, firstUse, lastUse}]}`, with
-     * first and last use in hours after local midnight.
-     * A day only counts as covered when the history has something from before it, so a day
-     * the history starts halfway through isn't recorded as a quiet one.
+     * One pass over the usage history, as `{screen, breaks, mornings}`:
+     *
+     * - `screen`: one entry per day the history fully covers, plus today (still growing),
+     *   oldest first: `{date, offsetSeconds, unlocks?, apps: [{id, category, millis, firstUse,
+     *   lastUse}]}`, first and last use in hours after local midnight. A day only counts as
+     *   covered when the history has something from before it, so a day the history starts
+     *   halfway through isn't recorded as a quiet one; nor is a day the phone spent three
+     *   waking hours or more switched off (or dead).
+     * - `breaks`: stretches of an hour or more with the screen off, counting waking hours only,
+     *   that have ended: `{date, offsetSeconds, startMillis, endMillis, minutes}`. A stretch
+     *   the phone was switched off for isn't a break.
+     * - `mornings`: each day's first screen-on after 4 am: `{date, offsetSeconds, atMillis,
+     *   firstPickup}`. Left out for a morning the phone was off.
      */
-    fun daily(ctx: Context, days: Int = DAYS): JSONArray {
+    fun scan(ctx: Context, days: Int = DAYS): JSONObject {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
         val start = today.minusDays(days.toLong()).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -95,10 +113,35 @@ object Usage {
             current?.let { addSpan(it, since, t) }
             current = null
         }
+        // Switched off (or dead): from the shutdown, or the last thing seen, to the startup.
+        val off = mutableListOf<LongArray>()
+        var lastT = start
+        var shutdownAt: Long? = null
+        var screenOffAt: Long? = null
+        val candidateBreaks = mutableListOf<LongArray>()
+        val pickups = TreeMap<LocalDate, Long>()
+        fun pickedUp(t: Long) {
+            val local = Instant.ofEpochMilli(t).atZone(zone)
+            if (local.hour >= MORNING_FROM) pickups.putIfAbsent(local.toLocalDate(), t)
+        }
         val e = UsageEvents.Event()
         while (events.getNextEvent(e)) {
             val t = e.timeStamp
             if (earliest == null) earliest = t
+            when (e.eventType) {
+                SCREEN_NON_INTERACTIVE -> screenOffAt = screenOffAt ?: t
+                SCREEN_INTERACTIVE -> {
+                    screenOffAt?.let { candidateBreaks += longArrayOf(it, t) }
+                    screenOffAt = null
+                    pickedUp(t)
+                }
+                DEVICE_SHUTDOWN -> shutdownAt = t
+                DEVICE_STARTUP -> {
+                    off += longArrayOf(shutdownAt ?: lastT, t)
+                    shutdownAt = null
+                    screenOffAt = null // Not a break: the phone was off.
+                }
+            }
             @Suppress("DEPRECATION")
             when (e.eventType) {
                 UsageEvents.Event.MOVE_TO_FOREGROUND -> { // ACTIVITY_RESUMED
@@ -110,18 +153,68 @@ object Usage {
                 }
                 UsageEvents.Event.MOVE_TO_BACKGROUND -> if (current == e.packageName) close(t) // ACTIVITY_PAUSED
                 SCREEN_NON_INTERACTIVE, KEYGUARD_SHOWN, DEVICE_SHUTDOWN -> close(t)
-                KEYGUARD_HIDDEN -> day(t).unlocks++
+                KEYGUARD_HIDDEN -> {
+                    day(t).unlocks++
+                    pickedUp(t)
+                }
             }
+            lastT = t
         }
         close(now) // Whatever is on screen now (this app, usually) counts up to now.
+
+        fun offset(t: Long) = zone.rules.getOffset(Instant.ofEpochMilli(t)).totalSeconds
+        /** Minutes of `[from, to)` inside waking hours, over every day it spans. */
+        fun wakingMinutes(from: Long, to: Long): Long {
+            var total = 0L
+            var d = Instant.ofEpochMilli(from).atZone(zone).toLocalDate()
+            val last = Instant.ofEpochMilli(to).atZone(zone).toLocalDate()
+            while (!d.isAfter(last)) {
+                val a = d.atStartOfDay(zone).plusHours(WAKE_FROM).toInstant().toEpochMilli()
+                val b = d.atStartOfDay(zone).plusHours(WAKE_TO).toInstant().toEpochMilli()
+                total += maxOf(0L, minOf(to, b) - maxOf(from, a))
+                d = d.plusDays(1)
+            }
+            return total / 60_000
+        }
+        fun offDuring(from: Long, to: Long) = off.any { it[0] < to && it[1] > from }
+
+        val breaks = JSONArray()
+        for ((from, to) in candidateBreaks.map { it[0] to it[1] }) {
+            if (offDuring(from, to)) continue
+            val minutes = wakingMinutes(from, to)
+            if (minutes < MIN_BREAK_MINUTES) continue
+            breaks.put(
+                JSONObject()
+                    .put("date", Instant.ofEpochMilli(to).atZone(zone).toLocalDate().toString())
+                    .put("offsetSeconds", offset(to))
+                    .put("startMillis", from)
+                    .put("endMillis", to)
+                    .put("minutes", minutes),
+            )
+        }
+
+        val mornings = JSONArray()
+        for ((date, at) in pickups) {
+            val from = date.atStartOfDay(zone).plusHours(MORNING_FROM).toInstant().toEpochMilli()
+            if (earliest == null || earliest!! >= from || offDuring(from, at)) continue
+            mornings.put(
+                JSONObject()
+                    .put("date", date.toString())
+                    .put("offsetSeconds", offset(at))
+                    .put("atMillis", at)
+                    .put("firstPickup", hours(at, date.atStartOfDay(zone).toInstant().toEpochMilli())),
+            )
+        }
 
         val out = JSONArray()
         val categoryOf = HashMap<String, String>()
         var d = today.minusDays(days.toLong())
         while (!d.isAfter(today)) {
             val dayStart = d.atStartOfDay(zone).toInstant().toEpochMilli()
+            val dayEnd = d.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             val covered = earliest != null && earliest!! < dayStart
-            if (covered || d == today) {
+            val offMinutes = off.sumOf { wakingMinutes(maxOf(it[0], dayStart), minOf(it[1], dayEnd).coerceAtLeast(maxOf(it[0], dayStart))) }
+            if (d == today || covered && offMinutes < MAX_OFF_MINUTES) {
                 val day = byDay[d] ?: Day()
                 val o = JSONObject()
                     .put("date", d.toString())
@@ -143,7 +236,7 @@ object Usage {
             }
             d = d.plusDays(1)
         }
-        return out
+        return JSONObject().put("screen", out).put("breaks", breaks).put("mornings", mornings)
     }
 
     /**
@@ -175,10 +268,12 @@ object Usage {
 
     // UsageEvents.Event constants added in Android 9 and 10, by value so they compile against
     // any SDK and simply never occur on older phones.
+    private const val SCREEN_INTERACTIVE = 15
     private const val SCREEN_NON_INTERACTIVE = 16
     private const val KEYGUARD_SHOWN = 17
     private const val KEYGUARD_HIDDEN = 18
     private const val DEVICE_SHUTDOWN = 26
+    private const val DEVICE_STARTUP = 27
 
     /** Hours after local midnight, to the minute. */
     private fun hours(t: Long, dayStart: Long): Double = Math.round((t - dayStart) / 60_000.0) / 60.0

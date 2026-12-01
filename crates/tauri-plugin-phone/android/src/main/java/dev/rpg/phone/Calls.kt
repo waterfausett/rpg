@@ -27,6 +27,38 @@ object Calls {
     }
 
     /**
+     * Each call that connected in the last [days], oldest first: `{id, date, offsetSeconds,
+     * endMillis, seconds, direction}`, dated when it ended. Only the row id and timing.
+     */
+    fun recent(ctx: Context, days: Int): JSONArray {
+        val zone = ZoneId.systemDefault()
+        val start = LocalDate.now(zone).minusDays(days.coerceAtLeast(1).toLong()).atStartOfDay(zone).toInstant().toEpochMilli()
+        val out = JSONArray()
+        ctx.contentResolver.query(
+            CallLog.Calls.CONTENT_URI,
+            arrayOf(CallLog.Calls._ID, CallLog.Calls.TYPE, CallLog.Calls.DATE, CallLog.Calls.DURATION),
+            "${CallLog.Calls.DATE} >= ? AND ${CallLog.Calls.DURATION} > 0 AND ${CallLog.Calls.TYPE} IN (?, ?)",
+            arrayOf(start.toString(), CallLog.Calls.INCOMING_TYPE.toString(), CallLog.Calls.OUTGOING_TYPE.toString()),
+            "${CallLog.Calls.DATE} ASC",
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val seconds = c.getLong(3)
+                val end = c.getLong(2) + seconds * 1000
+                out.put(
+                    JSONObject()
+                        .put("id", c.getLong(0).toString())
+                        .put("date", Instant.ofEpochMilli(end).atZone(zone).toLocalDate().toString())
+                        .put("offsetSeconds", zone.rules.getOffset(Instant.ofEpochMilli(end)).totalSeconds)
+                        .put("endMillis", end)
+                        .put("seconds", seconds)
+                        .put("direction", if (c.getInt(1) == CallLog.Calls.INCOMING_TYPE) "incoming" else "outgoing"),
+                )
+            }
+        }
+        return out
+    }
+
+    /**
      * Every day of the last [days], today included, oldest first, days without calls too:
      * `{date, offsetSeconds, calls, callMinutes, missed}`.
      */

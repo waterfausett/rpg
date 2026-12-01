@@ -1,6 +1,6 @@
 id = "chatterbox"
 name = "Chatterbox"
-trigger = ["calls_daily"]
+trigger = ["call"]
 counter = { type = "lifetime", sum = "call_minutes" }
 tiers = [
   { tier = "bronze", at = 60 },

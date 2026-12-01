@@ -1,7 +1,7 @@
 id = "ten_thousand_club"
 name = "Ten Thousand Club"
-trigger = ["steps_daily"]
-filter = { steps = { min = 10000 } }
+trigger = ["steps_reached"]
+filter = { steps = { min = 10000, max = 10000 } }
 counter = { type = "lifetime" }
 tiers = [
   { tier = "bronze", at = 1 },

@@ -7,6 +7,6 @@ chance = 0.25
 cooldown_hours = 72
 minutes = 1440
 xp = 100
-steps = [{ kind = "calls_daily", filter = { calls = { min = 1 } }, label = "Have a phone call today" }]
+steps = [{ kind = "call", label = "Have a phone call today" }]
 hint = "Call someone today. An actual call."
 fallback = "No calls yesterday. Today, ring someone. Voices exist. People enjoy them."

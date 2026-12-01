@@ -67,6 +67,8 @@ pub struct RawFilter {
     pub sleep_minutes: Option<RawRange>,
     pub bedtime: Option<RawRange>,
     pub wake: Option<RawRange>,
+    pub break_minutes: Option<RawRange>,
+    pub first_pickup: Option<RawRange>,
     pub message_length: Option<RawRange>,
     pub open_sessions: Option<RawMin>,
     pub chain: Option<RawRange>,
@@ -243,6 +245,8 @@ impl TryFrom<RawFilter> for Filter {
                 ("sleep_minutes", r.sleep_minutes),
                 ("bedtime", r.bedtime),
                 ("wake", r.wake),
+                ("break_minutes", r.break_minutes),
+                ("first_pickup", r.first_pickup),
             ]
             .into_iter()
             .filter_map(|(k, r)| Some((k, r?)))
@@ -541,16 +545,19 @@ impl Filter {
         let has = |k: &str| self.phone.iter().any(|(p, _)| *p == k);
         let screen = has("screen_minutes") || has("unlocks") || has("first_use") || has("last_use") || self.category_minutes.is_some();
         let sleep = has("sleep_minutes") || has("bedtime") || has("wake");
-        let checks: [(&str, bool, &[EventKind]); 12] = [
+        let checks: [(&str, bool, &[EventKind]); 15] = [
             ("message/hash/message_length", commit_only, &[Commit]),
             ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
             ("pr_open_minutes", self.pr_open_minutes.is_some(), &[PrMerged]),
             ("session_minutes", self.session_minutes.is_some(), &[ClaudeSessionEnd]),
             ("open_sessions", self.open_sessions.is_some(), &[ClaudeSessionStart]),
-            ("steps", self.steps.is_some(), &[StepsDaily]),
+            ("steps", self.steps.is_some(), &[StepsDaily, StepsReached]),
             ("screen_minutes/unlocks/first_use/last_use/category_minutes", screen, &[ScreenDaily]),
-            ("calls/call_minutes", has("calls") || has("call_minutes"), &[CallsDaily]),
+            ("calls", has("calls"), &[CallsDaily]),
+            ("call_minutes", has("call_minutes"), &[CallsDaily, Call]),
+            ("break_minutes", has("break_minutes"), &[PhoneBreak]),
+            ("first_pickup", has("first_pickup"), &[Morning]),
             ("sleep_minutes/bedtime/wake", sleep, &[SleepDaily]),
             ("chain", self.chain.is_some(), &[QuestCompleted]),
             ("quest", self.quest.is_some(), &[QuestCompleted, QuestFailed]),
@@ -830,6 +837,21 @@ not = { files_any = ['tests/**', '*.test.*'] }";
         assert!(!calls.matches(&c(10), utc()));
         assert!(calls.kinds_ok(&[EventKind::CallsDaily]).is_ok());
         assert!(calls.kinds_ok(&[EventKind::ScreenDaily]).is_err());
+    }
+
+    #[test]
+    fn live_phone_kinds() {
+        let reached = filt("steps = { min = 10000, max = 10000 }");
+        let r = |s| ev(EventKind::StepsReached, "2026-01-05T15:00:00Z", json!({"date": "2026-01-05", "steps": s}));
+        assert!(reached.matches(&r(10000), utc()) && !reached.matches(&r(12500), utc()));
+        assert!(reached.kinds_ok(&[EventKind::StepsDaily, EventKind::StepsReached]).is_ok());
+        let long = filt("call_minutes = { min = 60 }");
+        assert!(long.kinds_ok(&[EventKind::Call]).is_ok() && long.kinds_ok(&[EventKind::CallsDaily]).is_ok());
+        assert!(filt("calls = { min = 1 }").kinds_ok(&[EventKind::Call]).is_err(), "a call has no `calls`");
+        assert!(filt("break_minutes = { min = 180 }").kinds_ok(&[EventKind::PhoneBreak]).is_ok());
+        let morning = filt("first_pickup = { min = 7 }");
+        assert!(morning.matches(&ev(EventKind::Morning, "2026-01-05T15:00:00Z", json!({"first_pickup": 7.25})), utc()));
+        assert!(morning.kinds_ok(&[EventKind::ScreenDaily]).is_err());
     }
 
     #[test]

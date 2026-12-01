@@ -133,6 +133,45 @@ pub struct DayCalls {
     pub missed: u64,
 }
 
+/// One call that connected (from the call log). Only its timing: no number or name.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CallEnded {
+    /// The call log's row id, so a call is recorded once.
+    pub id: String,
+    /// The local date it ended.
+    pub date: String,
+    pub offset_seconds: i32,
+    pub end_millis: i64,
+    pub seconds: u64,
+    /// `incoming` or `outgoing`.
+    pub direction: String,
+}
+
+/// A stretch with the screen off, counted over waking hours (07:00 to 23:00) only. Stretches
+/// with the phone switched off or dead aren't breaks.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneBreak {
+    /// The local date it ended.
+    pub date: String,
+    pub offset_seconds: i32,
+    pub start_millis: i64,
+    pub end_millis: i64,
+    pub minutes: u64,
+}
+
+/// A day's first screen-on after 4 am. Left out for a morning the phone spent switched off.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Morning {
+    pub date: String,
+    pub offset_seconds: i32,
+    pub at_millis: i64,
+    /// Hours after midnight.
+    pub first_pickup: f64,
+}
+
 /// Everything the phone could read, by local day. Each list is empty when its access isn't
 /// granted.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -154,6 +193,15 @@ pub struct DailyData {
     /// you're up).
     #[serde(default)]
     pub sleep: Vec<DaySleep>,
+    /// Calls that connected, oldest first (call log access).
+    #[serde(default)]
+    pub call_log: Vec<CallEnded>,
+    /// Screen-off stretches of an hour or more, oldest first (usage access).
+    #[serde(default)]
+    pub breaks: Vec<PhoneBreak>,
+    /// Each day's first pickup, oldest first (usage access).
+    #[serde(default)]
+    pub mornings: Vec<Morning>,
 }
 
 /// An app used in the last week (from usage stats), for the settings screen.

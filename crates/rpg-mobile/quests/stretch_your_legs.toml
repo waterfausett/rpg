@@ -7,6 +7,6 @@ chance = 0.5
 cooldown_hours = 48
 minutes = 1440
 xp = 100
-steps = [{ kind = "steps_daily", filter = { steps = { min = 7500 } }, label = "Walk 7,500 steps today" }]
+steps = [{ kind = "steps_reached", filter = { steps = { min = 7500 } }, label = "Walk 7,500 steps today" }]
 hint = "A quiet day yesterday. Get moving today."
 fallback = "Yesterday was a rest day, whether you planned it or not. Today, seventy-five hundred steps. The couch will forgive you."

@@ -7,6 +7,6 @@ chance = 0.35
 cooldown_hours = 72
 minutes = 1440
 xp = 150
-steps = [{ kind = "steps_daily", filter = { steps = { min = 10000 } }, label = "Walk 10,000 steps today" }]
+steps = [{ kind = "steps_reached", filter = { steps = { min = 10000 } }, label = "Walk 10,000 steps today" }]
 hint = "Ten thousand yesterday. Do it again today."
 fallback = "Yesterday you cleared ten thousand steps. Today the dungeon asks: was that a fluke, or a lifestyle?"

@@ -1,12 +1,12 @@
 id = "slow_mornings"
 name = "Slow Mornings"
-trigger = ["screen_daily"]
-filter = { first_use = { min = 7 } }
+trigger = ["morning"]
+filter = { first_pickup = { min = 7 } }
 counter = { type = "lifetime" }
 tiers = [
   { tier = "bronze", at = 7 },
   { tier = "silver", at = 30 },
   { tier = "gold", at = 100 },
 ]
-hint = "No phone between midnight and 7 am."
+hint = "Leave the phone alone until 7 am (late nights before 4 am don't count against it)."
 fallback = "The phone stayed untouched until seven. The notifications waited. Nothing caught fire."
