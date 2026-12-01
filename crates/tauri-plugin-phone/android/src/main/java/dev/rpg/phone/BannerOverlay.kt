@@ -72,6 +72,7 @@ object BannerOverlay {
         try {
             wm.addView(view, lp)
             Log.i("rpg", "banner shown: ${banner.title}")
+            Sounds.alert(ctx, banner.sound, banner.volume)
         } catch (e: Exception) {
             Log.w("rpg", "banner failed, posting notifications: ${e.message}")
             // Permission revoked since the check: fall back to a notification.

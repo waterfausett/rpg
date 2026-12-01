@@ -9,7 +9,6 @@ mod runtime;
 mod settings;
 mod site;
 mod sound;
-mod sound_slots;
 mod tray;
 mod update;
 

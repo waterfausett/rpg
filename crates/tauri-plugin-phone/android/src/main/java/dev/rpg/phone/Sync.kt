@@ -60,21 +60,24 @@ object Sync {
     /** Finished quests, every unlock, the highest level reached, then a quest offer, from a `SyncReport`. */
     fun banners(report: JSONObject): List<Banner> {
         val out = mutableListOf<Banner>()
+        val volume = report.optDouble("volume", 0.8).toFloat()
+        // A JSON null reads as "null" with optString.
+        fun sound(o: JSONObject, key: String = "sound") = if (o.isNull(key)) "" else o.optString(key)
         val quests = report.optJSONArray("quests")
         for (i in 0 until (quests?.length() ?: 0)) {
             val q = quests!!.getJSONObject(i)
             if (q.optString("status") == "completed") {
-                out += Banner(q.optString("tier"), "Quest complete: ${q.optString("name")}", "", q.optLong("xp"))
+                out += Banner(q.optString("tier"), "Quest complete: ${q.optString("name")}", "", q.optLong("xp"), sound(q), volume)
             }
         }
         val unlocks = report.optJSONArray("unlocks")
         for (i in 0 until (unlocks?.length() ?: 0)) {
             val u = unlocks!!.getJSONObject(i)
-            out += Banner(u.optString("tier"), u.optString("title"), u.optString("text"), u.optLong("xp"))
+            out += Banner(u.optString("tier"), u.optString("title"), u.optString("text"), u.optLong("xp"), sound(u), volume)
         }
         val levels = report.optJSONArray("level_ups")
         if (levels != null && levels.length() > 0) {
-            out += Banner("level up", "Level ${levels.getInt(levels.length() - 1)}", "", 0)
+            out += Banner("level up", "Level ${levels.getInt(levels.length() - 1)}", "", 0, sound(report, "level_up_sound"), volume)
         }
         report.optJSONObject("offer")?.let { o ->
             val hint = o.optString("hint").takeIf { it.isNotEmpty() && it != "null" } ?: o.optString("text")

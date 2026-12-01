@@ -4,12 +4,27 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** One banner: an unlock or a level-up. */
-data class Banner(val tier: String, val title: String, val text: String, val xp: Long) {
-    fun toJson(): JSONObject = JSONObject().put("tier", tier).put("title", title).put("text", text).put("xp", xp)
+/** One banner: an unlock or a level-up, with the sound file to play (empty: none) and its volume. */
+data class Banner(
+    val tier: String,
+    val title: String,
+    val text: String,
+    val xp: Long,
+    val sound: String = "",
+    val volume: Float = 0.8f,
+) {
+    fun toJson(): JSONObject =
+        JSONObject().put("tier", tier).put("title", title).put("text", text).put("xp", xp).put("sound", sound).put("volume", volume.toDouble())
 
     companion object {
-        fun fromJson(o: JSONObject) = Banner(o.optString("tier"), o.optString("title"), o.optString("text"), o.optLong("xp"))
+        fun fromJson(o: JSONObject) = Banner(
+            o.optString("tier"),
+            o.optString("title"),
+            o.optString("text"),
+            o.optLong("xp"),
+            o.optString("sound"),
+            o.optDouble("volume", 0.8).toFloat(),
+        )
     }
 }
 

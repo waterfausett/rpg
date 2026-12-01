@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.result.ActivityResult
 import androidx.health.connect.client.PermissionController
@@ -23,7 +24,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 
 @InvokeArg
 class DaysArgs {
@@ -49,6 +52,15 @@ class HomeArgs {
 @InvokeArg
 class DelayArgs {
     var delaySeconds: Int = 0
+    var sound: String? = null
+    var volume: Float = 0.8f
+}
+
+@InvokeArg
+class SoundArgs {
+    var path: String = ""
+    var volume: Float = 0.8f
+    var preview: Boolean = false
 }
 
 @TauriPlugin(
@@ -269,7 +281,8 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun testBanner(invoke: Invoke) {
-        val delay = invoke.parseArgs(DelayArgs::class.java).delaySeconds.coerceIn(0, 60)
+        val args = invoke.parseArgs(DelayArgs::class.java)
+        val delay = args.delaySeconds.coerceIn(0, 60)
         val ctx = activity.applicationContext
         Prefs.enqueue(
             ctx,
@@ -279,10 +292,69 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
                     "Test Banner",
                     "This is what an unlock looks like. Somewhere, a step counter is very proud of you.",
                     1000,
+                    args.sound ?: "",
+                    args.volume,
                 ),
             ),
         )
         Handler(Looper.getMainLooper()).postDelayed({ Presenter.flush(ctx) }, delay * 1000L)
         invoke.resolve(JSObject())
+    }
+
+    // ---- Sounds ----
+
+    /** A banner's buzz and sound (an empty path just buzzes), as the ringer and Do Not Disturb
+     *  allow; or a preview, which always plays. */
+    @Command
+    fun playSound(invoke: Invoke) {
+        val args = invoke.parseArgs(SoundArgs::class.java)
+        val ret = JSObject()
+        if (args.preview) {
+            ret.put("played", Sounds.play(activity, args.path, args.volume, preview = true))
+        } else {
+            Sounds.alert(activity, args.path, args.volume)
+            ret.put("played", true)
+        }
+        invoke.resolve(ret)
+    }
+
+    /** Lets the player pick an audio file and copies it into the cache: `{path}`, or `{}` when cancelled. */
+    @Command
+    fun pickSound(invoke: Invoke) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "audio/*"
+        }
+        startActivityForResult(invoke, intent, "soundPicked")
+    }
+
+    @ActivityCallback
+    fun soundPicked(invoke: Invoke, result: ActivityResult) {
+        val uri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || uri == null) {
+            invoke.resolve(JSObject())
+            return
+        }
+        launch(invoke) {
+            val path = withContext(Dispatchers.IO) { copyPicked(uri) }
+            val ret = JSObject()
+            ret.put("path", path)
+            invoke.resolve(ret)
+        }
+    }
+
+    /** Copies a picked document into `cache/picked/<its name>`. */
+    private fun copyPicked(uri: Uri): String {
+        var name = "sound"
+        activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) name = c.getString(0)
+        }
+        // Just the file name: no folders, nothing hidden.
+        name = name.substringAfterLast('/').trimStart('.').ifEmpty { "sound" }
+        val dir = File(activity.cacheDir, "picked").apply { mkdirs() }
+        val out = File(dir, name)
+        activity.contentResolver.openInputStream(uri)?.use { input -> out.outputStream().use { input.copyTo(it) } }
+            ?: throw IllegalStateException("could not read the picked file")
+        return out.absolutePath
     }
 }

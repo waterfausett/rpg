@@ -343,6 +343,7 @@ function next() {
     return;
   }
   showing = true;
+  invoke("play_sound", { path: item.sound || null, volume: item.volume ?? 0.8 }).catch(() => {});
   setTier(b, item.tier);
   $("banner-tier").textContent = item.label || item.tier;
   $("banner-title").textContent = item.title;
@@ -531,7 +532,7 @@ async function refreshApps() {
 }
 
 async function refreshSettings() {
-  await Promise.all([checkHealth(), refreshAccess(), refreshBanners()]);
+  await Promise.all([checkHealth(), refreshAccess(), refreshBanners(), refreshSounds()]);
   renderSetup();
   await refreshApps();
 }
@@ -554,6 +555,98 @@ $("quests-toggle").addEventListener("change", async (e) => {
   }
   await refreshApps();
   await refreshQuests();
+});
+
+// ---- Sounds ----
+
+const FALLBACK = {
+  pool: "A random file from its folder",
+  default: "Same as Achievement",
+  none: "Nothing yet",
+};
+
+function renderSounds(v) {
+  $("sound-toggle").checked = !v.muted;
+  $("sound-state").textContent = v.muted ? "Muted." : "On.";
+  $("volume").value = Math.round(v.volume * 100);
+  $("volume-value").textContent = `${Math.round(v.volume * 100)}%`;
+  const box = $("sound-slots");
+  box.textContent = "";
+  v.slots.forEach((s, i) => {
+    if (i === 2) {
+      const h = document.createElement("p");
+      h.className = "slot-group";
+      h.textContent = "By tier";
+      box.append(h);
+    }
+    const row = document.createElement("div");
+    row.className = "row";
+    const info = document.createElement("div");
+    const name = document.createElement("strong");
+    name.textContent = s.label;
+    const state = document.createElement("span");
+    state.className = "state file";
+    state.textContent = s.pinned ? (s.exists ? s.pinned : `${s.pinned} (missing)`) : FALLBACK[s.fallback];
+    info.append(name, state);
+    const ctl = document.createElement("div");
+    ctl.className = "slot-ctl";
+    const button = (label, title, fn) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "ghost small";
+      b.textContent = label;
+      b.title = title;
+      b.setAttribute("aria-label", `${title}: ${s.label}`);
+      b.addEventListener("click", fn);
+      ctl.append(b);
+    };
+    if (s.exists || (!s.pinned && s.fallback !== "none")) button("▶", "Play", () => soundAction("preview_sound", s.id));
+    button("Choose", "Choose a file", () => soundAction("choose_sound", s.id));
+    if (s.pinned) button("✕", "Stop using this file", () => soundAction("clear_sound", s.id));
+    row.append(info, ctl);
+    box.append(row);
+  });
+}
+
+async function refreshSounds() {
+  try {
+    renderSounds(await invoke("sounds"));
+  } catch (e) {
+    toast(`Sounds: ${e}`);
+  }
+}
+
+async function soundAction(cmd, slot) {
+  try {
+    const v = await invoke(cmd, { slot });
+    if (v) renderSounds(v);
+  } catch (e) {
+    toast(`${e}`);
+  }
+}
+
+$("sound-toggle").addEventListener("change", async (e) => {
+  try {
+    renderSounds(await invoke("set_sound_muted", { muted: !e.target.checked }));
+  } catch (err) {
+    toast(`Couldn't change sounds: ${err}`);
+    await refreshSounds();
+  }
+});
+
+$("volume").addEventListener("input", (e) => {
+  $("volume-value").textContent = `${e.target.value}%`;
+});
+
+$("volume").addEventListener("change", async (e) => {
+  try {
+    renderSounds(await invoke("set_sound_volume", { volume: Number(e.target.value) / 100 }));
+    // A taste of the new level.
+    await invoke("preview_sound", { slot: "achievement" }).catch(() => {});
+  } catch (err) {
+    toast(`Couldn't change the volume: ${err}`);
+    await refreshSounds();
+  }
 });
 
 // ---- Unlock banner settings ----
@@ -635,15 +728,16 @@ async function sync() {
   try {
     const r = await invoke("sync");
     renderToday(r);
+    const volume = r.volume;
     for (const q of r.quests.filter((q) => q.status === "completed")) {
-      enqueue({ tier: q.tier, label: "quest complete", title: q.name, xp: q.xp });
+      enqueue({ tier: q.tier, label: "quest complete", title: q.name, xp: q.xp, sound: q.sound, volume });
     }
     // A first sync can unlock a pile at once: show the first few, then sum up the rest.
     const shown = r.unlocks.slice(0, 4);
-    for (const u of shown) enqueue({ tier: u.tier, title: u.title, text: u.text, xp: u.xp });
+    for (const u of shown) enqueue({ tier: u.tier, title: u.title, text: u.text, xp: u.xp, sound: u.sound, volume });
     const rest = r.unlocks.length - shown.length;
     if (rest > 0) enqueue({ tier: "gold", label: "and more", title: `+${rest} more unlocks`, text: "See Achievements." });
-    for (const lvl of r.level_ups.slice(-1)) enqueue({ tier: "gold", label: "level up", title: `Level ${lvl}` });
+    for (const lvl of r.level_ups.slice(-1)) enqueue({ tier: "gold", label: "level up", title: `Level ${lvl}`, sound: r.level_up_sound, volume });
     if (r.offer) enqueue({ tier: r.offer.tier, label: "quest offered", title: r.offer.name, text: r.offer.hint || r.offer.text });
     if (r.new_days) $("today-note").textContent = `Recorded ${r.new_days} new day${r.new_days === 1 ? "" : "s"}, +${fmt(r.xp)} exp.`;
     await refreshSheet();

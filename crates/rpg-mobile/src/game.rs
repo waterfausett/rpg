@@ -10,6 +10,8 @@ use rpg_core::engine;
 use rpg_core::event::{Event, EventKind, Source};
 use rpg_core::paths::Paths;
 use rpg_core::rules::{self, Counter, Rule, Rules};
+use rpg_core::sound::{self, SoundKey};
+use rpg_core::sound_slots::{self, Slot};
 use rpg_core::store::Store;
 use rpg_core::quests::state::QuestStatus;
 use rpg_core::xp;
@@ -74,6 +76,10 @@ pub struct SyncReport {
     pub offer: Option<OfferView>,
     /// Quests this sync finished.
     pub quests: Vec<QuestResult>,
+    /// The level-up banner's sound file (absolute path), and the volume (0 to 1) every sound
+    /// here plays at. No path when muted or no file fits.
+    pub level_up_sound: Option<String>,
+    pub volume: f32,
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq)]
@@ -83,6 +89,8 @@ pub struct QuestResult {
     /// `completed` or `failed`.
     pub status: &'static str,
     pub xp: u64,
+    /// A completed quest's banner sound (the default achievement sound).
+    pub sound: Option<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -92,6 +100,30 @@ pub struct UnlockView {
     pub tier: String,
     pub xp: u64,
     pub text: String,
+    /// The banner's sound file (absolute path); none when muted or no file fits.
+    pub sound: Option<String>,
+}
+
+/// Settings → Sounds.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct SoundsView {
+    pub muted: bool,
+    pub volume: f32,
+    pub slots: Vec<SoundSlot>,
+}
+
+/// One sound row: the pinned file, if any, and what plays without one.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct SoundSlot {
+    /// `achievement`, `level_up` or `tier:<tier>`.
+    pub id: String,
+    pub label: String,
+    pub pinned: Option<String>,
+    /// The pinned file is there to play.
+    pub exists: bool,
+    /// Without a pin: `pool` (a random file from its folder), `default` (the achievement
+    /// sound) or `none`.
+    pub fallback: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -268,7 +300,13 @@ impl Game {
                 new_dates.insert(date);
             }
             if let Some(q) = out.quest.as_ref().filter(|q| q.status == QuestStatus::Completed) {
-                report.quests.push(QuestResult { name: q.name.clone(), tier: q.tier.as_str().to_string(), status: "completed", xp: q.reward });
+                report.quests.push(QuestResult {
+                    name: q.name.clone(),
+                    tier: q.tier.as_str().to_string(),
+                    status: "completed",
+                    xp: q.reward,
+                    sound: self.sound(&SoundKey::Summary),
+                });
             }
             if report.offer.is_none() && out.quest.is_none() {
                 report.offer = quests::maybe_offer(&self.store, &self.rules, &self.cfg, &ev, tz, today_date, roll)?;
@@ -281,14 +319,19 @@ impl Game {
                 tier: u.tier.as_str().to_string(),
                 xp: u.xp,
                 text: self.rules.list.iter().find(|r| r.id == u.base_rule_id).map_or_else(String::new, |r| r.fallback.clone()),
+                sound: self.sound(&SoundKey::Achievement { rule_id: u.base_rule_id.clone(), tier: u.tier }),
             }));
         }
         report.new_days = new_dates.len() as u32;
         if let Some((_, out, view)) = engine::expire_quest(&self.store, &self.rules, &self.cfg, now, local_offset(data))? {
             report.xp += out.xp_gains.iter().map(|g| g.amount).sum::<u64>();
             report.level_ups.extend(out.level_ups);
-            report.quests.push(QuestResult { name: view.name, tier: view.tier.as_str().to_string(), status: "failed", xp: 0 });
+            report.quests.push(QuestResult { name: view.name, tier: view.tier.as_str().to_string(), status: "failed", xp: 0, sound: None });
         }
+        if !report.level_ups.is_empty() {
+            report.level_up_sound = self.sound(&SoundKey::LevelUp);
+        }
+        report.volume = self.cfg.sound.volume.clamp(0.0, 1.0);
         Ok(report)
     }
 
@@ -380,6 +423,66 @@ impl Game {
         config_edit::write_atomic(&path, &text).with_context(|| format!("writing {}", path.display()))?;
         self.cfg = cfg;
         Ok(())
+    }
+
+    /// The file a banner plays (absolute path), from `config/sounds/` like on desktop. None when
+    /// muted or nothing fits.
+    pub fn sound(&self, key: &SoundKey) -> Option<String> {
+        sound::pick(key, &self.cfg.sound, &self.paths.sounds()).map(|p| p.to_string_lossy().into_owned())
+    }
+
+    pub fn sounds_view(&self) -> SoundsView {
+        let root = self.paths.sounds();
+        let files = sound::files(&root);
+        let cfg = &self.cfg.sound;
+        let slots = Slot::all()
+            .into_iter()
+            .map(|slot| {
+                let pinned = slot.pinned(cfg).cloned();
+                SoundSlot {
+                    id: slot.id(),
+                    label: match slot {
+                        Slot::Achievement => "Achievement".into(),
+                        Slot::LevelUp => "Level up".into(),
+                        Slot::Tier(t) => t.label().into(),
+                    },
+                    exists: pinned.as_deref().is_some_and(|n| sound_slots::pin_exists(slot, n, &root, &files)),
+                    fallback: sound_slots::fallback(slot, cfg, &root, &files),
+                    pinned,
+                }
+            })
+            .collect();
+        // f32 -> shown without float noise (0.8 stays 0.8).
+        let volume = (cfg.volume * 100.0).round() / 100.0;
+        SoundsView { muted: cfg.muted, volume, slots }
+    }
+
+    /// What the slot plays now, for ▶ (even when muted: the player asked).
+    pub fn slot_sound(&self, slot: &str) -> Result<Option<String>> {
+        let slot = Slot::parse(slot).ok_or_else(|| anyhow::anyhow!("unknown sound slot `{slot}`"))?;
+        let root = self.paths.sounds();
+        Ok(sound::resolve_sound(&slot.sound_key(), &self.cfg.sound, &root, &sound::files(&root)).map(|p| p.to_string_lossy().into_owned()))
+    }
+
+    /// Copy `src` into the slot's folder (never overwriting) and pin it.
+    pub fn import_sound(&mut self, slot: &str, src: &Path) -> Result<()> {
+        let slot = Slot::parse(slot).ok_or_else(|| anyhow::anyhow!("unknown sound slot `{slot}`"))?;
+        let root = self.paths.sounds();
+        let copied = sound_slots::copy_into(slot, src, &root).context("copying the sound")?;
+        if let Err(e) = self.set_config(&slot.config_key(), serde_json::Value::String(copied.name.clone())) {
+            // Don't leave a rejected copy behind to join the random pool.
+            if copied.created {
+                let _ = std::fs::remove_file(slot.folder(&root).join(&copied.name));
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Stop pinning a file for the slot (the file stays in `sounds/`).
+    pub fn clear_sound(&mut self, slot: &str) -> Result<()> {
+        let slot = Slot::parse(slot).ok_or_else(|| anyhow::anyhow!("unknown sound slot `{slot}`"))?;
+        self.set_config(&slot.config_key(), serde_json::Value::Null)
     }
 
     /// Change how one app counts toward screen time (see [`Settings::set_app`]).
@@ -919,6 +1022,43 @@ mod tests {
     }
 
     #[test]
+    fn banners_carry_their_sounds_unless_muted() {
+        let home = tempfile::tempdir().unwrap();
+        let mut game = Game::open(home.path()).unwrap();
+        let sounds = home.path().join("config/sounds");
+        std::fs::create_dir_all(sounds.join("achievements")).unwrap();
+        std::fs::create_dir_all(sounds.join("levels")).unwrap();
+        std::fs::write(sounds.join("achievements/ding.mp3"), b"a").unwrap();
+        std::fs::write(sounds.join("levels/boom.mp3"), b"l").unwrap();
+        let week: Vec<(String, u64)> = (1..=7).map(|d| (format!("2026-11-{:02}", 20 + d), 25_000)).collect();
+        let week: Vec<(&str, u64)> = week.iter().map(|(d, s)| (d.as_str(), *s)).collect();
+        let r = game.record_at(&steps("2026-11-30", &week[..3])).unwrap();
+        assert!(!r.unlocks.is_empty());
+        assert!(r.unlocks.iter().all(|u| u.sound.as_deref().is_some_and(|p| p.ends_with("ding.mp3"))));
+        assert_eq!(r.level_up_sound.is_some(), !r.level_ups.is_empty(), "a level-up sound only with a level-up");
+        assert!(game.sound(&SoundKey::LevelUp).unwrap().ends_with("boom.mp3"));
+        assert_eq!(r.volume, 0.8);
+
+        // A pin from Settings: copied in and played; ▶ finds it too.
+        let src = tempfile::tempdir().unwrap();
+        std::fs::write(src.path().join("gong.ogg"), b"g").unwrap();
+        game.import_sound("tier:bronze", &src.path().join("gong.ogg")).unwrap();
+        assert!(sounds.join("achievements/bronze/gong.ogg").exists());
+        let view = game.sounds_view();
+        let bronze = view.slots.iter().find(|s| s.id == "tier:bronze").unwrap();
+        assert_eq!((bronze.pinned.as_deref(), bronze.exists), (Some("gong.ogg"), true));
+        assert!(game.slot_sound("tier:bronze").unwrap().unwrap().ends_with("gong.ogg"));
+        game.clear_sound("tier:bronze").unwrap();
+        assert_eq!(game.sounds_view().slots.iter().find(|s| s.id == "tier:bronze").unwrap().pinned, None);
+
+        game.set_config("sound.muted", serde_json::Value::Bool(true)).unwrap();
+        let r = game.record_at(&steps("2026-11-30", &week[..6])).unwrap();
+        assert!(!r.unlocks.is_empty());
+        assert!(r.unlocks.iter().all(|u| u.sound.is_none()));
+        assert!(game.slot_sound("achievement").unwrap().is_some(), "▶ plays even when muted");
+    }
+
+    #[test]
     fn test_week_has_a_five_day_streak() {
         assert!(TEST_WEEK[..5].iter().all(|&s| s >= 10_000));
         assert!(TEST_WEEK[5] < 10_000);
@@ -950,7 +1090,7 @@ mod tests {
 
         // The first sync of Dec 1 records the 30th: 16k steps completes it.
         let r = game.record_at(&steps("2026-12-01", &[("2026-11-29", 12_000), ("2026-11-30", 16_000)])).unwrap();
-        assert_eq!(r.quests, vec![QuestResult { name: "The Long Haul".into(), tier: "gold".into(), status: "completed", xp: 300 }]);
+        assert_eq!(r.quests, vec![QuestResult { name: "The Long Haul".into(), tier: "gold".into(), status: "completed", xp: 300, sound: None }]);
         assert!(r.xp >= 16 + 300, "steps plus the quest reward: {}", r.xp);
         let page = game.quests_page(day("2026-12-01")).unwrap();
         assert_eq!((page.chain, page.completed, page.failed), (1, 1, 0));

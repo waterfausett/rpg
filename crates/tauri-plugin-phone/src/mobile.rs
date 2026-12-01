@@ -43,8 +43,27 @@ struct HomeArgs<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct DelayArgs {
+struct DelayArgs<'a> {
     delay_seconds: u32,
+    sound: Option<&'a str>,
+    volume: f32,
+}
+
+#[derive(Serialize)]
+struct SoundArgs<'a> {
+    path: &'a str,
+    volume: f32,
+    preview: bool,
+}
+
+#[derive(Deserialize)]
+struct Played {
+    played: bool,
+}
+
+#[derive(Deserialize)]
+struct Picked {
+    path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -109,8 +128,20 @@ impl<R: Runtime> Phone<R> {
     }
     /// Queues a sample unlock and presents it after `delay_seconds`, through the same path as a
     /// real one (so it waits for an unlocked screen).
-    pub fn test_banner(&self, delay_seconds: u32) -> Result<()> {
-        let _: Empty = self.0.run_mobile_plugin("testBanner", DelayArgs { delay_seconds })?;
+    pub fn test_banner(&self, delay_seconds: u32, sound: Option<&str>, volume: f32) -> Result<()> {
+        let _: Empty = self.0.run_mobile_plugin("testBanner", DelayArgs { delay_seconds, sound, volume })?;
         Ok(())
+    }
+    /// A banner's buzz and sound (`preview` false; an empty `path` just buzzes), as the ringer and
+    /// Do Not Disturb allow; or a preview of `path` at `volume` (0 to 1), which always plays.
+    pub fn play_sound(&self, path: &str, volume: f32, preview: bool) -> Result<bool> {
+        let r: Played = self.0.run_mobile_plugin("playSound", SoundArgs { path, volume, preview })?;
+        Ok(r.played)
+    }
+    /// Lets the player pick an audio file; returns a copy of it in the app's cache, or `None`
+    /// when they backed out.
+    pub fn pick_sound(&self) -> Result<Option<String>> {
+        let r: Picked = self.0.run_mobile_plugin("pickSound", ())?;
+        Ok(r.path)
     }
 }

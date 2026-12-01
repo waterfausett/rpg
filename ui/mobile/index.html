@@ -198,6 +198,20 @@
         <button class="ghost wide" id="test-banner" type="button">Test banner in 5 seconds</button>
       </section>
 
+      <section class="card" id="sounds-card">
+        <h3>Sounds</h3>
+        <p>Banners play a sound, picked like the desktop app's. They buzz too, like a notification: sound and buzz with the ringer on, just the buzz on vibrate, nothing on silent or Do Not Disturb. Over other apps, Android only lets sounds play in full with background sync <strong>Always on</strong>; otherwise it cuts them off after about a second.</p>
+        <div class="row">
+          <div><strong>Play sounds</strong><span class="state" id="sound-state"></span></div>
+          <label class="switch"><input type="checkbox" id="sound-toggle"><span></span></label>
+        </div>
+        <div class="row col">
+          <div class="spread"><strong>Volume</strong><span class="state" id="volume-value"></span></div>
+          <input type="range" id="volume" min="0" max="100" step="5" aria-label="Volume">
+        </div>
+        <div id="sound-slots"></div>
+      </section>
+
       <section class="card debug" id="debug" hidden>
         <h3>Debug</h3>
         <p>Writes a week of sample steps to Health Connect, then syncs. For emulators: on a real phone this adds fake steps to your health data.</p>

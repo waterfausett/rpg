@@ -11,7 +11,9 @@ pub mod settings;
 #[cfg(target_os = "android")]
 mod jni_bridge;
 
-use game::{Game, QuestsPage, Sheet, SyncReport};
+use game::{Game, QuestsPage, Sheet, SoundsView, SyncReport};
+use rpg_core::rules::Tier;
+use rpg_core::sound::SoundKey;
 use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{Manager, State};
@@ -173,9 +175,77 @@ async fn set_background_mode(app: tauri::AppHandle, mode: String) -> Result<(), 
     app.phone().set_background_mode(&mode).map_err(err)
 }
 
+/// A sample gold unlock, with the sound a gold unlock plays.
 #[tauri::command]
-async fn test_banner(app: tauri::AppHandle, delay_seconds: u32) -> Result<(), String> {
-    app.phone().test_banner(delay_seconds).map_err(err)
+async fn test_banner(app: tauri::AppHandle, state: State<'_, AppState>, delay_seconds: u32) -> Result<(), String> {
+    let (sound, volume) = {
+        let game = state.0.lock().map_err(err)?;
+        (game.sound(&SoundKey::Achievement { rule_id: String::new(), tier: Tier::Gold }), game.sounds_view().volume)
+    };
+    app.phone().test_banner(delay_seconds, sound.as_deref(), volume).map_err(err)
+}
+
+// ---- Sounds ----
+
+#[tauri::command]
+fn sounds(state: State<'_, AppState>) -> Result<SoundsView, String> {
+    Ok(state.0.lock().map_err(err)?.sounds_view())
+}
+
+#[tauri::command]
+fn set_sound_muted(state: State<'_, AppState>, muted: bool) -> Result<SoundsView, String> {
+    let mut game = state.0.lock().map_err(err)?;
+    game.set_config("sound.muted", serde_json::Value::Bool(muted)).map_err(err)?;
+    Ok(game.sounds_view())
+}
+
+#[tauri::command]
+fn set_sound_volume(state: State<'_, AppState>, volume: f64) -> Result<SoundsView, String> {
+    let mut game = state.0.lock().map_err(err)?;
+    game.set_config("sound.volume", serde_json::json!(volume)).map_err(err)?;
+    Ok(game.sounds_view())
+}
+
+/// Pick an audio file for `slot`, copy it into the sounds folder and pin it. Backing out of
+/// the picker changes nothing.
+#[tauri::command]
+async fn choose_sound(app: tauri::AppHandle, state: State<'_, AppState>, slot: String) -> Result<SoundsView, String> {
+    // The picker blocks until the player is done: don't hold the game meanwhile.
+    let picked = app.phone().pick_sound().map_err(err)?;
+    let mut game = state.0.lock().map_err(err)?;
+    if let Some(path) = picked {
+        let path = std::path::PathBuf::from(path);
+        let r = game.import_sound(&slot, &path);
+        let _ = std::fs::remove_file(&path);
+        r.map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(game.sounds_view())
+}
+
+#[tauri::command]
+fn clear_sound(state: State<'_, AppState>, slot: String) -> Result<SoundsView, String> {
+    let mut game = state.0.lock().map_err(err)?;
+    game.clear_sound(&slot).map_err(err)?;
+    Ok(game.sounds_view())
+}
+
+/// ▶: what the slot plays now, even when muted. Errors when it has nothing to play.
+#[tauri::command]
+async fn preview_sound(app: tauri::AppHandle, state: State<'_, AppState>, slot: String) -> Result<(), String> {
+    let (path, volume) = {
+        let game = state.0.lock().map_err(err)?;
+        (game.slot_sound(&slot).map_err(err)?, game.sounds_view().volume)
+    };
+    let path = path.ok_or("No sound for this yet: choose one.")?;
+    app.phone().play_sound(&path, volume, true).map_err(err)?;
+    Ok(())
+}
+
+/// An in-app banner's buzz and sound (from the sync report; none just buzzes), as the ringer
+/// and Do Not Disturb allow.
+#[tauri::command]
+async fn play_sound(app: tauri::AppHandle, path: Option<String>, volume: f32) -> Result<bool, String> {
+    app.phone().play_sound(path.as_deref().unwrap_or(""), volume, false).map_err(err)
 }
 
 #[tauri::command]
@@ -239,6 +309,13 @@ pub fn run() {
             request_notifications,
             set_background_mode,
             test_banner,
+            sounds,
+            set_sound_muted,
+            set_sound_volume,
+            choose_sound,
+            clear_sound,
+            preview_sound,
+            play_sound,
             is_debug,
             add_test_steps
         ])

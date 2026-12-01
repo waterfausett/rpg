@@ -8,6 +8,8 @@ pub mod paths;
 pub mod proc;
 pub mod rules;
 pub mod skills;
+pub mod sound;
+pub mod sound_slots;
 pub mod quests;
 pub mod filters;
 pub mod store;

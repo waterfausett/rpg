@@ -11,12 +11,20 @@ import androidx.core.app.NotificationManagerCompat
 /** Notification channels: unlocks (the banner fallback) and the always-on service's own. */
 object Notifications {
     const val UNLOCKS = "unlocks"
+    /** Unlocks that bring their own rpg sound: the channel stays quiet and rpg plays it. */
+    const val UNLOCKS_QUIET = "unlocks_quiet"
     const val SERVICE = "background"
     private var nextId = 1000
 
     fun ensureChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(UNLOCKS, "Achievement unlocks", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(
+            NotificationChannel(UNLOCKS_QUIET, "Achievement unlocks with rpg sounds", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Unlocks that play their rpg sound instead of the notification sound"
+                setSound(null, null)
+            },
+        )
         nm.createNotificationChannel(
             NotificationChannel(SERVICE, "Unlock watcher", NotificationManager.IMPORTANCE_MIN).apply {
                 description = "Shown while rpg waits to show banners the moment you unlock your phone"
@@ -32,15 +40,18 @@ object Notifications {
         return PendingIntent.getActivity(ctx, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    /** One notification per banner. False when notifications aren't allowed. */
+    /** One notification per banner, and the first banner's sound. False when notifications aren't allowed. */
     fun post(ctx: Context, banners: List<Banner>): Boolean {
         if (banners.isEmpty()) return true
         if (!allowed(ctx)) return false
         ensureChannels(ctx)
         val nm = NotificationManagerCompat.from(ctx)
+        // One sound and buzz for the batch (Sounds checks the ringer and Do Not Disturb).
+        banners.firstOrNull { it.sound.isNotEmpty() }?.let { Sounds.alert(ctx, it.sound, it.volume) }
         for (b in banners) {
             val body = listOf(b.text, if (b.xp > 0) "+%,d exp".format(b.xp) else "").filter { it.isNotEmpty() }.joinToString(" ")
-            val n = NotificationCompat.Builder(ctx, UNLOCKS)
+            // A banner with an rpg sound posts quietly; one without keeps the notification sound.
+            val n = NotificationCompat.Builder(ctx, if (b.sound.isNotEmpty()) UNLOCKS_QUIET else UNLOCKS)
                 .setSmallIcon(R.drawable.rpg_stat_icon)
                 .setContentTitle("${b.title} · ${b.tier.replaceFirstChar { it.uppercase() }}")
                 .setContentText(body)

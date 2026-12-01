@@ -49,7 +49,13 @@ impl<R: Runtime> Phone<R> {
     pub fn start_background(&self, _home: &str) -> Result<()> {
         Err(Error::Unsupported)
     }
-    pub fn test_banner(&self, _delay_seconds: u32) -> Result<()> {
+    pub fn test_banner(&self, _delay_seconds: u32, _sound: Option<&str>, _volume: f32) -> Result<()> {
+        Err(Error::Unsupported)
+    }
+    pub fn play_sound(&self, _path: &str, _volume: f32, _preview: bool) -> Result<bool> {
+        Err(Error::Unsupported)
+    }
+    pub fn pick_sound(&self) -> Result<Option<String>> {
         Err(Error::Unsupported)
     }
 }
