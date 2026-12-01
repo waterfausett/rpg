@@ -64,6 +64,9 @@ pub struct RawFilter {
     pub category_minutes: Option<BTreeMap<String, RawRange>>,
     pub calls: Option<RawRange>,
     pub call_minutes: Option<RawRange>,
+    pub sleep_minutes: Option<RawRange>,
+    pub bedtime: Option<RawRange>,
+    pub wake: Option<RawRange>,
     pub message_length: Option<RawRange>,
     pub open_sessions: Option<RawMin>,
     pub chain: Option<RawRange>,
@@ -237,6 +240,9 @@ impl TryFrom<RawFilter> for Filter {
                 ("last_use", r.last_use),
                 ("calls", r.calls),
                 ("call_minutes", r.call_minutes),
+                ("sleep_minutes", r.sleep_minutes),
+                ("bedtime", r.bedtime),
+                ("wake", r.wake),
             ]
             .into_iter()
             .filter_map(|(k, r)| Some((k, r?)))
@@ -534,7 +540,8 @@ impl Filter {
             self.message.is_some() || self.hash.is_some() || self.hash_palindrome.is_some() || self.message_length.is_some();
         let has = |k: &str| self.phone.iter().any(|(p, _)| *p == k);
         let screen = has("screen_minutes") || has("unlocks") || has("first_use") || has("last_use") || self.category_minutes.is_some();
-        let checks: [(&str, bool, &[EventKind]); 11] = [
+        let sleep = has("sleep_minutes") || has("bedtime") || has("wake");
+        let checks: [(&str, bool, &[EventKind]); 12] = [
             ("message/hash/message_length", commit_only, &[Commit]),
             ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
@@ -544,6 +551,7 @@ impl Filter {
             ("steps", self.steps.is_some(), &[StepsDaily]),
             ("screen_minutes/unlocks/first_use/last_use/category_minutes", screen, &[ScreenDaily]),
             ("calls/call_minutes", has("calls") || has("call_minutes"), &[CallsDaily]),
+            ("sleep_minutes/bedtime/wake", sleep, &[SleepDaily]),
             ("chain", self.chain.is_some(), &[QuestCompleted]),
             ("quest", self.quest.is_some(), &[QuestCompleted, QuestFailed]),
         ];
@@ -822,6 +830,17 @@ not = { files_any = ['tests/**', '*.test.*'] }";
         assert!(!calls.matches(&c(10), utc()));
         assert!(calls.kinds_ok(&[EventKind::CallsDaily]).is_ok());
         assert!(calls.kinds_ok(&[EventKind::ScreenDaily]).is_err());
+    }
+
+    #[test]
+    fn sleep_ranges() {
+        let night = |m, bed| ev(EventKind::SleepDaily, "2026-01-05T23:59:59Z", json!({"sleep_minutes": m, "bedtime": bed, "wake": 7.0}));
+        let f = filt("sleep_minutes = { min = 420 }\nbedtime = { max = 23.5 }");
+        assert!(f.matches(&night(450, 23.0), utc()));
+        assert!(!f.matches(&night(450, 24.5), utc()), "00:30 is 24.5");
+        assert!(!f.matches(&night(400, 22.0), utc()));
+        assert!(f.kinds_ok(&[EventKind::SleepDaily]).is_ok());
+        assert!(f.kinds_ok(&[EventKind::StepsDaily]).is_err());
     }
 
     #[test]

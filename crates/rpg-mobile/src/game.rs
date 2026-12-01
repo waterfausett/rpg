@@ -16,13 +16,13 @@ use rpg_core::xp;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
-use tauri_plugin_phone::{DailyData, DayCalls, DayScreen, DaySteps};
+use tauri_plugin_phone::{DailyData, DayCalls, DayScreen, DaySleep, DaySteps};
 
 use crate::quests::{self, ActiveQuest, OfferView};
 use crate::settings::{ScreenSummary, Settings};
 
 /// The event kinds the phone records.
-pub const PHONE_KINDS: [EventKind; 3] = [EventKind::StepsDaily, EventKind::ScreenDaily, EventKind::CallsDaily];
+pub const PHONE_KINDS: [EventKind; 4] = [EventKind::StepsDaily, EventKind::ScreenDaily, EventKind::CallsDaily, EventKind::SleepDaily];
 
 /// Phone starter achievements. The desktop's git and GitHub rules are not seeded here.
 static STARTER_RULES: Dir = include_dir!("$CARGO_MANIFEST_DIR/rules");
@@ -54,6 +54,8 @@ pub struct SyncReport {
     pub today_steps: u64,
     pub today_screen_minutes: Option<u64>,
     pub today_call_minutes: Option<u64>,
+    /// Last night's sleep, once it's in.
+    pub last_sleep_minutes: Option<u64>,
     /// A quest offered by this sync (from yesterday's record).
     pub offer: Option<OfferView>,
     /// Quests this sync finished.
@@ -202,6 +204,7 @@ impl Game {
             today_steps: data.steps.iter().find(|d| d.date == today).map_or(0, |d| d.steps),
             today_screen_minutes: data.screen.iter().find(|d| d.date == today).map(|d| self.settings.summarize(d).screen_minutes),
             today_call_minutes: data.calls.iter().find(|d| d.date == today).map(|d| d.call_minutes),
+            last_sleep_minutes: data.sleep.iter().find(|d| d.date == today).map(|d| d.sleep_minutes),
             ..SyncReport::default()
         };
         let mut events = Vec::new();
@@ -213,6 +216,10 @@ impl Game {
         }
         for d in data.calls.iter().filter(|d| d.date.as_str() < today) {
             events.push((d.date.clone(), calls_event(d)?));
+        }
+        // A night is over once it's in the data: last night's counts this morning.
+        for d in data.sleep.iter().filter(|d| d.date.as_str() <= today) {
+            events.push((d.date.clone(), sleep_event(d)?));
         }
         // Stable: same-day events keep the order above.
         events.sort_by(|a, b| a.0.cmp(&b.0));
@@ -435,6 +442,7 @@ fn local_offset(data: &DailyData) -> FixedOffset {
         data.steps.last().map(|d| (&d.date, d.offset_seconds)),
         data.screen.last().map(|d| (&d.date, d.offset_seconds)),
         data.calls.last().map(|d| (&d.date, d.offset_seconds)),
+        data.sleep.last().map(|d| (&d.date, d.offset_seconds)),
     ]
     .into_iter()
     .flatten()
@@ -490,6 +498,17 @@ fn screen_event(d: &DayScreen, s: &ScreenSummary) -> Result<(Event, FixedOffset)
         }
     }
     day_event(EventKind::ScreenDaily, Source::Phone, "screen", &d.date, d.offset_seconds, data)
+}
+
+/// Stage totals only when the source records stages.
+fn sleep_event(d: &DaySleep) -> Result<(Event, FixedOffset)> {
+    let mut data = object(serde_json::json!({ "sleep_minutes": d.sleep_minutes, "bedtime": d.bedtime, "wake": d.wake }));
+    for (k, v) in [("deep_minutes", d.deep_minutes), ("rem_minutes", d.rem_minutes)] {
+        if let Some(v) = v {
+            data.insert(k.into(), v.into());
+        }
+    }
+    day_event(EventKind::SleepDaily, Source::Health, "sleep", &d.date, d.offset_seconds, data)
 }
 
 fn calls_event(d: &DayCalls) -> Result<(Event, FixedOffset)> {
@@ -789,6 +808,39 @@ mod tests {
         assert_eq!(r.quests[0].status, "failed");
         let page = game.quests_page(day("2026-12-01")).unwrap();
         assert_eq!((page.completed, page.failed, page.active.is_none()), (0, 1, true));
+    }
+
+    fn night(date: &str, minutes: u64, bedtime: f64) -> DaySleep {
+        DaySleep { date: date.into(), offset_seconds: OFFSET, sleep_minutes: minutes, bedtime, wake: 7.0, deep_minutes: Some(60), rem_minutes: None }
+    }
+
+    #[test]
+    fn last_nights_sleep_counts_this_morning() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let data = DailyData {
+            today: "2026-11-30".into(),
+            sleep: (24..=30).map(|d| night(&format!("2026-11-{d}"), 450, 23.0)).collect(),
+            ..DailyData::default()
+        };
+        let r = game.record_at(&data).unwrap();
+        assert_eq!((r.new_days, r.last_sleep_minutes), (7, Some(450)), "this morning's night is in");
+        let names: Vec<&str> = r.unlocks.iter().map(|u| u.name.as_str()).collect();
+        assert!(names.iter().any(|n| n.starts_with("Well Rested")), "{names:?}");
+        let ev = game.store.event_data("sleep-2026-11-30").unwrap().unwrap();
+        assert_eq!((ev["deep_minutes"].as_u64(), ev.get("rem_minutes")), (Some(60), None));
+        assert_eq!(ach(&game.sheet().unwrap(), "well_rested").progress, Some(7));
+        assert_eq!(ach(&game.sheet().unwrap(), "early_to_bed").progress, Some(7));
+    }
+
+    #[test]
+    fn a_two_am_night_is_a_night_owl() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let data = DailyData { today: "2026-11-30".into(), sleep: vec![night("2026-11-30", 300, 26.5)], ..DailyData::default() };
+        let names: Vec<String> = game.record_at(&data).unwrap().unlocks.into_iter().map(|u| u.name).collect();
+        assert!(names.iter().any(|n| n.starts_with("Night Owl")), "{names:?}");
+        assert!(!names.iter().any(|n| n.starts_with("Well Rested")));
     }
 
     #[test]

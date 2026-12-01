@@ -18,16 +18,19 @@ object Sync {
 
     /** Something to read is granted (steps, usage access or the call log). */
     suspend fun anything(ctx: Context): Boolean =
-        Usage.allowed(ctx) || Calls.allowed(ctx) || Health.available(ctx) && Health.granted(ctx).contains(Health.READ)
+        Usage.allowed(ctx) || Calls.allowed(ctx) ||
+            Health.available(ctx) && Health.granted(ctx).let { it.contains(Health.READ) || it.contains(Health.SLEEP) }
 
     /**
-     * Steps, screen time and calls for the last [days] days, from whatever access is granted,
-     * as the JSON rpg-mobile's `DailyData` expects: `{today, steps, screen, calls}`.
+     * Steps, sleep, screen time and calls for the last [days] days, from whatever access is
+     * granted, as the JSON rpg-mobile's `DailyData` expects: `{today, steps, sleep, screen, calls}`.
      */
     suspend fun collect(ctx: Context, days: Int): JSONObject {
         val out = JSONObject().put("today", LocalDate.now(ZoneId.systemDefault()).toString())
-        if (Health.available(ctx) && Health.granted(ctx).contains(Health.READ)) {
-            out.put("steps", Health.dailySteps(ctx, days))
+        if (Health.available(ctx)) {
+            val granted = Health.granted(ctx)
+            if (granted.contains(Health.READ)) out.put("steps", Health.dailySteps(ctx, days))
+            if (granted.contains(Health.SLEEP)) out.put("sleep", Health.dailySleep(ctx, days))
         }
         withContext(Dispatchers.IO) {
             if (Usage.allowed(ctx)) out.put("screen", Usage.daily(ctx))

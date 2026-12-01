@@ -385,11 +385,13 @@ async function checkHealth() {
     $("health-btn").hidden = true;
   } else if (st.granted && !st.backgroundGranted) {
     setRow("health", false, "", "Allowed while rpg is open. Allow background access so it syncs while closed.", "Allow background");
+  } else if (st.granted && !st.sleepGranted) {
+    setRow("health", false, "", "Steps allowed. Allow sleep too for the sleep achievements.", "Allow sleep");
   } else {
-    setRow("health", st.granted, "Allowed. Daily step totals from Health Connect.", "Off. Reads daily step totals from Health Connect.", st.granted ? null : "Allow");
+    setRow("health", st.granted, "Allowed. Daily steps and sleep from Health Connect.", "Off. Reads daily steps and sleep from Health Connect.", st.granted ? null : "Allow");
   }
-  access.health = st.granted;
-  return st.granted;
+  access.health = st.granted || st.sleepGranted;
+  return st.granted || st.sleepGranted;
 }
 
 async function refreshAccess() {
@@ -621,6 +623,7 @@ function renderToday(r) {
   const more = [];
   if (r.today_screen_minutes != null) more.push(`${duration(r.today_screen_minutes)} on screen`);
   if (r.today_call_minutes != null) more.push(`${duration(r.today_call_minutes)} on calls`);
+  if (r.last_sleep_minutes != null) more.push(`${duration(r.last_sleep_minutes)} asleep last night`);
   $("today-more").textContent = more.join(" · ");
   $("today-more").hidden = !more.length;
 }

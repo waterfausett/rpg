@@ -12,8 +12,8 @@ class PermissionsRationaleActivity : Activity() {
         setContentView(TextView(this).apply {
             setPadding(pad, pad, pad, pad)
             textSize = 16f
-            text = "rpg reads your daily step totals from Health Connect to award exp and " +
-                "achievements. It only reads steps, and the numbers stay on this phone."
+            text = "rpg reads your daily step totals and sleep sessions from Health Connect to award exp " +
+                "and achievements. It reads nothing else, and the numbers stay on this phone."
         })
     }
 }

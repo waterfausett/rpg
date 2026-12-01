@@ -21,6 +21,8 @@ pub enum EventKind {
     ScreenDaily,
     /// One local day of phone calls from the call log, sent once the day is over.
     CallsDaily,
+    /// One night's sleep from Health Connect, dated the morning it ended.
+    SleepDaily,
 }
 
 impl EventKind {
@@ -39,6 +41,7 @@ impl EventKind {
             EventKind::StepsDaily => "steps_daily",
             EventKind::ScreenDaily => "screen_daily",
             EventKind::CallsDaily => "calls_daily",
+            EventKind::SleepDaily => "sleep_daily",
         }
     }
 

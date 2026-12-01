@@ -90,6 +90,7 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
         if (!available) {
             ret.put("granted", false)
             ret.put("backgroundGranted", false)
+            ret.put("sleepGranted", false)
             invoke.resolve(ret)
             return
         }
@@ -97,6 +98,7 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
             val granted = Health.granted(activity)
             ret.put("granted", granted.contains(Health.READ))
             ret.put("backgroundGranted", granted.contains(Health.BACKGROUND))
+            ret.put("sleepGranted", granted.contains(Health.SLEEP))
             invoke.resolve(ret)
         }
     }
@@ -114,10 +116,10 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
     fun healthResult(invoke: Invoke, result: ActivityResult) {
         val granted = healthContract.parseResult(result.resultCode, result.data)
         val ret = JSObject()
-        ret.put("granted", granted.contains(Health.READ))
+        ret.put("granted", granted.contains(Health.READ) || granted.contains(Health.SLEEP))
         invoke.resolve(ret)
         // Background sync starts as soon as there is something to read.
-        if (granted.contains(Health.READ)) runCatching { Background.apply(activity) }
+        if (granted.contains(Health.READ) || granted.contains(Health.SLEEP)) runCatching { Background.apply(activity) }
     }
 
     @Command

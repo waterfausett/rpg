@@ -50,6 +50,9 @@ pub struct Status {
     pub granted: bool,
     /// Health Connect lets this app read while it isn't on screen (needed by background sync).
     pub background_granted: bool,
+    /// Sleep sessions can be read.
+    #[serde(default)]
+    pub sleep_granted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,6 +102,24 @@ pub struct AppUse {
     pub last_use: f64,
 }
 
+/// One night's main sleep (its longest session), dated the morning it ended.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DaySleep {
+    /// The local date it ended.
+    pub date: String,
+    pub offset_seconds: i32,
+    /// Time asleep: the session minus its awake and out-of-bed stages.
+    pub sleep_minutes: u64,
+    /// When it began, in hours after the previous midnight (23:30 is 23.5, 00:30 is 24.5).
+    pub bedtime: f64,
+    /// When it ended, in hours after midnight.
+    pub wake: f64,
+    /// Only when the source records sleep stages.
+    pub deep_minutes: Option<u64>,
+    pub rem_minutes: Option<u64>,
+}
+
 /// One local day of phone calls, from the call log.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -129,6 +150,10 @@ pub struct DailyData {
     /// Every day in the range, oldest first, including days without calls.
     #[serde(default)]
     pub calls: Vec<DayCalls>,
+    /// Nights that have ended, by the morning they ended, oldest first (today's included once
+    /// you're up).
+    #[serde(default)]
+    pub sleep: Vec<DaySleep>,
 }
 
 /// An app used in the last week (from usage stats), for the settings screen.

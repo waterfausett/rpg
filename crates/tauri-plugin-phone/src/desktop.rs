@@ -11,7 +11,7 @@ pub struct Phone<R: Runtime>(#[allow(dead_code)] AppHandle<R>);
 
 impl<R: Runtime> Phone<R> {
     pub fn status(&self) -> Result<Status> {
-        Ok(Status { available: false, sdk_status: "unavailable".into(), granted: false, background_granted: false })
+        Ok(Status { available: false, sdk_status: "unavailable".into(), granted: false, background_granted: false, sleep_granted: false })
     }
     pub fn request_permission(&self) -> Result<Granted> {
         Err(Error::Unsupported)

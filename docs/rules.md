@@ -62,6 +62,7 @@ Unknown fields are a load error, so a typo is reported rather than silently igno
 | `quest_failed` | quest (internal) | `quest_id`, `tier`, `chain_lost` (the chain level that was lost) |
 | `steps_daily` | Health Connect (Android app) | `date` (`YYYY-MM-DD`, local), `steps`. One event per finished day; `ts` is the last second of that day |
 | `screen_daily` | usage access (Android app) | `date`, `screen_minutes` (an app in the foreground, the home screen not counted), `categories` (minutes per app category: the one each app declares, `social`, `game`, `video`, `audio`, `image`, `news`, `maps`, `productivity`, `accessibility` or `other`, unless the phone settings override it. The defaults put feeds like Reddit and YouTube in `scroll` and chat apps in `messaging`), and when known `unlocks`, `first_use` and `last_use` (hours after local midnight: `7.5` is 07:30). One per finished day, like `steps_daily`, for days the usage history fully covers |
+| `sleep_daily` | Health Connect (Android app) | `date` (the morning the night ended, local), `sleep_minutes` (time asleep: awake stages left out), `bedtime` (when it began, in hours after the previous midnight, so 23:30 is `23.5` and 00:30 is `24.5`), `wake` (hours after midnight), and with sleep stages `deep_minutes`, `rem_minutes`. The night's main sleep (its longest session), recorded once it has ended |
 | `calls_daily` | call log (Android app) | `date`, `calls` (calls that connected, either way), `call_minutes`, `missed`. One per finished day, days without calls included |
 
 Older events may lack newer fields. A filter on a missing field never matches.
@@ -99,6 +100,7 @@ A filter that can never match one of the rule's `trigger` kinds is a load error 
 | `screen_minutes`, `unlocks`, `first_use`, `last_use` | `{ min, max }` | `screen_daily` | that field is within the range. `first_use`/`last_use` are hours after midnight, so `last_use = { max = 23 }` is "nothing after 11 pm". A day without use has neither, so it never matches them |
 | `category_minutes` | table of `{ min, max }` by category | `screen_daily` | every listed category's minutes are within its range; a category with no use that day is 0 (`category_minutes = { social = { max = 30 } }`) |
 | `calls`, `call_minutes` | `{ min, max }` | `calls_daily` | that field is within the range |
+| `sleep_minutes`, `bedtime`, `wake` | `{ min, max }` | `sleep_daily` | that field is within the range (`bedtime = { max = 23 }` is "asleep by 11 pm") |
 | `chain` | `{ min, max }` | `quest_completed` | the chain level reached is within the range |
 | `quest` | list of globs | `quest_completed`, `quest_failed` | the quest id matches one of the globs |
 | `not` | a filter table | as its inner filters | the inner filter does **not** match. It takes the same fields as `filter` (`not = { files_any = ["tests/*"] }` is "touches no tests") and is checked against the trigger kinds the same way. An event missing a field the inner filter reads matches neither: "touches no tests" never matches an event without a file list. |

@@ -226,6 +226,8 @@ include = ['C:/work', 'octo/*']                # optional: only these count
 
 `crates/rpg-mobile` is a separate Android app on the same engine. It earns exp from your daily steps instead of dev work: it reads step totals from Health Connect, records one `steps_daily` event per finished day, and runs them through phone-only starter achievements (`crates/rpg-mobile/rules`). Today's steps show live but only count once the day is over. Each day is recorded once, reading up to 30 days back.
 
+With sleep access too, each night's main sleep (its longest session) becomes a `sleep_daily` event dated the morning it ended, so sleep achievements land when you wake up rather than at midnight: Well Rested (7h+ asleep), Early to Bed (asleep by 11 pm, as a streak) and Night Owl (asleep after 2 am).
+
 It can also track screen time and calls, each behind its own opt-in:
 
 - **Usage access** (a special setting, turned on under Settings › Usage access): one `screen_daily` event per day with screen minutes, unlocks, first and last use, and minutes per app category. Android keeps about a week of usage history, so that is as far back as it reaches; a day the history starts partway through isn't recorded.

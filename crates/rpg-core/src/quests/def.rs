@@ -103,6 +103,7 @@ fn default_label(kind: EventKind) -> &'static str {
         EventKind::StepsDaily => "Log a day of steps",
         EventKind::ScreenDaily => "Log a day of screen time",
         EventKind::CallsDaily => "Log a day of calls",
+        EventKind::SleepDaily => "Log a night of sleep",
     }
 }
 
