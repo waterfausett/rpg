@@ -101,7 +101,7 @@ object Sync {
         banners.size
     }
 
-    /** Finished quests, every unlock, the highest level reached, then a quest offer, from a `SyncReport`. */
+    /** Finished quests, every unlock, the highest level reached, Well Rested, then a quest offer, from a `SyncReport`. */
     fun banners(report: JSONObject): List<Banner> {
         val out = mutableListOf<Banner>()
         val volume = report.optDouble("volume", 0.8).toFloat()
@@ -122,6 +122,10 @@ object Sync {
         val levels = report.optJSONArray("level_ups")
         if (levels != null && levels.length() > 0) {
             out += Banner("level up", "Level ${levels.getInt(levels.length() - 1)}", "", 0, sound(report, "level_up_sound"), volume)
+        }
+        if (report.optBoolean("newly_rested")) {
+            val m = report.optDouble("well_rested", 1.25)
+            out += Banner("gold", "Well Rested", "A good night: ×${if (m % 1.0 == 0.0) m.toLong().toString() else m.toString()} exp today.", 0, "", volume)
         }
         report.optJSONObject("offer")?.let { o ->
             val hint = if (o.isNull("hint")) o.optString("text") else o.optString("hint")

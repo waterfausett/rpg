@@ -121,11 +121,28 @@ pub struct XpConfig {
     pub claude_session: u64,
     /// Per full 1000 steps in a `steps_daily` event.
     pub per_1000_steps: u64,
+    /// Per `call` of a minute or more.
+    pub per_call: u64,
+    /// A well-rested day's exp multiplier (see `rested`); 1.0 or less turns it off.
+    pub well_rested_multiplier: f64,
+    /// Minutes asleep that make the next day well rested.
+    pub well_rested_sleep_minutes: u64,
 }
 
 impl Default for XpConfig {
     fn default() -> Self {
-        Self { commit: 10, push: 25, pr_opened: 50, pr_merged: 100, review: 40, claude_session: 15, per_1000_steps: 1 }
+        Self {
+            commit: 10,
+            push: 25,
+            pr_opened: 50,
+            pr_merged: 100,
+            review: 40,
+            claude_session: 15,
+            per_1000_steps: 10,
+            per_call: 15,
+            well_rested_multiplier: 1.25,
+            well_rested_sleep_minutes: 420,
+        }
     }
 }
 

@@ -717,6 +717,7 @@ function renderToday(r) {
   if (r.today_screen_minutes != null) more.push(`${duration(r.today_screen_minutes)} on screen`);
   if (r.today_call_minutes != null) more.push(`${duration(r.today_call_minutes)} on calls`);
   if (r.last_sleep_minutes != null) more.push(`${duration(r.last_sleep_minutes)} asleep last night`);
+  if (r.well_rested) more.push(`Well Rested: ×${r.well_rested} exp today`);
   $("today-more").textContent = more.join(" · ");
   $("today-more").hidden = !more.length;
 }
@@ -738,6 +739,7 @@ async function sync() {
     const rest = r.unlocks.length - shown.length;
     if (rest > 0) enqueue({ tier: "gold", label: "and more", title: `+${rest} more unlocks`, text: "See Achievements." });
     for (const lvl of r.level_ups.slice(-1)) enqueue({ tier: "gold", label: "level up", title: `Level ${lvl}`, sound: r.level_up_sound, volume });
+    if (r.newly_rested) enqueue({ tier: "gold", label: "buff", title: "Well Rested", text: `A good night: ×${r.well_rested} exp today.` });
     if (r.offer) enqueue({ tier: r.offer.tier, label: "quest offered", title: r.offer.name, text: r.offer.hint || r.offer.text });
     if (r.new_days) $("today-note").textContent = `Recorded ${r.new_days} new day${r.new_days === 1 ? "" : "s"}, +${fmt(r.xp)} exp.`;
     await refreshSheet();

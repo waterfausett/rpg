@@ -168,6 +168,11 @@ pr_opened = 50
 pr_merged = 100
 review = 40
 claude_session = 15
+# Android app (see Exp on the phone)
+per_1000_steps = 10
+per_call = 15
+well_rested_multiplier = 1.25
+well_rested_sleep_minutes = 420
 
 [levels]            # cumulative XP to reach level n = round(base * (n-1)^exponent)
 base = 1000.0
@@ -225,6 +230,8 @@ include = ['C:/work', 'octo/*']                # optional: only these count
 ## Android app (experimental)
 
 `crates/rpg-mobile` is a separate Android app on the same engine. It earns exp from your daily steps instead of dev work: it reads step totals from Health Connect, records one `steps_daily` event per finished day, and runs them through phone-only starter achievements (`crates/rpg-mobile/rules`). Today's steps show live but only count once the day is over. Each day is recorded once, reading up to 30 days back. Starter rules and quests are copied into the app's config once; when an update changes one, a copy you haven't edited is updated to match (a fingerprint of what was written is kept in `data/seeded-phone-rules.txt`), and one you've edited or deleted is left alone.
+
+**Exp on the phone.** Most exp comes from achievements and quests. On their own, a finished day earns 10 exp per full 1,000 steps (`[xp] per_1000_steps`), and a call of a minute or more earns 15 (`[xp] per_call`). A good night makes the next day **Well Rested**: everything that day earns ×1.25 exp (`[xp] well_rested_multiplier`; 1.0 turns it off), the extra as its own "Well Rested" line. A good night is 7 hours asleep or more (`[xp] well_rested_sleep_minutes`) by a sleep tracker that writes to Health Connect. Without one (no sleep record in the last two weeks), it's a night with no phone use from 11 pm to 4 am. The day's first sync after the good night shows a Well Rested banner, and Today shows the multiplier.
 
 **Live events.** Not everything waits for midnight. These are sent as soon as a sync sees them (every 15 minutes, or at each unlock in Always on mode):
 

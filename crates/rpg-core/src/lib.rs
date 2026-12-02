@@ -17,6 +17,7 @@ pub mod xp;
 pub mod counters;
 pub mod enrich;
 pub mod records;
+pub mod rested;
 pub mod derive;
 pub mod engine;
 pub mod flavor;

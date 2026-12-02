@@ -9,8 +9,13 @@ pr_opened = 50
 pr_merged = 100
 review = 40
 claude_session = 15
-# Android app: exp per full 1000 steps in a day.
-per_1000_steps = 1
+# Android app: exp per full 1000 steps in a day, and per call of a minute or more.
+per_1000_steps = 10
+per_call = 15
+# Android app: after a good night, the day's exp is multiplied (1.0 turns it off). A good night
+# is this long asleep by a sleep tracker; without one, no phone use from 11 pm to 4 am.
+well_rested_multiplier = 1.25
+well_rested_sleep_minutes = 420
 
 [levels]
 base = 1000.0

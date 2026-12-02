@@ -2,13 +2,14 @@
 //! `steps_daily`, `screen_daily` and `calls_daily` event per finished day (each when its access
 //! is granted). No Tauri here, so it is tested on any platform.
 use anyhow::{Context, Result};
-use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveTime, TimeZone, Utc};
 use include_dir::{include_dir, Dir};
 use rpg_core::config::Config;
 use rpg_core::config_edit;
 use rpg_core::engine;
 use rpg_core::event::{Event, EventKind, Source};
 use rpg_core::paths::Paths;
+use rpg_core::rested;
 use rpg_core::rules::{self, Counter, Rule, Rules};
 use rpg_core::sound::{self, SoundKey};
 use rpg_core::sound_slots::{self, Slot};
@@ -72,6 +73,10 @@ pub struct SyncReport {
     pub today_call_minutes: Option<u64>,
     /// Last night's sleep, once it's in.
     pub last_sleep_minutes: Option<u64>,
+    /// Today's exp multiplier after a good night (see `rpg_core::rested`), and whether this
+    /// sync is what found the good night.
+    pub well_rested: Option<f64>,
+    pub newly_rested: bool,
     /// A quest offered by this sync (from yesterday's record).
     pub offer: Option<OfferView>,
     /// Quests this sync finished.
@@ -265,6 +270,8 @@ impl Game {
         for (ev, tz) in &so_far {
             self.break_quest(ev, now, *tz, &mut report)?;
         }
+        let tz_today = local_offset(data);
+        let rested_before = rested::multiplier(&self.store, &self.cfg, today_date, tz_today)?.is_some();
         let mut events = Vec::new();
         // Milestones first: today's as they're seen (now), a finished day's at its end, just
         // before its total.
@@ -300,8 +307,9 @@ impl Game {
         for d in data.sleep.iter().filter(|d| d.date.as_str() <= today) {
             events.push((d.date.clone(), sleep_event(d)?));
         }
-        // By time; stable, so a day's records keep the order above.
-        events.sort_by_key(|(_, (ev, _))| ev.ts);
+        // By time; stable, so a day's records keep the order above. A night's sleep goes first
+        // on its day (its record is stamped at the day's end), so the day's exp sees Well Rested.
+        events.sort_by_key(|(_, (ev, _))| if ev.kind == EventKind::SleepDaily { ev.ts - Duration::seconds(86_399) } else { ev.ts });
         let mut new_dates = BTreeSet::new();
         for (date, (ev, tz)) in events {
             if self.store.event_data(&ev.id)?.is_some() {
@@ -337,6 +345,8 @@ impl Game {
             }));
         }
         report.new_days = new_dates.len() as u32;
+        report.well_rested = rested::multiplier(&self.store, &self.cfg, today_date, tz_today)?;
+        report.newly_rested = report.well_rested.is_some() && !rested_before;
         if let Some((_, out, view)) = engine::expire_quest(&self.store, &self.rules, &self.cfg, now, local_offset(data))? {
             failed(&mut report, out, view);
         }
@@ -950,7 +960,7 @@ mod tests {
         };
         let r = game.record_at(&data).unwrap();
         assert_eq!((r.new_days, r.today_screen_minutes, r.today_call_minutes), (3, Some(600), Some(90)));
-        assert_eq!(r.xp, r.unlocks.iter().map(|u| u.xp).sum::<u64>(), "screen and call days earn no base exp");
+        assert_eq!(r.xp, r.unlocks.iter().map(|u| u.xp).sum::<u64>() + 2 * 15, "screen and call days earn no base exp; each call earns 15");
         let names: Vec<&str> = r.unlocks.iter().map(|u| u.name.as_str()).collect();
         assert!(names.iter().any(|n| n.starts_with("Touch Grass")), "three days under two hours: {names:?}");
         assert!(!names.iter().any(|n| n.starts_with("Eye Strain")), "today's 10 hours isn't recorded yet: {names:?}");
@@ -1384,6 +1394,25 @@ mod tests {
         assert_eq!((ev["deep_minutes"].as_u64(), ev.get("rem_minutes")), (Some(60), None));
         assert_eq!(ach(&game.sheet().unwrap(), "well_rested").progress, Some(7));
         assert_eq!(ach(&game.sheet().unwrap(), "early_to_bed").progress, Some(7));
+    }
+
+    #[test]
+    fn a_good_night_makes_today_well_rested_from_the_first_sync() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let data = DailyData {
+            today: "2026-11-30".into(),
+            steps: vec![DaySteps { date: "2026-11-30".into(), offset_seconds: OFFSET, steps: 10_500 }],
+            sleep: vec![sleep_night("2026-11-30", 450, 23.0)],
+            ..DailyData::default()
+        };
+        let r = game.record_at(&data).unwrap();
+        assert_eq!((r.well_rested, r.newly_rested), (Some(1.25), true));
+        // Today's milestones came after the sleep, so their exp has the bonus on top.
+        let paid: u64 = r.unlocks.iter().map(|u| u.xp).sum();
+        assert!(paid > 0 && r.xp > paid, "{} vs {paid}", r.xp);
+        let again = game.record_at(&data).unwrap();
+        assert_eq!((again.well_rested, again.newly_rested), (Some(1.25), false), "only the first sync announces it");
     }
 
     #[test]

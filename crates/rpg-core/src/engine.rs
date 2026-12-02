@@ -5,6 +5,7 @@ use crate::enrich::FileAge;
 use crate::event::{Event, EventKind};
 use crate::quests::{self, state::QuestView};
 use crate::records::{self, RecordBroken};
+use crate::rested;
 use crate::rules::{Announce, Counter, Rule, Rules, Tier};
 use crate::store::{NewUnlock, Store};
 use crate::xp::level_for;
@@ -118,11 +119,11 @@ pub fn base_label(kind: EventKind) -> Option<&'static str> {
         EventKind::ClaudeSessionEnd => Some("Claude session"),
         EventKind::QuestCompleted | EventKind::QuestFailed => None,
         EventKind::StepsDaily => Some("steps"),
+        EventKind::Call => Some("call"),
         EventKind::ScreenDaily
         | EventKind::CallsDaily
         | EventKind::SleepDaily
         | EventKind::StepsReached
-        | EventKind::Call
         | EventKind::PhoneBreak
         | EventKind::Morning
         | EventKind::Night => None,
@@ -139,6 +140,9 @@ fn base_xp(store: &Store, cfg: &Config, ev: &Event) -> Result<Option<(u64, &'sta
         EventKind::PrMerged => cfg.xp.pr_merged,
         EventKind::ReviewSubmitted => cfg.xp.review,
         EventKind::StepsDaily => ev.data["steps"].as_u64().unwrap_or(0) / 1000 * cfg.xp.per_1000_steps,
+        // A call under a minute (a pocket dial, a voicemail greeting) earns nothing.
+        EventKind::Call if ev.data["call_minutes"].as_u64().unwrap_or(0) >= 1 => cfg.xp.per_call,
+        EventKind::Call => 0,
         EventKind::ClaudeSessionStart
         | EventKind::QuestCompleted
         | EventKind::QuestFailed
@@ -146,7 +150,6 @@ fn base_xp(store: &Store, cfg: &Config, ev: &Event) -> Result<Option<(u64, &'sta
         | EventKind::CallsDaily
         | EventKind::SleepDaily
         | EventKind::StepsReached
-        | EventKind::Call
         | EventKind::PhoneBreak
         | EventKind::Morning
         | EventKind::Night => return Ok(None),
@@ -209,9 +212,27 @@ fn process_inner(
     if !ev.kind.is_quest() {
         quests::state::advance(store, rules, cfg, ev, tz, &mut out)?;
     }
+    well_rested(store, cfg, ev, tz, &mut out)?;
 
     finish(store, cfg, before, &mut out)?;
     Ok(out)
+}
+
+/// On a well-rested day (see [`rested`]), the extra exp on top of what `ev` earned.
+fn well_rested(store: &Store, cfg: &Config, ev: &Event, tz: FixedOffset, out: &mut Outcome) -> Result<()> {
+    let earned: u64 = out.xp_gains.iter().map(|g| g.amount).sum();
+    if earned == 0 {
+        return Ok(());
+    }
+    let Some(m) = rested::multiplier(store, cfg, ev.ts.with_timezone(&tz).date_naive(), tz)? else {
+        return Ok(());
+    };
+    let bonus = rested::bonus(earned, m);
+    if bonus > 0 {
+        store.add_xp(&ev.id, bonus, rested::LABEL, None, ev.ts)?;
+        out.xp_gains.push(XpGain { amount: bonus, label: rested::LABEL.to_string(), achievement: None });
+    }
+    Ok(())
 }
 
 /// Fail the active quest if its deadline is before `now`: mark it failed, reset the chain and
@@ -923,13 +944,51 @@ at = 2", 50)],
         };
         let day = |d: &str, steps: u64| mk(EventKind::StepsDaily, &format!("{d}T23:59:59Z"), serde_json::json!({"date": d, "steps": steps}));
         let o = run(&store, &rules, &day("2026-01-01", 12_345));
-        assert_eq!(o.xp_gains[0].amount, 12);
+        assert_eq!(o.xp_gains[0].amount, 120, "10 per full 1000");
         assert_eq!(o.xp_gains[0].label, "steps");
         assert!(o.unlocks.is_empty());
         let o = run(&store, &rules, &day("2026-01-02", 10_000));
         assert_eq!(o.unlocks.len(), 1, "two 10k days in a row");
         assert_eq!(o.unlocks[0].rule_id, "ten_k_streak");
         assert_eq!(base_label(EventKind::StepsDaily), Some("steps"));
+    }
+
+    #[test]
+    fn calls_of_a_minute_or_more_earn_xp() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = Rules::default();
+        let call = |id: &str, minutes: u64| {
+            let mut ev = mk(EventKind::Call, "2026-01-02T18:00:00Z", serde_json::json!({ "call_minutes": minutes }));
+            ev.id = id.into();
+            ev
+        };
+        let o = run(&store, &rules, &call("call-1", 4));
+        assert_eq!(o.xp_gains, vec![XpGain { amount: 15, label: "call".into(), achievement: None }]);
+        assert!(run(&store, &rules, &call("call-2", 0)).xp_gains.is_empty(), "under half a minute");
+    }
+
+    #[test]
+    fn a_well_rested_day_multiplies_its_exp() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = Rules {
+            list: vec![rule("walker", EventKind::StepsDaily, "filter = { steps = { min = 10000 } }", 100)],
+            ..Rules::default()
+        };
+        let mut night = mk(EventKind::Night, "2026-01-02T04:00:00Z", serde_json::json!({ "late_minutes": 0 }));
+        night.id = "night-2026-01-01".into();
+        assert!(run(&store, &rules, &night).xp_gains.is_empty(), "nothing to multiply");
+        let day = |d: &str| {
+            let mut ev = mk(EventKind::StepsDaily, &format!("{d}T23:59:59Z"), serde_json::json!({ "date": d, "steps": 12_000 }));
+            ev.id = format!("steps-{d}");
+            ev
+        };
+        // 120 for the steps and 100 for the achievement, then a quarter of that again.
+        let o = run(&store, &rules, &day("2026-01-02"));
+        assert_eq!(o.xp_gains.last().unwrap(), &XpGain { amount: 55, label: "Well Rested".into(), achievement: None });
+        assert_eq!(o.total_xp, 275);
+        // The next day had no good night: no bonus.
+        let o = run(&store, &rules, &day("2026-01-03"));
+        assert!(o.xp_gains.iter().all(|g| g.label != "Well Rested"));
     }
 
     #[test]
