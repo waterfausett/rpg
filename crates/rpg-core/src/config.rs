@@ -119,7 +119,8 @@ pub struct XpConfig {
     pub pr_merged: u64,
     pub review: u64,
     pub claude_session: u64,
-    /// Per full 1000 steps in a `steps_daily` event.
+    /// Per full 1000 steps: paid by each thousand's `steps_reached`, and by `steps_daily` for any
+    /// the day's thousands didn't pay.
     pub per_1000_steps: u64,
     /// Per `call` of a minute or more.
     pub per_call: u64,

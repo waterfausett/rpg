@@ -118,12 +118,11 @@ pub fn base_label(kind: EventKind) -> Option<&'static str> {
         EventKind::ClaudeSessionStart => None,
         EventKind::ClaudeSessionEnd => Some("Claude session"),
         EventKind::QuestCompleted | EventKind::QuestFailed => None,
-        EventKind::StepsDaily => Some("steps"),
+        EventKind::StepsDaily | EventKind::StepsReached => Some("steps"),
         EventKind::Call => Some("call"),
         EventKind::ScreenDaily
         | EventKind::CallsDaily
         | EventKind::SleepDaily
-        | EventKind::StepsReached
         | EventKind::PhoneBreak
         | EventKind::Morning
         | EventKind::Night => None,
@@ -139,7 +138,31 @@ fn base_xp(store: &Store, cfg: &Config, ev: &Event) -> Result<Option<(u64, &'sta
         EventKind::PrOpened => cfg.xp.pr_opened,
         EventKind::PrMerged => cfg.xp.pr_merged,
         EventKind::ReviewSubmitted => cfg.xp.review,
-        EventKind::StepsDaily => ev.data["steps"].as_u64().unwrap_or(0) / 1000 * cfg.xp.per_1000_steps,
+        EventKind::StepsDaily => {
+            // What the day's thousands (`steps_reached`) haven't paid already.
+            let full = ev.data["steps"].as_u64().unwrap_or(0) / 1000 * cfg.xp.per_1000_steps;
+            let mut paid = 0;
+            if let Some(date) = ev.data["date"].as_str() {
+                for r in store.events_with_field(&[EventKind::StepsReached], "date", date)? {
+                    paid += store.event_xp(&r.id, "steps")?;
+                }
+            }
+            full.saturating_sub(paid)
+        }
+        // Each thousand pays as it's reached, unless its day's total is already in (an older
+        // day read again).
+        EventKind::StepsReached => {
+            let steps = ev.data["steps"].as_u64().unwrap_or(0);
+            let day_in = match ev.data["date"].as_str() {
+                Some(date) => !store.events_with_field(&[EventKind::StepsDaily], "date", date)?.is_empty(),
+                None => true,
+            };
+            if steps == 0 || !steps.is_multiple_of(1000) || day_in {
+                0
+            } else {
+                cfg.xp.per_1000_steps
+            }
+        }
         // A call under a minute (a pocket dial, a voicemail greeting) earns nothing.
         EventKind::Call if ev.data["call_minutes"].as_u64().unwrap_or(0) >= 1 => cfg.xp.per_call,
         EventKind::Call => 0,
@@ -149,7 +172,6 @@ fn base_xp(store: &Store, cfg: &Config, ev: &Event) -> Result<Option<(u64, &'sta
         | EventKind::ScreenDaily
         | EventKind::CallsDaily
         | EventKind::SleepDaily
-        | EventKind::StepsReached
         | EventKind::PhoneBreak
         | EventKind::Morning
         | EventKind::Night => return Ok(None),
@@ -951,6 +973,31 @@ at = 2", 50)],
         assert_eq!(o.unlocks.len(), 1, "two 10k days in a row");
         assert_eq!(o.unlocks[0].rule_id, "ten_k_streak");
         assert_eq!(base_label(EventKind::StepsDaily), Some("steps"));
+    }
+
+    #[test]
+    fn steps_pay_as_each_thousand_is_reached() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = Rules::default();
+        let reached = |d: &str, steps: u64| {
+            let mut ev = mk(EventKind::StepsReached, &format!("{d}T15:00:00Z"), serde_json::json!({ "date": d, "steps": steps }));
+            ev.id = format!("reached-{d}-{steps}");
+            ev
+        };
+        let total = |d: &str, steps: u64| {
+            let mut ev = mk(EventKind::StepsDaily, &format!("{d}T23:59:59Z"), serde_json::json!({ "date": d, "steps": steps }));
+            ev.id = format!("steps-{d}");
+            ev
+        };
+        assert_eq!(run(&store, &rules, &reached("2026-01-02", 1_000)).xp_gains[0].amount, 10);
+        assert!(run(&store, &rules, &reached("2026-01-02", 7_500)).xp_gains.is_empty(), "not a thousand");
+        run(&store, &rules, &reached("2026-01-02", 2_000));
+        // The day's total pays only the rest: 3,400 steps is 30, 20 of it paid.
+        assert_eq!(run(&store, &rules, &total("2026-01-02", 3_400)).xp_gains[0].amount, 10);
+        assert_eq!(store.total_xp().unwrap(), 30);
+        // A day already totalled, read again, doesn't pay twice.
+        assert!(run(&store, &rules, &reached("2026-01-02", 3_000)).xp_gains.is_empty());
+        assert_eq!(base_label(EventKind::StepsReached), Some("steps"));
     }
 
     #[test]

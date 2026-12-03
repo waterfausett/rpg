@@ -38,7 +38,8 @@ pub const PHONE_KINDS: [EventKind; 9] = [
     EventKind::Morning,
     EventKind::Night,
 ];
-/// Step milestones that send a `steps_reached` event.
+/// Step milestones that send a `steps_reached` event, besides every full thousand (which is how
+/// step exp accrues during the day).
 pub const STEP_MILESTONES: [u64; 8] = [5_000, 7_500, 10_000, 12_500, 15_000, 20_000, 25_000, 30_000];
 
 /// Phone starter achievements. The desktop's git and GitHub rules are not seeded here.
@@ -276,7 +277,9 @@ impl Game {
         // Milestones first: today's as they're seen (now), a finished day's at its end, just
         // before its total.
         for d in &data.steps {
-            for &m in STEP_MILESTONES.iter().filter(|&&m| d.steps >= m) {
+            let thousands = (1..=d.steps / 1000).map(|k| k * 1000);
+            let marks: BTreeSet<u64> = thousands.chain(STEP_MILESTONES.iter().copied().filter(|&m| d.steps >= m)).collect();
+            for m in marks {
                 let ts = if d.date.as_str() == today { now } else { day_end(&d.date, d.offset_seconds)? };
                 let data = object(serde_json::json!({ "steps": m }));
                 events.push((d.date.clone(), live_event(EventKind::StepsReached, Source::Health, format!("reached-{}-{m}", d.date), &d.date, d.offset_seconds, ts, data)?));
@@ -1206,13 +1209,21 @@ mod tests {
         let ev = game.store.events_of(&[EventKind::StepsReached], None).unwrap();
         let mut got: Vec<u64> = ev.iter().map(|e| e.data["steps"].as_u64().unwrap()).collect();
         got.sort();
-        assert_eq!(got, vec![5_000, 7_500, 10_000]);
+        assert_eq!(got, vec![1_000, 2_000, 3_000, 4_000, 5_000, 6_000, 7_000, 7_500, 8_000, 9_000, 10_000]);
         assert!(ev.iter().all(|e| e.ts == now));
+        let step_xp = || {
+            let ev = game.store.events_of(&[EventKind::StepsReached, EventKind::StepsDaily], None).unwrap();
+            ev.iter().map(|e| game.store.event_xp(&e.id, "steps").unwrap()).sum::<u64>()
+        };
+        assert_eq!(step_xp(), 100, "10 a thousand, as they're walked");
         // Later the same day, and after midnight: nothing twice, and the day's total still lands.
         let r = game.record_with(&steps("2026-11-30", &[("2026-11-30", 12_600)]), now, &mut || 1.0).unwrap();
         assert!(r.unlocks.iter().all(|u| !u.name.starts_with("Ten Thousand Club")));
         game.record_at(&steps("2026-12-01", &[("2026-11-30", 13_000)])).unwrap();
-        assert_eq!(game.store.events_of(&[EventKind::StepsReached], None).unwrap().len(), 4, "5k, 7.5k, 10k, 12.5k");
+        assert_eq!(step_xp(), 130, "12k paid during the day, the 13th once read after midnight");
+        let milestones = game.store.events_of(&[EventKind::StepsReached], None).unwrap();
+        assert_eq!(milestones.iter().filter(|e| !e.data["steps"].as_u64().unwrap().is_multiple_of(1000)).count(), 2, "7.5k, 12.5k");
+        assert_eq!(milestones.len(), 15, "13 thousands, 7.5k and 12.5k");
         let sheet = game.sheet().unwrap();
         assert_eq!(ach(&sheet, "ten_thousand_club").progress, Some(1));
         assert_eq!(ach(&sheet, "forced_march").progress, Some(1));

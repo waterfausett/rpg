@@ -503,6 +503,16 @@ impl Store {
         Ok(())
     }
 
+    /// The exp `event_id` earned under ledger reason `reason`.
+    pub fn event_xp(&self, event_id: &str, reason: &str) -> Result<u64> {
+        let n: i64 = self.conn().query_row(
+            "SELECT COALESCE(SUM(amount),0) FROM xp_ledger WHERE event_id=?1 AND reason=?2",
+            params![event_id, reason],
+            |r| r.get(0),
+        )?;
+        Ok(n.max(0) as u64)
+    }
+
     pub fn total_xp(&self) -> Result<u64> {
         let n: i64 = self.conn().query_row("SELECT COALESCE(SUM(amount),0) FROM xp_ledger", [], |r| r.get(0))?;
         Ok(n.max(0) as u64)
