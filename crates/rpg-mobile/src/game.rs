@@ -782,7 +782,7 @@ fn millis(ms: i64) -> Result<DateTime<Utc>> {
 }
 
 fn call_event(c: &CallEnded) -> Result<(Event, FixedOffset)> {
-    let data = object(serde_json::json!({ "call_minutes": (c.seconds + 30) / 60, "direction": c.direction }));
+    let data = object(serde_json::json!({ "call_minutes": (c.seconds + 30) / 60, "call_seconds": c.seconds, "direction": c.direction }));
     live_event(EventKind::Call, Source::Phone, format!("call-{}", c.id), &c.date, c.offset_seconds, millis(c.end_millis)?, data)
 }
 
@@ -1496,6 +1496,34 @@ mod tests {
         assert_eq!(ach(&sheet, "picture_a_day").progress, Some(3));
         // Read again: nothing is recorded or paid twice.
         assert_eq!(game.record_at(&data).unwrap().xp, 0);
+    }
+
+    #[test]
+    fn the_joke_achievements_unlock() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        // UTC-8: 03:30 local is 11:30Z, 23:59:30 local is 07:59:30Z the next day.
+        let mut shots: Vec<PhotoTaken> = ["2026-11-28T11:30:00Z", "2026-11-29T07:59:30Z"].map(photo).into();
+        shots.extend((0..50).map(|i| photo(&format!("2026-11-29T{:02}:{:02}:00Z", 18 + i / 20, (i % 20) * 3))));
+        let mut missed = calls("2026-11-28", 1, 0);
+        missed.missed = 5;
+        let data = DailyData {
+            today: "2026-11-30".into(),
+            steps: vec![DaySteps { date: "2026-11-28".into(), offset_seconds: OFFSET, steps: 1_337 }, DaySteps { date: "2026-11-29".into(), offset_seconds: OFFSET, steps: 10_000 }],
+            calls: vec![missed],
+            call_log: vec![call("1", "2026-11-28T18:00:00Z", 6)],
+            photos: photo_days(&["2026-11-28", "2026-11-29", "2026-11-30"]),
+            photo_log: shots,
+            ..DailyData::default()
+        };
+        let r = game.record_at(&data).unwrap();
+        let names: Vec<&str> = r.unlocks.iter().map(|u| u.name.as_str()).collect();
+        for want in ["Pocket Dial", "1337 Steps", "Exactly Ten Thousand", "Witching Hour", "Photo Finish", "Paparazzi", "Bueller?"] {
+            assert!(names.iter().any(|n| n.starts_with(want)), "{want}: {names:?}");
+        }
+        // A ten-minute call isn't a pocket dial.
+        let longer = DailyData { call_log: vec![call("2", "2026-11-30T18:00:00Z", 600)], ..DailyData { today: "2026-11-30".into(), ..DailyData::default() } };
+        assert!(!game.record_at(&longer).unwrap().unlocks.iter().any(|u| u.name.starts_with("Pocket Dial")));
     }
 
     #[test]

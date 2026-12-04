@@ -1,0 +1,10 @@
+id = "pocket_dial"
+name = "Pocket Dial"
+tier = "bronze"
+trigger = ["call"]
+filter = { call_seconds = { max = 9 } }
+counter = { type = "each" }
+repeatable = true
+cooldown_hours = 168
+hint = "A call so short it barely happened."
+fallback = "A call that connected and ended in under ten seconds. Either a pocket, a panic, or the shortest conversation ever had."

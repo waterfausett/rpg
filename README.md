@@ -257,6 +257,8 @@ It can also track screen time, calls and photos, each behind its own opt-in:
 
 Only daily totals are stored: no app names, phone numbers, contacts or photos.
 
+A few phone achievements are jokes, unlocked by odd moments rather than effort: Pocket Dial (a call under 10 seconds), 1337 Steps and Exactly Ten Thousand (a day that ends on that exact count), Witching Hour (a photo between 3 and 4 am), Photo Finish (a photo at 11:59 pm), Paparazzi (50 shots in a day), Bueller? (5 missed calls in a day) and Compulsive Checker (200 unlocks in a day).
+
 Phone settings live in `config/phone.toml` in the app's data folder (written with defaults on first run, from `crates/rpg-mobile/phone.default.toml`):
 
 - `ignore`: apps whose time isn't screen time. Defaults: the Pixel Stand charging screen and Android Auto.

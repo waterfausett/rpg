@@ -64,6 +64,8 @@ pub struct RawFilter {
     pub category_minutes: Option<BTreeMap<String, RawRange>>,
     pub calls: Option<RawRange>,
     pub call_minutes: Option<RawRange>,
+    pub call_seconds: Option<RawRange>,
+    pub missed: Option<RawRange>,
     pub sleep_minutes: Option<RawRange>,
     pub bedtime: Option<RawRange>,
     pub wake: Option<RawRange>,
@@ -244,6 +246,8 @@ impl TryFrom<RawFilter> for Filter {
                 ("last_use", r.last_use),
                 ("calls", r.calls),
                 ("call_minutes", r.call_minutes),
+                ("call_seconds", r.call_seconds),
+                ("missed", r.missed),
                 ("sleep_minutes", r.sleep_minutes),
                 ("bedtime", r.bedtime),
                 ("wake", r.wake),
@@ -561,7 +565,7 @@ impl Filter {
         let has = |k: &str| self.phone.iter().any(|(p, _)| *p == k);
         let screen = has("screen_minutes") || has("unlocks") || has("first_use") || self.category_minutes.is_some();
         let sleep = has("sleep_minutes") || has("bedtime") || has("wake");
-        let checks: [(&str, bool, &[EventKind]); 18] = [
+        let checks: [(&str, bool, &[EventKind]); 20] = [
             ("message/hash/message_length", commit_only, &[Commit]),
             ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
@@ -574,6 +578,8 @@ impl Filter {
             ("late_minutes", has("late_minutes"), &[Night]),
             ("calls", has("calls"), &[CallsDaily]),
             ("call_minutes", has("call_minutes"), &[CallsDaily, Call]),
+            ("call_seconds", has("call_seconds"), &[Call]),
+            ("missed", has("missed"), &[CallsDaily]),
             ("break_minutes", has("break_minutes"), &[PhoneBreak]),
             ("first_pickup", has("first_pickup"), &[Morning]),
             ("photos", has("photos"), &[PhotosDaily]),
