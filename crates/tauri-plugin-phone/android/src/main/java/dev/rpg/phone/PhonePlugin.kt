@@ -67,6 +67,10 @@ class SoundArgs {
     permissions = [
         Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = "notifications"),
         Permission(strings = [Manifest.permission.READ_CALL_LOG], alias = "callLog"),
+        // Photos: one alias per Android version's permission (see Photos.alias).
+        Permission(strings = [Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED], alias = "photos"),
+        Permission(strings = [Manifest.permission.READ_MEDIA_IMAGES], alias = "photos13"),
+        Permission(strings = [Manifest.permission.READ_EXTERNAL_STORAGE], alias = "storage"),
     ],
 )
 class PhonePlugin(private val activity: Activity) : Plugin(activity) {
@@ -147,6 +151,8 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
         val ret = JSObject()
         ret.put("usage", Usage.allowed(activity))
         ret.put("callLog", Calls.allowed(activity))
+        ret.put("photos", Photos.allowed(activity))
+        ret.put("photosPartial", Photos.partial(activity))
         invoke.resolve(ret)
     }
 
@@ -190,6 +196,23 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
         ret.put("granted", Calls.allowed(activity))
         invoke.resolve(ret)
         if (Calls.allowed(activity)) runCatching { Background.apply(activity) }
+    }
+
+    @Command
+    fun requestPhotos(invoke: Invoke) {
+        if (Photos.allowed(activity)) {
+            photosResult(invoke)
+            return
+        }
+        requestPermissionForAlias(Photos.alias, invoke, "photosResult")
+    }
+
+    @PermissionCallback
+    fun photosResult(invoke: Invoke) {
+        val ret = JSObject()
+        ret.put("granted", Photos.allowed(activity))
+        invoke.resolve(ret)
+        if (Photos.allowed(activity)) runCatching { Background.apply(activity) }
     }
 
     @Command

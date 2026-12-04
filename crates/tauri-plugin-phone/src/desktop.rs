@@ -23,12 +23,15 @@ impl<R: Runtime> Phone<R> {
         Err(Error::Unsupported)
     }
     pub fn access_status(&self) -> Result<AccessStatus> {
-        Ok(AccessStatus { usage: false, call_log: false })
+        Ok(AccessStatus { usage: false, call_log: false, photos: false, photos_partial: false })
     }
     pub fn request_usage(&self) -> Result<Granted> {
         Err(Error::Unsupported)
     }
     pub fn request_call_log(&self) -> Result<Granted> {
+        Err(Error::Unsupported)
+    }
+    pub fn request_photos(&self) -> Result<Granted> {
         Err(Error::Unsupported)
     }
     pub fn insert_test_steps(&self, _date: &str, _steps: u64) -> Result<()> {

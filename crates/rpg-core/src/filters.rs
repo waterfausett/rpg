@@ -70,6 +70,7 @@ pub struct RawFilter {
     pub break_minutes: Option<RawRange>,
     pub first_pickup: Option<RawRange>,
     pub late_minutes: Option<RawRange>,
+    pub photos: Option<RawRange>,
     pub message_length: Option<RawRange>,
     pub open_sessions: Option<RawMin>,
     pub chain: Option<RawRange>,
@@ -249,6 +250,7 @@ impl TryFrom<RawFilter> for Filter {
                 ("break_minutes", r.break_minutes),
                 ("first_pickup", r.first_pickup),
                 ("late_minutes", r.late_minutes),
+                ("photos", r.photos),
             ]
             .into_iter()
             .filter_map(|(k, r)| Some((k, r?)))
@@ -559,7 +561,7 @@ impl Filter {
         let has = |k: &str| self.phone.iter().any(|(p, _)| *p == k);
         let screen = has("screen_minutes") || has("unlocks") || has("first_use") || self.category_minutes.is_some();
         let sleep = has("sleep_minutes") || has("bedtime") || has("wake");
-        let checks: [(&str, bool, &[EventKind]); 17] = [
+        let checks: [(&str, bool, &[EventKind]); 18] = [
             ("message/hash/message_length", commit_only, &[Commit]),
             ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
@@ -574,6 +576,7 @@ impl Filter {
             ("call_minutes", has("call_minutes"), &[CallsDaily, Call]),
             ("break_minutes", has("break_minutes"), &[PhoneBreak]),
             ("first_pickup", has("first_pickup"), &[Morning]),
+            ("photos", has("photos"), &[PhotosDaily]),
             ("sleep_minutes/bedtime/wake", sleep, &[SleepDaily]),
             ("chain", self.chain.is_some(), &[QuestCompleted]),
             ("quest", self.quest.is_some(), &[QuestCompleted, QuestFailed]),
@@ -873,6 +876,10 @@ not = { files_any = ['tests/**', '*.test.*'] }";
         assert!(night.matches(&n(0), utc()) && !night.matches(&n(1), utc()));
         assert!(night.kinds_ok(&[EventKind::Night]).is_ok() && night.kinds_ok(&[EventKind::ScreenDaily]).is_err());
         assert!(filt("last_use = { max = 22.5 }").kinds_ok(&[EventKind::Night, EventKind::ScreenDaily]).is_ok());
+        let photos = filt("photos = { min = 1 }");
+        let p = |n| ev(EventKind::PhotosDaily, "2026-01-05T23:59:59Z", json!({"photos": n}));
+        assert!(photos.matches(&p(3), utc()) && !photos.matches(&p(0), utc()));
+        assert!(photos.kinds_ok(&[EventKind::PhotosDaily]).is_ok() && photos.kinds_ok(&[EventKind::Photo]).is_err());
     }
 
     #[test]

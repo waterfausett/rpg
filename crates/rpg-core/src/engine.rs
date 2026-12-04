@@ -120,12 +120,14 @@ pub fn base_label(kind: EventKind) -> Option<&'static str> {
         EventKind::QuestCompleted | EventKind::QuestFailed => None,
         EventKind::StepsDaily | EventKind::StepsReached => Some("steps"),
         EventKind::Call => Some("call"),
+        EventKind::Photo => Some("photo"),
         EventKind::ScreenDaily
         | EventKind::CallsDaily
         | EventKind::SleepDaily
         | EventKind::PhoneBreak
         | EventKind::Morning
-        | EventKind::Night => None,
+        | EventKind::Night
+        | EventKind::PhotosDaily => None,
     }
 }
 
@@ -166,6 +168,8 @@ fn base_xp(store: &Store, cfg: &Config, ev: &Event) -> Result<Option<(u64, &'sta
         // A call under a minute (a pocket dial, a voicemail greeting) earns nothing.
         EventKind::Call if ev.data["call_minutes"].as_u64().unwrap_or(0) >= 1 => cfg.xp.per_call,
         EventKind::Call => 0,
+        // A burst is already one `photo` (rpg-mobile groups them into shots).
+        EventKind::Photo => cfg.xp.per_photo,
         EventKind::ClaudeSessionStart
         | EventKind::QuestCompleted
         | EventKind::QuestFailed
@@ -174,7 +178,8 @@ fn base_xp(store: &Store, cfg: &Config, ev: &Event) -> Result<Option<(u64, &'sta
         | EventKind::SleepDaily
         | EventKind::PhoneBreak
         | EventKind::Morning
-        | EventKind::Night => return Ok(None),
+        | EventKind::Night
+        | EventKind::PhotosDaily => return Ok(None),
         EventKind::ClaudeSessionEnd => {
             let has_start = match ev.data["session_id"].as_str() {
                 Some(id) => store.find_session_start(id)?.is_some(),

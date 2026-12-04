@@ -1,6 +1,6 @@
 //! The phone's game: rpg-core's store, rules and config under the app's data folder, fed one
-//! `steps_daily`, `screen_daily` and `calls_daily` event per finished day (each when its access
-//! is granted). No Tauri here, so it is tested on any platform.
+//! `steps_daily`, `screen_daily`, `calls_daily`, `sleep_daily` and `photos_daily` event per
+//! finished day (each when its access is granted), and live events as things happen. No Tauri here, so it is tested on any platform.
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveTime, TimeZone, Utc};
 use include_dir::{include_dir, Dir};
@@ -19,28 +19,35 @@ use rpg_core::xp;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
-use tauri_plugin_phone::{CallEnded, DailyData, DayCalls, DayScreen, DaySleep, DaySteps, Morning, NightUse, PhoneBreak};
+use tauri_plugin_phone::{CallEnded, DailyData, DayCalls, DayPhotos, DayScreen, DaySleep, DaySteps, Morning, NightUse, PhoneBreak, PhotoTaken};
 
 use crate::quests::{self, ActiveQuest, OfferView};
 use crate::settings::{ScreenSummary, Settings};
 
 /// The phone's daily records.
-pub const DAILY_KINDS: [EventKind; 4] = [EventKind::StepsDaily, EventKind::ScreenDaily, EventKind::CallsDaily, EventKind::SleepDaily];
+pub const DAILY_KINDS: [EventKind; 5] =
+    [EventKind::StepsDaily, EventKind::ScreenDaily, EventKind::CallsDaily, EventKind::SleepDaily, EventKind::PhotosDaily];
 /// Everything the phone records: the daily records, and the ones sent as they happen.
-pub const PHONE_KINDS: [EventKind; 9] = [
+pub const PHONE_KINDS: [EventKind; 11] = [
     EventKind::StepsDaily,
     EventKind::ScreenDaily,
     EventKind::CallsDaily,
     EventKind::SleepDaily,
+    EventKind::PhotosDaily,
     EventKind::StepsReached,
     EventKind::Call,
     EventKind::PhoneBreak,
     EventKind::Morning,
     EventKind::Night,
+    EventKind::Photo,
 ];
 /// Step milestones that send a `steps_reached` event, besides every full thousand (which is how
 /// step exp accrues during the day).
 pub const STEP_MILESTONES: [u64; 8] = [5_000, 7_500, 10_000, 12_500, 15_000, 20_000, 25_000, 30_000];
+
+/// Photos taken within this long of the one before are one shot: a burst, a run of taps at the
+/// same thing, or RAW and JPEG files saved together.
+pub const SHOT_GAP_MS: i64 = 2_000;
 
 /// Phone starter achievements. The desktop's git and GitHub rules are not seeded here.
 static STARTER_RULES: Dir = include_dir!("$CARGO_MANIFEST_DIR/rules");
@@ -72,6 +79,8 @@ pub struct SyncReport {
     pub today_steps: u64,
     pub today_screen_minutes: Option<u64>,
     pub today_call_minutes: Option<u64>,
+    /// Camera photos taken today, with photo access.
+    pub today_photos: Option<u64>,
     /// Last night's sleep, once it's in.
     pub last_sleep_minutes: Option<u64>,
     /// Today's exp multiplier after a good night (see `rpg_core::rested`), and whether this
@@ -250,6 +259,7 @@ impl Game {
     /// [`Game::record`] with the quest dice supplied.
     pub fn record_with(&self, data: &DailyData, now: DateTime<Utc>, roll: &mut dyn FnMut() -> f64) -> Result<SyncReport> {
         let today = data.today.as_str();
+        let shots = shots(&data.photo_log);
         let today_date = NaiveDate::parse_from_str(today, "%Y-%m-%d").with_context(|| format!("bad date {today}"))?;
         // An offer from an earlier day that was never answered counts as passed.
         quests::current_offer(&self.store, &self.rules, &self.cfg, today_date)?;
@@ -257,6 +267,7 @@ impl Game {
             today_steps: data.steps.iter().find(|d| d.date == today).map_or(0, |d| d.steps),
             today_screen_minutes: data.screen.iter().find(|d| d.date == today).map(|d| self.settings.summarize(d).screen_minutes),
             today_call_minutes: data.calls.iter().find(|d| d.date == today).map(|d| d.call_minutes),
+            today_photos: data.photos.iter().any(|d| d.date == today).then(|| shots_on(&shots, today)),
             last_sleep_minutes: data.sleep.iter().find(|d| d.date == today).map(|d| d.sleep_minutes),
             ..SyncReport::default()
         };
@@ -291,6 +302,9 @@ impl Game {
         for c in &data.call_log {
             events.push((c.date.clone(), call_event(c)?));
         }
+        for p in &shots {
+            events.push((p.date.clone(), photo_event(p)?));
+        }
         for b in &data.breaks {
             events.push((b.date.clone(), break_event(b)?));
         }
@@ -305,6 +319,9 @@ impl Game {
         }
         for d in data.calls.iter().filter(|d| d.date.as_str() < today) {
             events.push((d.date.clone(), calls_event(d)?));
+        }
+        for d in data.photos.iter().filter(|d| d.date.as_str() < today) {
+            events.push((d.date.clone(), photos_event(d, shots_on(&shots, &d.date))?));
         }
         // A night is over once it's in the data: last night's counts this morning.
         for d in data.sleep.iter().filter(|d| d.date.as_str() <= today) {
@@ -667,6 +684,7 @@ fn local_offset(data: &DailyData) -> FixedOffset {
         data.steps.last().map(|d| (&d.date, d.offset_seconds)),
         data.screen.last().map(|d| (&d.date, d.offset_seconds)),
         data.calls.last().map(|d| (&d.date, d.offset_seconds)),
+        data.photos.last().map(|d| (&d.date, d.offset_seconds)),
         data.sleep.last().map(|d| (&d.date, d.offset_seconds)),
     ]
     .into_iter()
@@ -768,6 +786,37 @@ fn call_event(c: &CallEnded) -> Result<(Event, FixedOffset)> {
     live_event(EventKind::Call, Source::Phone, format!("call-{}", c.id), &c.date, c.offset_seconds, millis(c.end_millis)?, data)
 }
 
+/// The photo log as shots, oldest first: each the first photo of a run in which every photo was
+/// taken within [`SHOT_GAP_MS`] of the one before. So holding the shutter is one shot however
+/// long it lasts, and a shot keeps its first photo's id.
+fn shots(log: &[PhotoTaken]) -> Vec<&PhotoTaken> {
+    let mut log: Vec<&PhotoTaken> = log.iter().collect();
+    log.sort_by_key(|p| p.taken_millis);
+    let mut out = Vec::new();
+    let mut last = None;
+    for p in log {
+        if last.is_none_or(|l| p.taken_millis - l > SHOT_GAP_MS) {
+            out.push(p);
+        }
+        last = Some(p.taken_millis);
+    }
+    out
+}
+
+fn shots_on(shots: &[&PhotoTaken], date: &str) -> u64 {
+    shots.iter().filter(|p| p.date == date).count() as u64
+}
+
+/// When it was taken, nothing else.
+fn photo_event(p: &PhotoTaken) -> Result<(Event, FixedOffset)> {
+    live_event(EventKind::Photo, Source::Phone, format!("photo-{}", p.id), &p.date, p.offset_seconds, millis(p.taken_millis)?, serde_json::Map::new())
+}
+
+fn photos_event(d: &DayPhotos, shots: u64) -> Result<(Event, FixedOffset)> {
+    let data = object(serde_json::json!({ "photos": shots }));
+    day_event(EventKind::PhotosDaily, Source::Phone, "photos", &d.date, d.offset_seconds, data)
+}
+
 fn break_event(b: &PhoneBreak) -> Result<(Event, FixedOffset)> {
     let data = object(serde_json::json!({ "break_minutes": b.minutes }));
     let id = format!("break-{}", b.start_millis);
@@ -822,7 +871,15 @@ fn progress(rule: &Rule, days: &[Event]) -> (Option<u64>, &'static str) {
             let unit = if field.ends_with("minutes") { "min" } else if field == "steps" { "steps" } else { "" };
             (Some(matching.iter().map(|e| e.data[field.as_str()].as_u64().unwrap_or(0)).sum()), unit)
         }
-        Counter::Lifetime { sum: None, distinct: None } => (Some(matching.len() as u64), "days"),
+        Counter::Lifetime { sum: None, distinct: None } => {
+            // Counting live records (calls, photos) counts those, not days.
+            let unit = match rule.trigger.as_slice() {
+                [EventKind::Photo] => "photos",
+                [EventKind::Call] => "calls",
+                _ => "days",
+            };
+            (Some(matching.len() as u64), unit)
+        }
         Counter::StreakDays => {
             let date = |e: &Event| e.data["date"].as_str().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
             let hit: BTreeSet<NaiveDate> = matching.iter().filter_map(|e| date(e)).collect();
@@ -1126,6 +1183,7 @@ mod tests {
         assert!(page.offer.is_none());
         let active = page.active.expect("under way");
         assert_eq!((active.steps[0].have, active.steps[0].need), (0, 1));
+        assert!(active.live, "a step milestone completes it as it happens");
         assert_eq!(active.deadline, "2026-12-01T17:00:00+00:00", "end of the 30th (UTC-8) plus nine hours");
 
         // The first sync of Dec 1 records the 30th: 16k steps completes it.
@@ -1329,7 +1387,7 @@ mod tests {
         // 22:00: used until 21:30, still on track.
         let r = game.record_with(&tonight(21.5), at("2026-12-01T06:00:00Z"), &mut || 1.0).unwrap();
         assert!(r.quests.is_empty());
-        assert!(game.quests_page(day("2026-11-30")).unwrap().active.is_some());
+        assert!(!game.quests_page(day("2026-11-30")).unwrap().active.expect("under way").live, "the night's record");
         // 23:00: used until 22:54, past 22:30. It fails now, not at 9 am.
         let r = game.record_with(&tonight(22.9), at("2026-12-01T07:00:00Z"), &mut || 1.0).unwrap();
         assert_eq!(r.quests, failed_quest("Early Night", "silver"));
@@ -1382,6 +1440,76 @@ mod tests {
         let r = game.record_with(&data, at("2026-11-30T19:05:00Z"), &mut || 1.0).unwrap();
         assert_eq!(r.quests.len(), 1);
         assert_eq!(r.quests[0].status, "completed");
+    }
+
+    fn photo(taken: &str) -> PhotoTaken {
+        let t = at(taken);
+        let date = t.with_timezone(&FixedOffset::east_opt(OFFSET).unwrap()).date_naive().to_string();
+        PhotoTaken { id: t.timestamp_millis().to_string(), date, offset_seconds: OFFSET, taken_millis: t.timestamp_millis() }
+    }
+
+    fn photo_days(dates: &[&str]) -> Vec<DayPhotos> {
+        dates.iter().map(|&date| DayPhotos { date: date.into(), offset_seconds: OFFSET }).collect()
+    }
+
+    #[test]
+    fn a_burst_is_one_shot() {
+        let log: Vec<PhotoTaken> = [
+            "2026-11-27T22:00:00.000Z",
+            "2026-11-27T22:00:00.000Z", // RAW + JPEG
+            "2026-11-27T22:00:01.500Z",
+            "2026-11-27T22:00:03.400Z", // held: each within 2 s of the last, 3.4 s from the first
+            "2026-11-27T22:00:05.500Z", // 2.1 s later: a new shot
+            "2026-11-27T22:10:00.000Z",
+        ]
+        .map(photo)
+        .into();
+        let s: Vec<i64> = shots(&log).iter().map(|p| p.taken_millis).collect();
+        assert_eq!(s, [log[0].taken_millis, log[4].taken_millis, log[5].taken_millis]);
+    }
+
+    #[test]
+    fn photos_earn_exp_per_shot_and_count_toward_achievements() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        // A 25-frame burst and 24 separate shots one afternoon, 3 the next day, 1 the day after, 2 today.
+        let mut log: Vec<PhotoTaken> = (0..25).map(|i| photo(&format!("2026-11-27T21:00:00.{:03}Z", i * 40))).collect();
+        log.extend((0..24).map(|i| photo(&format!("2026-11-27T22:{i:02}:00Z"))));
+        log.extend(["2026-11-28T20:00:00Z", "2026-11-28T21:00:00Z", "2026-11-28T22:00:00Z", "2026-11-29T20:00:00Z"].map(photo));
+        log.extend(["2026-11-30T18:00:00Z", "2026-11-30T19:00:00Z"].map(photo));
+        let data = DailyData {
+            today: "2026-11-30".into(),
+            photos: photo_days(&["2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30"]),
+            photo_log: log,
+            ..DailyData::default()
+        };
+        let r = game.record_at(&data).unwrap();
+        assert_eq!(r.today_photos, Some(2));
+        assert_eq!(r.new_days, 3, "today's photo day isn't over");
+        let paid = (25 + 3 + 1 + 2) * 5;
+        assert_eq!(r.xp, r.unlocks.iter().map(|u| u.xp).sum::<u64>() + paid, "the burst pays once");
+        let names: Vec<&str> = r.unlocks.iter().map(|u| u.name.as_str()).collect();
+        assert!(names.iter().any(|n| n.starts_with("Shutterbug")), "31 shots: {names:?}");
+        assert!(names.iter().any(|n| n.starts_with("Picture a Day")), "three days running: {names:?}");
+        let sheet = game.sheet().unwrap();
+        assert_eq!((ach(&sheet, "shutterbug").progress, ach(&sheet, "shutterbug").unit), (Some(31), "photos"));
+        assert_eq!(ach(&sheet, "picture_a_day").progress, Some(3));
+        // Read again: nothing is recorded or paid twice.
+        assert_eq!(game.record_at(&data).unwrap().xp, 0);
+    }
+
+    #[test]
+    fn a_snapshot_quest_completes_with_todays_first_photo() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let quiet = DailyData { today: "2026-11-30".into(), photos: photo_days(&["2026-11-29"]), ..DailyData::default() };
+        let offer = game.record_with(&quiet, at("2026-11-30T09:00:00Z"), &mut || 0.0).unwrap().offer.expect("offered");
+        assert_eq!(offer.quest_id, "snapshot");
+        game.accept_quest(at("2026-11-30T16:00:00Z")).unwrap();
+        let data = DailyData { photo_log: vec![photo("2026-11-30T19:00:00Z")], ..quiet };
+        let r = game.record_with(&data, at("2026-11-30T19:05:00Z"), &mut || 1.0).unwrap();
+        assert_eq!(r.quests.len(), 1);
+        assert_eq!((r.quests[0].name.as_str(), r.quests[0].status), ("Snapshot", "completed"));
     }
 
     fn sleep_night(date: &str, minutes: u64, bedtime: f64) -> DaySleep {

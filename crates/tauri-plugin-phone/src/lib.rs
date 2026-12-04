@@ -1,6 +1,7 @@
 //! The rpg mobile app's Android side, written in Kotlin (`android/`):
 //! - Health Connect: availability, permissions and daily step totals.
 //! - Usage access and the call log: daily screen time, unlocks and call time.
+//! - Photos: when camera photos were taken (never the images).
 //! - Background sync: a WorkManager job, or an always-on service that also syncs on unlock.
 //!   Either one runs the engine through `rpg_mobile_lib`'s JNI entry point, not through Tauri.
 //! - Unlock banners: drawn over other apps once the phone is unlocked, or posted as
@@ -148,6 +149,27 @@ pub struct CallEnded {
     pub direction: String,
 }
 
+/// One local day photos were read for (rpg-mobile counts its photos from `photo_log`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DayPhotos {
+    pub date: String,
+    pub offset_seconds: i32,
+}
+
+/// One photo file from the camera. Only when it was taken: never the image, its place or name.
+/// A burst is many of these; rpg-mobile groups them into shots.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoTaken {
+    /// The photo library's row id, so a photo is recorded once.
+    pub id: String,
+    /// The local date it was taken.
+    pub date: String,
+    pub offset_seconds: i32,
+    pub taken_millis: i64,
+}
+
 /// A stretch with the screen off, counted over waking hours (07:00 to 23:00) only. Stretches
 /// with the phone switched off or dead aren't breaks.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -232,6 +254,12 @@ pub struct DailyData {
     /// The night under way, so far (`at_millis` is the 04:00 that will end it).
     #[serde(default)]
     pub tonight: Option<NightUse>,
+    /// Every day in the range, oldest first, including days without photos (photo access).
+    #[serde(default)]
+    pub photos: Vec<DayPhotos>,
+    /// Camera photo files, oldest first (photo access).
+    #[serde(default)]
+    pub photo_log: Vec<PhotoTaken>,
 }
 
 /// An app used in the last week (from usage stats), for the settings screen.
@@ -250,12 +278,18 @@ pub struct RecentApps {
     pub apps: Vec<RecentApp>,
 }
 
-/// Usage access and call log access.
+/// Usage access, call log access and photo access.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccessStatus {
     pub usage: bool,
     pub call_log: bool,
+    /// Every photo can be read. Android 14's "Select photos" (only some) doesn't count.
+    #[serde(default)]
+    pub photos: bool,
+    /// Only some photos were allowed (Android 14+ "Select photos").
+    #[serde(default)]
+    pub photos_partial: bool,
 }
 
 /// How unlock banners reach the player, and how background sync runs.

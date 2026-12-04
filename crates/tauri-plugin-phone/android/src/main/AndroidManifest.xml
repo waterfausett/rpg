@@ -13,6 +13,12 @@
         tools:ignore="ProtectedPermissions" />
     <!-- Call time: counts and durations from the call log. -->
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <!-- Photos: when camera photos were taken, never the images. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 
     <!-- Unlock banners: drawn over other apps, or notifications as the fallback. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -35,6 +41,13 @@
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.HOME" />
+        </intent>
+        <!-- Photos: which apps are cameras, so the photos they save count wherever they go. -->
+        <intent>
+            <action android:name="android.media.action.STILL_IMAGE_CAMERA" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
         </intent>
     </queries>
 

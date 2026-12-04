@@ -33,6 +33,10 @@ pub enum EventKind {
     Morning,
     /// One night of phone use (4 am to 4 am), sent at the 4 am that ends it.
     Night,
+    /// One local day of photos taken with the phone's camera, sent once the day is over.
+    PhotosDaily,
+    /// One photo taken with the phone's camera, at the time it was taken.
+    Photo,
 }
 
 impl EventKind {
@@ -57,6 +61,8 @@ impl EventKind {
             EventKind::PhoneBreak => "phone_break",
             EventKind::Morning => "morning",
             EventKind::Night => "night",
+            EventKind::PhotosDaily => "photos_daily",
+            EventKind::Photo => "photo",
         }
     }
 
@@ -74,7 +80,7 @@ pub enum Source {
     Claude,
     Quest,
     Health,
-    /// The phone itself: usage stats and the call log.
+    /// The phone itself: usage stats, the call log and photos.
     Phone,
 }
 

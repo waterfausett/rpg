@@ -12,6 +12,8 @@ claude_session = 15
 # Android app: exp per full 1000 steps in a day, and per call of a minute or more.
 per_1000_steps = 10
 per_call = 15
+# Android app: exp per photo taken with the camera (a burst counts as one).
+per_photo = 5
 # Android app: after a good night, the day's exp is multiplied (1.0 turns it off). A good night
 # is this long asleep by a sleep tracker; without one, no phone use from 11 pm to 4 am.
 well_rested_multiplier = 1.25

@@ -62,6 +62,9 @@ pub struct ActiveQuest {
     pub steps: Vec<StepRow>,
     pub reward: u64,
     pub deadline: String,
+    /// Every step completes as it happens (a photo, a call, a step milestone), not with a whole
+    /// day's or night's record.
+    pub live: bool,
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq)]
@@ -222,6 +225,8 @@ pub fn pass(store: &Store, cfg: &Config) -> Result<bool> {
 pub fn active(store: &Store, rules: &Rules) -> Result<Option<ActiveQuest>> {
     Ok(state::active_view(store)?.map(|v| ActiveQuest {
         hint: def(rules, &v.quest_id).and_then(|d| d.hint.clone()),
+        live: def(rules, &v.quest_id)
+            .is_some_and(|d| d.steps.iter().all(|s| !crate::game::DAILY_KINDS.contains(&s.kind) && s.kind != EventKind::Night)),
         quest_id: v.quest_id,
         name: v.name,
         tier: v.tier.as_str().to_string(),

@@ -68,6 +68,8 @@ Unknown fields are a load error, so a typo is reported rather than silently igno
 | `phone_break` | usage access (Android app) | `date`, `break_minutes`: a stretch between locking the phone and next unlocking it, at least 60 minutes, counting only one day's waking hours (07:00 to 23:00): a stretch that runs overnight counts its longest daytime part. Sent at the unlock that ends it. A stretch with the phone switched off (or out of battery) isn't a break |
 | `morning` | usage access (Android app) | `date`, `first_pickup` (hours after midnight): the day's first unlock after 4 am, sent when it happens. An alarm or a glance at the lock screen isn't an unlock. Not sent when the phone was off that morning |
 | `night` | usage access (Android app) | `date` (the evening it began), `late_minutes` (app use from 23:00 to 04:00), and when there was any use `last_use` (when the night's last app use ended, in hours after the evening's midnight: 00:30 is `24.5`). One per night, 04:00 to 04:00, sent at the 04:00 that ends it. Not sent when the phone was off overnight |
+| `photo` | photos (Android app) | `date`. One per shot taken with the camera (saved by a camera app, or under `DCIM/`), timed when it was taken: photos within 2 seconds of the one before are one shot (a burst). Each earns `[xp] per_photo` |
+| `photos_daily` | photos (Android app) | `date`, `photos` (camera shots that day, bursts counted once). One per finished day, days without photos included |
 | `calls_daily` | call log (Android app) | `date`, `calls` (calls that connected, either way), `call_minutes`, `missed`. One per finished day, days without calls included |
 
 Older events may lack newer fields. A filter on a missing field never matches.
@@ -109,6 +111,7 @@ A filter that can never match one of the rule's `trigger` kinds is a load error 
 | `call_minutes` | `{ min, max }` | `calls_daily`, `call` | the day's call time, or one call's length, is within the range |
 | `break_minutes` | `{ min, max }` | `phone_break` | that field is within the range |
 | `first_pickup` | `{ min, max }` | `morning` | that field is within the range (`{ min = 9 }` is "no unlock before 9 am") |
+| `photos` | `{ min, max }` | `photos_daily` | that field is within the range |
 | `late_minutes` | `{ min, max }` | `night` | that field is within the range (`{ max = 0 }` is "no use after 11 pm") |
 | `sleep_minutes`, `bedtime`, `wake` | `{ min, max }` | `sleep_daily` | that field is within the range (`bedtime = { max = 23 }` is "asleep by 11 pm") |
 | `chain` | `{ min, max }` | `quest_completed` | the chain level reached is within the range |

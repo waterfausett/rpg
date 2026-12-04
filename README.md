@@ -171,6 +171,7 @@ claude_session = 15
 # Android app (see Exp on the phone)
 per_1000_steps = 10
 per_call = 15
+per_photo = 5
 well_rested_multiplier = 1.25
 well_rested_sleep_minutes = 420
 
@@ -231,12 +232,13 @@ include = ['C:/work', 'octo/*']                # optional: only these count
 
 `crates/rpg-mobile` is a separate Android app on the same engine. It earns exp from your daily steps instead of dev work: it reads step totals from Health Connect, records one `steps_daily` event per finished day, and runs them through phone-only starter achievements (`crates/rpg-mobile/rules`). Today's steps show live but only count once the day is over. Each day is recorded once, reading up to 30 days back. Starter rules and quests are copied into the app's config once; when an update changes one, a copy you haven't edited is updated to match (a fingerprint of what was written is kept in `data/seeded-phone-rules.txt`), and one you've edited or deleted is left alone.
 
-**Exp on the phone.** Most exp comes from achievements and quests. On their own, steps earn 10 exp per full 1,000 (`[xp] per_1000_steps`), paid as each thousand is reached, and a call of a minute or more earns 15 (`[xp] per_call`). A good night makes the next day **Well Rested**: everything that day earns ×1.25 exp (`[xp] well_rested_multiplier`; 1.0 turns it off), the extra as its own "Well Rested" line. A good night is 7 hours asleep or more (`[xp] well_rested_sleep_minutes`) by a sleep tracker that writes to Health Connect. Without one (no sleep record in the last two weeks), it's a night with no phone use from 11 pm to 4 am. The day's first sync after the good night shows a Well Rested banner, and Today shows the multiplier.
+**Exp on the phone.** Most exp comes from achievements and quests. On their own, steps earn 10 exp per full 1,000 (`[xp] per_1000_steps`), paid as each thousand is reached, a call of a minute or more earns 15 (`[xp] per_call`), and a camera photo earns 5 (`[xp] per_photo`). Photos taken within 2 seconds of the one before are one shot (a burst, RAW and JPEG saved together), so a burst of fifty earns, and counts, once. A good night makes the next day **Well Rested**: everything that day earns ×1.25 exp (`[xp] well_rested_multiplier`; 1.0 turns it off), the extra as its own "Well Rested" line. A good night is 7 hours asleep or more (`[xp] well_rested_sleep_minutes`) by a sleep tracker that writes to Health Connect. Without one (no sleep record in the last two weeks), it's a night with no phone use from 11 pm to 4 am. The day's first sync after the good night shows a Well Rested banner, and Today shows the multiplier.
 
 **Live events.** Not everything waits for midnight. These are sent as soon as a sync sees them (every 15 minutes, or at each unlock in Always on mode):
 
 - `steps_reached`: today's steps passing each full thousand, plus 7.5k and 12.5k. Each thousand pays its step exp, and the day's total at midnight pays only what's left. Ten Thousand Club, Forced March and the step quests use these, so they unlock mid-walk.
 - `call`: each call that connected, after it ends (Chatterbox, Marathon Call, Ring Someone).
+- `photo`: each shot taken with the camera (a burst is one), at the time it was taken (Shutterbug, and the Snapshot and Photo Walk quests).
 - `phone_break`: an hour or more from locking the phone to next unlocking it, counting one day's waking hours (07:00 to 23:00), so sleeping doesn't count. Sent at the unlock (Off the Grid: 3 hours).
 - `morning`: the day's first unlock after 4 am, so a late night doesn't spoil it and an alarm or a glance at the clock isn't a pickup (Slow Mornings: nothing before 9 am).
 - `night`: each night, 4 am to 4 am, sent at the 4 am that ends it, with the app use after 11 pm (Lights Out: none) and when the last use ended (the Early Night quest). Unlike a calendar day, putting the phone down at 22:58 and picking it back up at 00:05 doesn't pass.
@@ -247,12 +249,13 @@ A phone that's switched off or out of battery isn't rewarded: Android's shutdown
 
 With sleep access too, each night's main sleep (its longest session) becomes a `sleep_daily` event dated the morning it ended, so sleep achievements land when you wake up rather than at midnight: Well Rested (7h+ asleep), Early to Bed (asleep by 11 pm, as a streak) and Night Owl (asleep after 2 am).
 
-It can also track screen time and calls, each behind its own opt-in:
+It can also track screen time, calls and photos, each behind its own opt-in:
 
 - **Usage access** (a special setting, turned on under Settings › Usage access): one `screen_daily` event per day with screen minutes, unlocks, first and last use, and minutes per app category. Android keeps about a week of usage history, so that is as far back as it reaches; a day the history starts partway through isn't recorded.
 - **Call log**: one `calls_daily` event per day with connected calls, their minutes, and missed calls. Calls inside apps (WhatsApp, Discord, ...) aren't in the call log. Google Play only allows this permission for default phone apps, so a Play release would have to drop it.
+- **Photos** (Android 13+: "Photos and videos"; older: storage): one `photos_daily` event per day with the number of camera shots (Picture a Day). Only when each photo was taken is read, from the photo library's index, never the image, its name or location. "Camera" means saved by a camera app (any app that opens as the camera) or under `DCIM/`, so downloads and pictures saved from chat apps don't count, and screenshot folders are skipped. Android 14's "Select photos" (only some) isn't enough: Settings asks for all photos. Only photos still on the phone count, not ones only in a cloud backup. Google Play only allows this permission when photo access is an app's core purpose, so a Play release would likely have to drop it too.
 
-Only daily totals are stored: no app names, phone numbers or contacts.
+Only daily totals are stored: no app names, phone numbers, contacts or photos.
 
 Phone settings live in `config/phone.toml` in the app's data folder (written with defaults on first run, from `crates/rpg-mobile/phone.default.toml`):
 

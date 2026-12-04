@@ -20,14 +20,14 @@ object Sync {
     private const val MIN_GAP_MS = 2 * 60_000L
     private val lock = Mutex()
 
-    /** Something to read is granted (steps, usage access or the call log). */
+    /** Something to read is granted (steps, usage access, the call log or photos). */
     suspend fun anything(ctx: Context): Boolean =
-        Usage.allowed(ctx) || Calls.allowed(ctx) ||
+        Usage.allowed(ctx) || Calls.allowed(ctx) || Photos.allowed(ctx) ||
             Health.available(ctx) && Health.granted(ctx).let { it.contains(Health.READ) || it.contains(Health.SLEEP) }
 
     /**
-     * Steps, sleep, screen time and calls for the last [days] days, from whatever access is
-     * granted, as the JSON rpg-mobile's `DailyData` expects: `{today, steps, sleep, screen, calls}`.
+     * Steps, sleep, screen time, calls and photos for the last [days] days, from whatever access
+     * is granted, as the JSON rpg-mobile's `DailyData` expects: `{today, steps, sleep, screen, calls, ...}`.
      */
     suspend fun collect(ctx: Context, days: Int, timing: MutableMap<String, Long>? = null): JSONObject {
         val usageDays = minOf(Usage.DAYS, days)
@@ -49,6 +49,11 @@ object Sync {
             if (Calls.allowed(ctx)) {
                 out.put("calls", timed("calls") { Calls.daily(ctx, days) })
                 out.put("callLog", timed("call log") { Calls.recent(ctx, days) })
+            }
+            if (Photos.allowed(ctx)) {
+                val scan = timed("photos") { Photos.scan(ctx, days) }
+                out.put("photos", scan.getJSONArray("daily"))
+                out.put("photoLog", scan.getJSONArray("log"))
             }
         }
         return out

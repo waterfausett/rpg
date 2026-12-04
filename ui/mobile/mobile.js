@@ -257,7 +257,10 @@ function renderQuests(q) {
     $("active-name").textContent = a.name;
     $("active-hint").textContent = a.hint || "";
     stepList($("active-steps"), a.steps);
-    $("active-meta").textContent = `+${fmt(a.reward)} exp. Today's record completes it once the day is over and synced (open until ${new Date(a.deadline).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}).`;
+    const until = new Date(a.deadline).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+    $("active-meta").textContent = a.live
+      ? `+${fmt(a.reward)} exp. Completes as soon as a sync sees it (open until ${until}).`
+      : `+${fmt(a.reward)} exp. Today's record completes it once the day is over and synced (open until ${until}).`;
   }
   $("no-quest").hidden = !!(q.offer || q.active);
 
@@ -360,9 +363,9 @@ function next() {
 
 $("banner").addEventListener("click", next);
 
-// ---- Access: steps, screen time, calls ----
+// ---- Access: steps, screen time, calls, photos ----
 
-const access = { health: false, usage: false, calls: false };
+const access = { health: false, usage: false, calls: false, photos: false };
 
 function setRow(id, ok, yes, no, button) {
   $(`${id}-state`).textContent = ok ? yes : no;
@@ -404,13 +407,16 @@ async function refreshAccess() {
   }
   setRow("usage", st.usage, "Allowed. Screen time, unlocks and app categories.", "Off. Android lists it under Settings › Usage access: pick rpg.");
   setRow("calls", st.callLog, "Allowed. Call counts and minutes.", "Off. Only counts and durations are read.");
+  if (st.photosPartial) setRow("photos", false, "", "Only some photos are allowed, so most go uncounted. Allow all photos.", "Allow all");
+  else setRow("photos", st.photos, "Allowed. When camera photos are taken.", "Off. Only when each photo was taken is read, never the photo.", st.photos ? null : "Allow");
   access.usage = st.usage;
   access.calls = st.callLog;
-  return st.usage || st.callLog;
+  access.photos = st.photos;
+  return st.usage || st.callLog || st.photos;
 }
 
 function renderSetup() {
-  const none = !access.health && !access.usage && !access.calls;
+  const none = !access.health && !access.usage && !access.calls && !access.photos;
   $("setup").hidden = !none;
 }
 
@@ -455,6 +461,17 @@ $("calls-btn").addEventListener("click", async () => {
     else toast("Call log access wasn't granted.");
   } catch (e) {
     toast(`Call log: ${e}`);
+  }
+});
+
+$("photos-btn").addEventListener("click", async () => {
+  try {
+    const r = await invoke("request_photos");
+    await refreshAccess();
+    if (r.granted) await sync();
+    else toast("Photo access wasn't granted (all photos are needed).");
+  } catch (e) {
+    toast(`Photos: ${e}`);
   }
 });
 
@@ -716,6 +733,7 @@ function renderToday(r) {
   const more = [];
   if (r.today_screen_minutes != null) more.push(`${duration(r.today_screen_minutes)} on screen`);
   if (r.today_call_minutes != null) more.push(`${duration(r.today_call_minutes)} on calls`);
+  if (r.today_photos != null) more.push(`${r.today_photos} photo${r.today_photos === 1 ? "" : "s"}`);
   if (r.last_sleep_minutes != null) more.push(`${duration(r.last_sleep_minutes)} asleep last night`);
   if (r.well_rested) more.push(`Well Rested: ×${r.well_rested} exp today`);
   $("today-more").textContent = more.join(" · ");
@@ -753,7 +771,7 @@ async function sync() {
 }
 
 $("sync").addEventListener("click", async () => {
-  if (!(await checkAndSync())) toast("Turn on steps, screen time or calls in Settings first.");
+  if (!(await checkAndSync())) toast("Turn on steps, screen time, calls or photos in Settings first.");
 });
 
 $("seed").addEventListener("click", async () => {

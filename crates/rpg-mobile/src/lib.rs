@@ -1,5 +1,6 @@
-//! rpg for Android: daily steps (Health Connect), screen time (usage access) and call time (the
-//! call log) become `steps_daily`, `screen_daily` and `calls_daily` events that run through
+//! rpg for Android: daily steps (Health Connect), screen time (usage access), call time (the
+//! call log) and photos become `steps_daily`, `screen_daily`, `calls_daily` and `photos_daily`
+//! events (plus live ones as things happen) that run through
 //! rpg-core's engine, with phone-only starter achievements.
 //!
 //! Two ways in: the Tauri app (commands below, while it's on screen) and background sync,
@@ -165,6 +166,11 @@ async fn request_call_log(app: tauri::AppHandle) -> Result<Granted, String> {
 }
 
 #[tauri::command]
+async fn request_photos(app: tauri::AppHandle) -> Result<Granted, String> {
+    app.phone().request_photos().map_err(err)
+}
+
+#[tauri::command]
 async fn banner_status(app: tauri::AppHandle) -> Result<BannerStatus, String> {
     app.phone().banner_status().map_err(err)
 }
@@ -313,6 +319,7 @@ pub fn run() {
             access_status,
             request_usage,
             request_call_log,
+            request_photos,
             banner_status,
             request_overlay,
             request_notifications,

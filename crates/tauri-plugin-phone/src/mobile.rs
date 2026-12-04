@@ -99,6 +99,10 @@ impl<R: Runtime> Phone<R> {
     pub fn request_call_log(&self) -> Result<Granted> {
         Ok(self.0.run_mobile_plugin("requestCallLog", ())?)
     }
+    /// Asks for read access to photos (Android 13+: "Photos and videos"; older: storage).
+    pub fn request_photos(&self) -> Result<Granted> {
+        Ok(self.0.run_mobile_plugin("requestPhotos", ())?)
+    }
     /// Debug builds only: writes a manual steps record across `date`.
     pub fn insert_test_steps(&self, date: &str, steps: u64) -> Result<()> {
         let _: Empty = self.0.run_mobile_plugin("insertTestSteps", InsertArgs { date, steps })?;

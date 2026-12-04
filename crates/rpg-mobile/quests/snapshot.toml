@@ -1,0 +1,12 @@
+id = "snapshot"
+name = "Snapshot"
+tier = "bronze"
+trigger = ["photos_daily"]
+filter = { photos = { max = 0 } }
+chance = 0.25
+cooldown_hours = 72
+minutes = 1440
+xp = 100
+steps = [{ kind = "photo", label = "Take a photo today" }]
+hint = "Take a photo of something today. Anything."
+fallback = "Not a single photo yesterday. Today, point the camera at something worth remembering. The bar is low. A good sandwich qualifies."
