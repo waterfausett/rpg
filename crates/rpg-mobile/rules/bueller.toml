@@ -1,0 +1,8 @@
+id = "bueller"
+name = "Bueller?"
+tier = "bronze"
+trigger = ["calls_daily"]
+filter = { missed = { min = 5 } }
+counter = { type = "each" }
+hint = "Let the phone ring. Repeatedly."
+fallback = "Five missed calls in one day. Bueller? Bueller? Anyone?"

@@ -1,0 +1,8 @@
+id = "five_k"
+name = "Five K"
+tier = "silver"
+trigger = ["workout"]
+filter = { workout = ["running"], distance_km = { min = 5 } }
+counter = { type = "each" }
+hint = "Some distances are a classic for a reason."
+fallback = "Five kilometres, run in one go. The classic distance, done."

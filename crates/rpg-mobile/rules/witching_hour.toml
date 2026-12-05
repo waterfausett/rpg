@@ -1,0 +1,8 @@
+id = "witching_hour"
+name = "Witching Hour"
+tier = "silver"
+trigger = ["photo"]
+filter = { hours = { start = 3, end = 4 } }
+counter = { type = "each" }
+hint = "Some photos are taken at an hour nobody should be awake."
+fallback = "A photo taken between three and four in the morning. Whatever was out there, you got it on camera."

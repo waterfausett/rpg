@@ -1,0 +1,12 @@
+id = "long_haul"
+name = "The Long Haul"
+tier = "gold"
+trigger = ["steps_daily"]
+filter = { steps = { min = 8000 } }
+chance = 0.2
+cooldown_hours = 120
+minutes = 1440
+xp = 300
+steps = [{ kind = "steps_reached", filter = { steps = { min = 15000 } }, label = "Walk 15,000 steps today" }]
+hint = "Fifteen thousand steps in one day."
+fallback = "You have legs and a whole day. Fifteen thousand steps. Bring snacks."

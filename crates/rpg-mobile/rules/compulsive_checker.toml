@@ -1,0 +1,10 @@
+id = "compulsive_checker"
+name = "Compulsive Checker"
+tier = "bronze"
+trigger = ["screen_daily"]
+filter = { unlocks = { min = 200 } }
+counter = { type = "each" }
+repeatable = true
+cooldown_hours = 168
+hint = "Two hundred unlocks in a day. Nothing new happened on any of them."
+fallback = "Two hundred unlocks in one day. The phone had nothing new to say. You checked anyway. Every time."

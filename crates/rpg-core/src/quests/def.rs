@@ -100,6 +100,22 @@ fn default_label(kind: EventKind) -> &'static str {
         EventKind::ClaudeSessionEnd => "Finish a Claude session",
         EventKind::QuestCompleted => "Complete a quest",
         EventKind::QuestFailed => "Fail a quest",
+        EventKind::StepsDaily => "Log a day of steps",
+        EventKind::ScreenDaily => "Log a day of screen time",
+        EventKind::CallsDaily => "Log a day of calls",
+        EventKind::SleepDaily => "Log a night of sleep",
+        EventKind::StepsReached => "Reach a step milestone",
+        EventKind::Call => "Make or take a call",
+        EventKind::PhoneBreak => "Take a break from the phone",
+        EventKind::Morning => "Pick up the phone in the morning",
+        EventKind::Night => "Get through a night",
+        EventKind::PhotosDaily => "Log a day of photos",
+        EventKind::Photo => "Take a photo",
+        EventKind::Workout => "Work out",
+        EventKind::DeviceSession => "Use a tagged device",
+        EventKind::Visit => "Spend time at a tagged place",
+        EventKind::BatteryDaily => "Log a day of battery",
+        EventKind::Move => "Go for a walk, run, ride or drive",
     }
 }
 

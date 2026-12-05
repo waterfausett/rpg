@@ -1,0 +1,8 @@
+id = "eye_strain"
+name = "Eye Strain"
+tier = "bronze"
+trigger = ["screen_daily"]
+filter = { screen_minutes = { min = 480 } }
+counter = { type = "each" }
+hint = "Some days the screen wins."
+fallback = "Eight hours of screen time in one day. Your thumbs have unlocked a new level of endurance. Your eyes would like a word."

@@ -1,0 +1,13 @@
+id = "behind_the_wheel"
+name = "Behind the Wheel"
+trigger = ["device_session"]
+filter = { device = ["car"] }
+counter = { type = "lifetime", sum = "device_minutes" }
+tiers = [
+  { tier = "bronze", at = 600 },
+  { tier = "silver", at = 3000 },
+  { tier = "gold", at = 12000 },
+  { tier = "platinum", at = 30000 },
+]
+hint = "Time with the phone connected to a device tagged as your car, all time."
+fallback = "Hours and hours in the car, added up. A lot of podcasts were listened to in the making of this achievement."

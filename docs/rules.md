@@ -60,6 +60,22 @@ Unknown fields are a load error, so a typo is reported rather than silently igno
 | `claude_session_end` | Claude Code hook | `session_id`, `session_minutes` (only when the start is known) |
 | `quest_completed` | quest (internal) | `quest_id`, `tier`, `chain` (level reached after this completion), `multiplier`, `xp` |
 | `quest_failed` | quest (internal) | `quest_id`, `tier`, `chain_lost` (the chain level that was lost) |
+| `steps_daily` | Health Connect (Android app) | `date` (`YYYY-MM-DD`, local), `steps`. One event per finished day; `ts` is the last second of that day |
+| `screen_daily` | usage access (Android app) | `date`, `screen_minutes` (an app in the foreground, the home screen not counted), `categories` (minutes per app category: the one each app declares, `social`, `game`, `video`, `audio`, `image`, `news`, `maps`, `productivity`, `accessibility` or `other`, unless the phone settings override it. The defaults put feeds like Reddit and YouTube in `scroll` and chat apps in `messaging`), and when known `unlocks`, `first_use` and `last_use` (hours after local midnight: `7.5` is 07:30), `mobile_mb` (mobile data sent and received, in MB) and `data_mb` (mobile and Wi-Fi together). One per finished day, like `steps_daily`, for days the usage history fully covers |
+| `sleep_daily` | Health Connect (Android app) | `date` (the morning the night ended, local), `sleep_minutes` (time asleep: awake stages left out), `bedtime` (when it began, in hours after the previous midnight, so 23:30 is `23.5` and 00:30 is `24.5`), `wake` (hours after midnight), and with sleep stages `deep_minutes`, `rem_minutes`. The night's main sleep (its longest session), recorded once it has ended |
+| `steps_reached` | Health Connect (Android app) | `date`, `steps` (the milestone: every full thousand, plus 7500 and 12500). Each full thousand earns `[xp] per_1000_steps`, and the day's `steps_daily` pays only the rest. Sent as soon as the phone sees the day's steps pass it, so step rules can unlock mid-walk. A day that's only recorded afterwards gets its milestones at its last second |
+| `call` | call log (Android app) | `date`, `call_minutes` (rounded), `call_seconds`, `direction` (`incoming` or `outgoing`). One per call that connected, timed when it ended |
+| `phone_break` | usage access (Android app) | `date`, `break_minutes`: a stretch between locking the phone and next unlocking it, at least 60 minutes, counting only one day's waking hours (07:00 to 23:00): a stretch that runs overnight counts its longest daytime part. Sent at the unlock that ends it. A stretch with the phone switched off (or out of battery) isn't a break |
+| `morning` | usage access (Android app) | `date`, `first_pickup` (hours after midnight): the day's first unlock after 4 am, sent when it happens. An alarm or a glance at the lock screen isn't an unlock. Not sent when the phone was off that morning |
+| `night` | usage access (Android app) | `date` (the evening it began), `late_minutes` (app use from 23:00 to 04:00), and when there was any use `last_use` (when the night's last app use ended, in hours after the evening's midnight: 00:30 is `24.5`). One per night, 04:00 to 04:00, sent at the 04:00 that ends it. Not sent when the phone was off overnight |
+| `photo` | photos (Android app) | `date`. One per shot taken with the camera (saved by a camera app, or under `DCIM/`), timed when it was taken: photos within 2 seconds of the one before are one shot (a burst). Each earns `[xp] per_photo` |
+| `workout` | Health Connect (Android app) | `date`, `workout` (`running`, `cycling`, `walking`, `hiking`, `swimming`, `strength`, `yoga`, `pilates`, `stretching`, `dancing`, `rowing`, `elliptical`, `hiit`, `stairs`, `climbing`, `skiing`, `snowboarding`, `martial_arts`, `racket`, `team_sport`, `golf` or `other`), `workout_minutes`, `distance_km` (only with distance access, when the session recorded some). One per exercise session, timed when it ended. Each earns `[xp] per_workout_minute` a minute |
+| `device_session` | Bluetooth (Android app) | `date`, `device` (the player's tag: `car`, `headphones`, `speaker`, `watch` or `other`), `device_minutes`. One per connection of a tagged device, timed when it disconnected. No base exp |
+| `visit` | Wi-Fi (Android app) | `date` (the day it began), `place` (the player's tag: `home`, `work`, `gym`, `school` or `other`), `visit_minutes`. One per stay on a tagged Wi-Fi network, timed when it began (so `hours` reads the arrival) and sent once it's over. Back on the same place within 10 minutes is one visit. No base exp |
+| `battery_daily` | the battery (Android app) | `date`, `battery_min` (the lowest charge seen, in percent), `charges` (times plugged in). Sampled, not continuous: over a day the samples span 12 hours or more both are always there; otherwise `battery_min` only when 20 or less and `charges` only when 1 or more, so a filter never reads more into a partial day than it saw. One per finished day. No base exp |
+| `move` | activity recognition (Android app) | `date`, `motion` (`walking`, `running`, `cycling` or `driving`, any vehicle), `move_minutes`. One per stretch the phone detected, timed when it ended. The same again within 3 minutes is one stretch. No base exp |
+| `photos_daily` | photos (Android app) | `date`, `photos` (camera shots that day, bursts counted once). One per finished day, days without photos included |
+| `calls_daily` | call log (Android app) | `date`, `calls` (calls that connected, either way), `call_minutes`, `missed`. One per finished day, days without calls included |
 
 Older events may lack newer fields. A filter on a missing field never matches.
 
@@ -92,6 +108,28 @@ A filter that can never match one of the rule's `trigger` kinds is a load error 
 | `pr_open_minutes` | `{ min, max }` | `pr_merged` | merged minus created, in minutes, is within the range |
 | `session_minutes` | `{ min, max }` | `claude_session_end` | the session length is within the range (only for sessions with a known start) |
 | `open_sessions` | `{ min }` | `claude_session_start` | at least this many Claude sessions are open, this one included |
+| `steps` | `{ min, max }` | `steps_daily`, `steps_reached` | the day's step total (or the milestone reached) is within the range |
+| `screen_minutes`, `unlocks`, `first_use`, `data_mb`, `mobile_mb` | `{ min, max }` | `screen_daily` | that field is within the range. `first_use` is hours after midnight. A day without use has none, so it never matches it; nor does a day Android reported no data use for |
+| `last_use` | `{ min, max }` | `screen_daily`, `night` | that field is within the range: hours after midnight (a `night`'s counts past 24 after midnight). A day or night without use has none, so it never matches |
+| `category_minutes` | table of `{ min, max }` by category | `screen_daily` | every listed category's minutes are within its range; a category with no use that day is 0 (`category_minutes = { social = { max = 30 } }`) |
+| `calls` | `{ min, max }` | `calls_daily` | that field is within the range |
+| `call_minutes` | `{ min, max }` | `calls_daily`, `call` | the day's call time, or one call's length, is within the range |
+| `call_seconds` | `{ min, max }` | `call` | the call's length in seconds is within the range (`{ max = 9 }` is a pocket dial) |
+| `missed` | `{ min, max }` | `calls_daily` | the day's missed calls are within the range |
+| `break_minutes` | `{ min, max }` | `phone_break` | that field is within the range |
+| `first_pickup` | `{ min, max }` | `morning` | that field is within the range (`{ min = 9 }` is "no unlock before 9 am") |
+| `photos` | `{ min, max }` | `photos_daily` | that field is within the range |
+| `workout_minutes`, `distance_km` | `{ min, max }` | `workout` | that field is within the range. A workout without a recorded distance never matches `distance_km` |
+| `device_minutes` | `{ min, max }` | `device_session` | how long the device was connected is within the range |
+| `device` | list of globs | `device_session` | the device's tag matches one of the globs (`device = ["car"]`) |
+| `visit_minutes` | `{ min, max }` | `visit` | how long the visit lasted is within the range |
+| `place` | list of globs | `visit` | the place's tag matches one of the globs (`place = ["work"]`) |
+| `move_minutes` | `{ min, max }` | `move` | how long the stretch lasted is within the range |
+| `motion` | list of globs | `move` | the way of moving matches one of the globs (`motion = ["walking"]`) |
+| `battery_min`, `charges` | `{ min, max }` | `battery_daily` | that field is within the range (a field the day doesn't have never matches; see `battery_daily`) |
+| `workout` | list of globs | `workout` | the workout type matches one of the globs (`workout = ["running"]`) |
+| `late_minutes` | `{ min, max }` | `night` | that field is within the range (`{ max = 0 }` is "no use after 11 pm") |
+| `sleep_minutes`, `bedtime`, `wake` | `{ min, max }` | `sleep_daily` | that field is within the range (`bedtime = { max = 23 }` is "asleep by 11 pm") |
 | `chain` | `{ min, max }` | `quest_completed` | the chain level reached is within the range |
 | `quest` | list of globs | `quest_completed`, `quest_failed` | the quest id matches one of the globs |
 | `not` | a filter table | as its inner filters | the inner filter does **not** match. It takes the same fields as `filter` (`not = { files_any = ["tests/*"] }` is "touches no tests") and is checked against the trigger kinds the same way. An event missing a field the inner filter reads matches neither: "touches no tests" never matches an event without a file list. |
@@ -235,7 +273,7 @@ fallback = "A commit on every day of the month."
 
 | Type | Parameters | Value |
 | --- | --- | --- |
-| `lifetime` | optional `sum = "<data field>"` or `distinct = "repo"` (not both) | the number of matching events; with `sum`, the total of that numeric data field (missing counts as 0, rounded down); with `distinct = "repo"`, the number of distinct repos (an event's `github_repo` when it has one, so clones and worktrees of one GitHub repo count once; otherwise its local path) |
+| `lifetime` | optional `sum = "<data field>"` or `distinct = "repo"` / `"workout"` / `"place"` / `"motion"` (not both) | the number of matching events; with `sum`, the total of that numeric data field (missing counts as 0, rounded down); with `distinct = "repo"`, the number of distinct repos (an event's `github_repo` when it has one, so clones and worktrees of one GitHub repo count once; otherwise its local path); with `distinct = "workout"`, `"place"` or `"motion"`, the number of different workout types, place tags or ways of moving |
 | `streak_days` | | consecutive local days with a matching event, ending today |
 | `meta` | `of = "distinct_unlocks"` / `"same_unlock"` | counts of your own unlocks, leaving out this rule's own. `distinct_unlocks`: the number of different achievements unlocked, where a ladder (or a skill ladder) counts once whatever its steps. `same_unlock`: the most times any one single (non-ladder) achievement was unlocked. Meta rules run after the other rules for the same event, so they count that event's unlocks. |
 | `skill_level` | | per skill: on every triggering event, each skill's current level is worked out from its stored skill exp (on the `[skill_levels]` curve), and every step with `at` at or below that level that isn't unlocked yet unlocks for that skill. So a skill already past a step (say, levelled while the rule was off) catches up on the next triggering event, whether or not that event levels anything. Each skill gets its own steps (see [Step ids](#step-ids)), named e.g. "Skill Master: Rust (Bronze)". A new skill file gets its steps automatically. It has no single progress value. |

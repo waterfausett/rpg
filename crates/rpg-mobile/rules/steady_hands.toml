@@ -1,0 +1,12 @@
+id = "steady_hands"
+name = "Steady Hands"
+trigger = ["screen_daily"]
+filter = { unlocks = { max = 50 } }
+counter = { type = "lifetime" }
+tiers = [
+  { tier = "bronze", at = 7 },
+  { tier = "silver", at = 30 },
+  { tier = "gold", at = 100 },
+]
+hint = "Fifty unlocks or fewer in a day."
+fallback = "Fifty unlocks or fewer all day. You looked at the phone only when you meant to. Mostly."

@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>rpg</title>
+  <link rel="stylesheet" href="mobile.css">
+</head>
+<body>
+  <header class="appbar">
+    <button class="icon" id="menu-btn" type="button" aria-label="Menu" aria-controls="drawer" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      <span class="dot" id="menu-dot" hidden></span>
+    </button>
+    <h1 class="appbar-title" id="page-title">Character</h1>
+    <span class="lvchip" id="lvchip">Lv 1</span>
+  </header>
+
+  <div class="scrim" id="scrim" hidden></div>
+  <nav class="drawer" id="drawer" aria-label="Pages" aria-hidden="true">
+    <div class="drawer-head">
+      <span class="drawer-name" id="drawer-name">you</span>
+      <span class="drawer-sub" id="drawer-sub">Level 1</span>
+    </div>
+    <a href="#character" data-page="character">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4.5 4.3-7 8-7s7 2.5 8 7"/></svg>
+      Character
+    </a>
+    <a href="#achievements" data-page="achievements">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.6 5.5 6 .7-4.4 4.1 1.2 5.9L12 16.3 6.6 19.2l1.2-5.9L3.4 9.2l6-.7z"/></svg>
+      Achievements <span class="pill" id="ach-pill"></span>
+    </a>
+    <a href="#quests" data-page="quests">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h11a2 2 0 0 1 2 2v14l-3-2-3 2-3-2-3 2V5"/><path d="M9 8h6M9 12h6"/></svg>
+      Quests <span class="pill gold" id="quest-pill" hidden>offer</span>
+    </a>
+    <a href="#settings" data-page="settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>
+      Settings
+    </a>
+  </nav>
+
+  <!-- ===== Character ===== -->
+  <section class="page" id="page-character">
+    <header class="hero">
+      <div class="crest">
+        <svg class="ring" viewBox="0 0 100 100" aria-hidden="true">
+          <defs>
+            <linearGradient id="ringgold" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#fff3cf"/><stop offset=".45" stop-color="#ffc83d"/><stop offset="1" stop-color="#a87410"/>
+            </linearGradient>
+          </defs>
+          <circle class="ring-track" cx="50" cy="50" r="44"/>
+          <circle class="ring-fill" id="ring" cx="50" cy="50" r="44" pathLength="100"/>
+        </svg>
+        <div class="crest-text"><span class="lvl-label">Level</span><span class="lvl" id="level">1</span></div>
+      </div>
+      <div class="who">
+        <h2 id="name">you</h2>
+        <p class="exp"><span id="xp">0</span> exp <span class="dim">· <span id="to-next">0</span> to next level</span></p>
+      </div>
+    </header>
+
+    <main>
+      <section class="card today" id="today-card">
+        <div class="today-head">
+          <h3>Today</h3>
+          <button class="ghost small" id="sync" type="button">Sync</button>
+        </div>
+        <p class="steps"><span id="today-steps">—</span> <span class="unit">steps</span></p>
+        <div class="bar"><div class="bar-fill" id="today-bar"></div></div>
+        <p class="today-more" id="today-more" hidden></p>
+        <p class="note" id="today-note">Today counts once the day is over.</p>
+      </section>
+
+      <a class="card offer-link" id="offer-link" href="#quests" hidden>
+        <span id="offer-link-tier"></span>
+        <strong id="offer-link-name"></strong>
+        <span class="dim">A quest is on offer. Tap to see it.</span>
+      </a>
+
+      <section class="card setup" id="setup" hidden>
+        <h3>Set up tracking</h3>
+        <p id="setup-text">rpg turns steps, sleep, screen time, calls and photos into exp. Each one is optional.</p>
+        <a class="button gold" href="#settings">Open settings</a>
+      </section>
+
+      <h2 class="section">Recent unlocks</h2>
+      <ul class="recent" id="recent"><li class="empty">Nothing yet. Go for a walk.</li></ul>
+      <p class="footer" id="footer"></p>
+    </main>
+  </section>
+
+  <!-- ===== Achievements ===== -->
+  <section class="page" id="page-achievements" hidden>
+    <main>
+      <div class="tally" id="tally"></div>
+      <div class="grid" id="achievements"></div>
+    </main>
+  </section>
+
+  <!-- ===== Quests ===== -->
+  <section class="page" id="page-quests" hidden>
+    <main>
+      <p class="card empty-note" id="quests-off" hidden>Quests are off. Turn them on in Settings.</p>
+      <div id="quests-body">
+        <section class="card offer" id="offer" hidden>
+          <div class="tier-label" id="offer-tier"></div>
+          <h3 class="offer-name" id="offer-name"></h3>
+          <p class="offer-text" id="offer-text"></p>
+          <ul class="qsteps" id="offer-steps"></ul>
+          <p class="offer-meta" id="offer-meta"></p>
+          <div class="actions">
+            <button class="ghost" id="pass-btn" type="button">Pass</button>
+            <button class="gold" id="accept-btn" type="button">Accept</button>
+          </div>
+        </section>
+
+        <section class="card active-quest" id="active" hidden>
+          <div class="tier-label" id="active-tier"></div>
+          <h3 class="offer-name" id="active-name"></h3>
+          <p class="offer-text" id="active-hint"></p>
+          <ul class="qsteps" id="active-steps"></ul>
+          <p class="offer-meta" id="active-meta"></p>
+        </section>
+
+        <p class="quiet" id="no-quest" hidden>No quest right now. The first sync after midnight may offer one, based on yesterday.</p>
+
+        <div class="stats" id="quest-stats"></div>
+        <h2 class="section">Log</h2>
+        <ul class="qlog" id="quest-log"></ul>
+        <h2 class="section">Board</h2>
+        <div class="grid" id="quest-board"></div>
+      </div>
+    </main>
+  </section>
+
+  <!-- ===== Settings ===== -->
+  <section class="page" id="page-settings" hidden>
+    <main>
+      <section class="card">
+        <h3>Profile</h3>
+        <label class="field">
+          <span>Name</span>
+          <div class="inline">
+            <input id="name-input" type="text" maxlength="40" autocomplete="off" spellcheck="false" placeholder="you">
+            <button class="ghost small" id="name-save" type="button">Save</button>
+          </div>
+        </label>
+        <div class="row">
+          <div><strong>Quests</strong><span class="state" id="quests-state"></span></div>
+          <label class="switch"><input type="checkbox" id="quests-toggle"><span></span></label>
+        </div>
+      </section>
+
+      <section class="card">
+        <h3>Tracking</h3>
+        <p>Each one is optional. rpg keeps counts and times (steps, minutes, when a call, photo or workout happened), never phone numbers, contacts, photo contents, where you are or what's on screen, and nothing leaves this phone.</p>
+        <div class="row">
+          <div><strong>Steps, sleep and workouts</strong><span class="state" id="health-state"></span></div>
+          <button class="ghost small" id="health-btn" type="button">Allow</button>
+        </div>
+        <div class="row">
+          <div><strong>Screen time</strong><span class="state" id="usage-state"></span></div>
+          <button class="ghost small" id="usage-btn" type="button">Allow</button>
+        </div>
+        <div class="row">
+          <div><strong>Calls</strong><span class="state" id="calls-state"></span></div>
+          <button class="ghost small" id="calls-btn" type="button">Allow</button>
+        </div>
+        <div class="row">
+          <div><strong>Photos</strong><span class="state" id="photos-state"></span></div>
+          <button class="ghost small" id="photos-btn" type="button">Allow</button>
+        </div>
+        <div class="row">
+          <div><strong>Bluetooth devices</strong><span class="state" id="bluetooth-state"></span></div>
+          <button class="ghost small" id="bluetooth-btn" type="button">Allow</button>
+        </div>
+        <div class="row">
+          <div><strong>Walks, rides and drives</strong><span class="state" id="motion-state"></span></div>
+          <button class="ghost small" id="motion-btn" type="button">Allow</button>
+        </div>
+        <div class="row">
+          <div><strong>Places</strong><span class="state" id="places-state"></span></div>
+          <button class="ghost small" id="places-btn" type="button">Allow</button>
+        </div>
+        <div class="row">
+          <div><strong>Battery</strong><span class="state ok" id="battery-state">On. How low it gets each day and how often it's charged. No permission needed.</span></div>
+        </div>
+      </section>
+
+      <section class="card" id="banners">
+        <h3>Unlock banners</h3>
+        <p>Achievements earned in the background appear as a banner over whatever you're doing, once your phone is unlocked.</p>
+        <div class="row">
+          <div><strong>Display over other apps</strong><span class="state" id="overlay-state"></span></div>
+          <button class="ghost small" id="overlay-btn" type="button">Allow</button>
+        </div>
+        <div class="row">
+          <div><strong>Notifications</strong><span class="state" id="notify-state"></span></div>
+          <button class="ghost small" id="notify-btn" type="button">Allow</button>
+        </div>
+        <div class="row col">
+          <strong>Background sync</strong>
+          <div class="seg" role="radiogroup" aria-label="Background sync">
+            <button type="button" role="radio" data-mode="scheduled">Every 15 min</button>
+            <button type="button" role="radio" data-mode="service">Always on</button>
+          </div>
+          <span class="state" id="mode-note"></span>
+        </div>
+        <button class="ghost wide" id="test-banner" type="button">Test banner in 5 seconds</button>
+      </section>
+
+      <section class="card" id="sounds-card">
+        <h3>Sounds</h3>
+        <p>Banners play a sound, picked like the desktop app's. They buzz too, like a notification: sound and buzz with the ringer on, just the buzz on vibrate, nothing on silent or Do Not Disturb. Over other apps, Android only lets sounds play in full with background sync <strong>Always on</strong>; otherwise it cuts them off after about a second.</p>
+        <div class="row">
+          <div><strong>Play sounds</strong><span class="state" id="sound-state"></span></div>
+          <label class="switch"><input type="checkbox" id="sound-toggle"><span></span></label>
+        </div>
+        <div class="row col">
+          <div class="spread"><strong>Volume</strong><span class="state" id="volume-value"></span></div>
+          <input type="range" id="volume" min="0" max="100" step="5" aria-label="Volume">
+        </div>
+        <div id="sound-slots"></div>
+      </section>
+
+      <section class="card" id="devices-card" hidden>
+        <h3>Devices</h3>
+        <p>Tag the paired devices you want tracked: rpg counts how long each stays connected, from the next time it connects. Untagged devices are ignored, and names are never stored.</p>
+        <ul class="apps" id="devices"></ul>
+      </section>
+
+      <section class="card" id="places-card" hidden>
+        <h3>Places</h3>
+        <p>Tag the Wi-Fi networks of the places you want tracked: rpg counts how long you stay on each, and when you arrive. Only the connected network's name is read, never your location, and untagged networks are ignored.</p>
+        <ul class="apps" id="places"></ul>
+      </section>
+
+      <section class="card" id="apps-card" hidden>
+        <h3>Apps</h3>
+        <p>How each app you used this week counts toward screen time. Pick a category to override the one the app declares (<em>scroll</em> is what Doomscroll Resistance watches), or leave an app out entirely.</p>
+        <details class="apps-more">
+          <summary id="apps-summary">Show apps</summary>
+          <ul class="apps" id="apps"></ul>
+        </details>
+      </section>
+
+      <section class="card debug" id="debug" hidden>
+        <h3>Debug</h3>
+        <p>Writes a week of sample steps and a 5 km run to Health Connect, then syncs. Shown on emulators only: on a real phone this would add fake steps to your health data.</p>
+        <button class="ghost" id="seed" type="button">Add test steps</button>
+      </section>
+    </main>
+  </section>
+
+  <div class="banner" id="banner" role="status" aria-live="polite" hidden>
+    <div class="banner-tier" id="banner-tier"></div>
+    <div class="banner-title" id="banner-title"></div>
+    <div class="banner-text" id="banner-text"></div>
+    <div class="banner-xp" id="banner-xp"></div>
+  </div>
+  <div class="toast" id="toast" role="alert" hidden></div>
+
+  <script src="mobile.js"></script>
+</body>
+</html>
