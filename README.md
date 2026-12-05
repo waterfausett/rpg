@@ -290,7 +290,7 @@ cargo tauri android dev                                   # run on a device or e
 cargo tauri android build --debug --apk --target x86_64   # or build an APK
 ```
 
-Debug builds add testing aids: an **Add test steps** button that writes a week of sample steps to Health Connect (an emulator has none), and a receiver that runs a background sync on demand: `adb shell am broadcast -n dev.rpg.mobile/dev.rpg.phone.DebugSyncReceiver`. **Test banner in 5 seconds** is in every build. Release builds only ask Health Connect for read access.
+Debug builds add testing aids: an **Add test steps** button that writes a week of sample steps to Health Connect (an emulator has none; the Debug card only appears on an emulator, or in a build made with `RPG_DEBUG_TOOLS=1` set), and a receiver that runs a background sync on demand: `adb shell am broadcast -n dev.rpg.mobile/dev.rpg.phone.DebugSyncReceiver`. **Test banner in 5 seconds** is in every build. Release builds only ask Health Connect for read access.
 
 ## Privacy
 

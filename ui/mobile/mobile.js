@@ -545,6 +545,8 @@ async function refreshApps() {
   list.replaceChildren();
   if (!v.apps.length) list.append(el("li", "empty", "No app use in the last week yet."));
   for (const a of v.apps) list.append(appRow(a));
+  const n = v.apps.length;
+  $("apps-summary").textContent = n ? `${n} app${n === 1 ? "" : "s"} this week` : "No apps yet";
   list.append(el("li", "empty", "Changes count from the next recorded day. Days already recorded keep their totals."));
 }
 
@@ -798,7 +800,7 @@ document.addEventListener("visibilitychange", async () => {
   show(pageFromHash());
   await refreshSheet();
   await refreshBanners();
-  if (await invoke("is_debug")) $("debug").hidden = false;
+  if (await invoke("debug_tools")) $("debug").hidden = false;
   await checkAndSync();
   await refreshQuests();
 })();

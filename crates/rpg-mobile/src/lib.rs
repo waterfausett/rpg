@@ -263,16 +263,33 @@ async fn play_sound(app: tauri::AppHandle, path: Option<String>, volume: f32) ->
     app.phone().play_sound(path.as_deref().unwrap_or(""), volume, false).map_err(err)
 }
 
+/// Whether Settings shows the Debug card: debug builds on an emulator, or any debug build made
+/// with `RPG_DEBUG_TOOLS` set. Its test steps would be fake data on a real phone.
 #[tauri::command]
-fn is_debug() -> bool {
-    cfg!(debug_assertions)
+fn debug_tools() -> bool {
+    cfg!(debug_assertions) && (option_env!("RPG_DEBUG_TOOLS").is_some() || on_emulator())
 }
 
-/// Debug builds: write a week of sample steps to Health Connect (on an emulator with no data).
+/// The Android emulator sets `ro.boot.qemu` (older images `ro.kernel.qemu`) and runs on the
+/// ranchu or goldfish board.
+fn on_emulator() -> bool {
+    let prop = |name: &str| {
+        std::process::Command::new("getprop")
+            .arg(name)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_default()
+    };
+    prop("ro.boot.qemu") == "1"
+        || prop("ro.kernel.qemu") == "1"
+        || matches!(prop("ro.hardware").as_str(), "ranchu" | "goldfish")
+}
+
+/// Debug tools: write a week of sample steps to Health Connect (on an emulator with no data).
 #[tauri::command]
 async fn add_test_steps(app: tauri::AppHandle) -> Result<(), String> {
-    if !cfg!(debug_assertions) {
-        return Err("test steps are only available in debug builds".into());
+    if !debug_tools() {
+        return Err("test steps are only available in debug builds on an emulator".into());
     }
     let phone = app.phone();
     let today = phone.daily_data(1).map_err(err)?.today;
@@ -332,7 +349,7 @@ pub fn run() {
             clear_sound,
             preview_sound,
             play_sound,
-            is_debug,
+            debug_tools,
             add_test_steps
         ])
         .run(tauri::generate_context!())

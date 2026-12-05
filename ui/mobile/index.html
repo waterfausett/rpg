@@ -174,12 +174,6 @@
         </div>
       </section>
 
-      <section class="card" id="apps-card" hidden>
-        <h3>Apps</h3>
-        <p>How each app you used this week counts toward screen time. Pick a category to override the one the app declares (<em>scroll</em> is what Doomscroll Resistance watches), or leave an app out entirely.</p>
-        <ul class="apps" id="apps"></ul>
-      </section>
-
       <section class="card" id="banners">
         <h3>Unlock banners</h3>
         <p>Achievements earned in the background appear as a banner over whatever you're doing, once your phone is unlocked.</p>
@@ -216,9 +210,18 @@
         <div id="sound-slots"></div>
       </section>
 
+      <section class="card" id="apps-card" hidden>
+        <h3>Apps</h3>
+        <p>How each app you used this week counts toward screen time. Pick a category to override the one the app declares (<em>scroll</em> is what Doomscroll Resistance watches), or leave an app out entirely.</p>
+        <details class="apps-more">
+          <summary id="apps-summary">Show apps</summary>
+          <ul class="apps" id="apps"></ul>
+        </details>
+      </section>
+
       <section class="card debug" id="debug" hidden>
         <h3>Debug</h3>
-        <p>Writes a week of sample steps to Health Connect, then syncs. For emulators: on a real phone this adds fake steps to your health data.</p>
+        <p>Writes a week of sample steps to Health Connect, then syncs. Shown on emulators only: on a real phone this would add fake steps to your health data.</p>
         <button class="ghost" id="seed" type="button">Add test steps</button>
       </section>
     </main>
