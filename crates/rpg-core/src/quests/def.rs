@@ -115,6 +115,7 @@ fn default_label(kind: EventKind) -> &'static str {
         EventKind::DeviceSession => "Use a tagged device",
         EventKind::Visit => "Spend time at a tagged place",
         EventKind::BatteryDaily => "Log a day of battery",
+        EventKind::Move => "Go for a walk, run, ride or drive",
     }
 }
 

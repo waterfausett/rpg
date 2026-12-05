@@ -365,7 +365,7 @@ $("banner").addEventListener("click", next);
 
 // ---- Access: steps, screen time, calls, photos ----
 
-const access = { health: false, usage: false, calls: false, photos: false, bluetooth: false, places: false };
+const access = { health: false, usage: false, calls: false, photos: false, bluetooth: false, places: false, motion: false };
 
 function setRow(id, ok, yes, no, button) {
   $(`${id}-state`).textContent = ok ? yes : no;
@@ -424,7 +424,9 @@ async function refreshAccess() {
     setRow("places", st.location, "Allowed. Tag networks below to track them.", "Off. Tag your home, work or gym Wi-Fi to track time at each. Android calls this location access; rpg reads only the Wi-Fi name.", st.location ? null : "Allow");
   }
   access.bluetooth = st.bluetooth;
+  setRow("motion", st.motion, "Allowed. Walks, runs, bike rides and drives as the phone detects them.", "Off. Detects walks, runs, bike rides and drives from the phone's motion, never where you go.");
   access.places = st.location;
+  access.motion = st.motion;
   return st.usage || st.callLog || st.photos;
 }
 
@@ -497,6 +499,16 @@ $("bluetooth-btn").addEventListener("click", async () => {
     else toast("Nearby devices access wasn't granted.");
   } catch (e) {
     toast(`Bluetooth: ${e}`);
+  }
+});
+
+$("motion-btn").addEventListener("click", async () => {
+  try {
+    const r = await invoke("request_motion");
+    await refreshAccess();
+    if (!r.granted) toast("Physical activity access wasn't granted.");
+  } catch (e) {
+    toast(`Motion: ${e}`);
   }
 });
 

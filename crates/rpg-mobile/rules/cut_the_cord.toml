@@ -1,5 +1,5 @@
-id = "unplugged"
-name = "Unplugged"
+id = "cut_the_cord"
+name = "Cut the Cord"
 tier = "silver"
 trigger = ["battery_daily"]
 filter = { charges = { max = 0 }, battery_min = { min = 20 } }

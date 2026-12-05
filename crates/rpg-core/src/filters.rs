@@ -87,6 +87,9 @@ pub struct RawFilter {
     pub place: Option<Vec<String>>,
     pub battery_min: Option<RawRange>,
     pub charges: Option<RawRange>,
+    pub move_minutes: Option<RawRange>,
+    /// Ways of moving (`walking`, `running`, `cycling`, `driving`), globs.
+    pub motion: Option<Vec<String>>,
     pub message_length: Option<RawRange>,
     pub open_sessions: Option<RawMin>,
     pub chain: Option<RawRange>,
@@ -127,6 +130,7 @@ pub struct Filter {
     workout: Option<GlobSet>,
     device: Option<GlobSet>,
     place: Option<GlobSet>,
+    motion: Option<GlobSet>,
     /// Matches when the inner filter doesn't. Like every other condition it needs the fields it
     /// reads: an event without them matches neither the filter nor its `not`.
     not: Option<Box<Filter>>,
@@ -280,6 +284,7 @@ impl TryFrom<RawFilter> for Filter {
                 ("visit_minutes", r.visit_minutes),
                 ("battery_min", r.battery_min),
                 ("charges", r.charges),
+                ("move_minutes", r.move_minutes),
             ]
             .into_iter()
             .filter_map(|(k, r)| Some((k, r?)))
@@ -295,6 +300,7 @@ impl TryFrom<RawFilter> for Filter {
             workout: glob_set("workout", r.workout)?,
             device: glob_set("device", r.device)?,
             place: glob_set("place", r.place)?,
+            motion: glob_set("motion", r.motion)?,
             not,
         })
     }
@@ -353,6 +359,7 @@ impl Filter {
             workout,
             device,
             place,
+            motion,
             not,
         } = self;
         message.is_none()
@@ -383,6 +390,7 @@ impl Filter {
             && workout.is_none()
             && device.is_none()
             && place.is_none()
+            && motion.is_none()
             && not.is_none()
     }
 
@@ -422,6 +430,7 @@ impl Filter {
             && (self.workout.is_none() || text("workout"))
             && (self.device.is_none() || text("device"))
             && (self.place.is_none() || text("place"))
+            && (self.motion.is_none() || text("motion"))
             && (self.open_sessions.is_none() || num("open_sessions"))
             && (self.pr_open_minutes.is_none()
                 || data_time(ev, "created_at").is_some() && data_time(ev, "merged_at").is_some())
@@ -563,6 +572,11 @@ impl Filter {
                 return false;
             }
         }
+        if let Some(g) = &self.motion {
+            if !text("motion").is_some_and(|m| g.is_match(m)) {
+                return false;
+            }
+        }
         if let Some(min) = self.open_sessions {
             if !data["open_sessions"].as_u64().is_some_and(|v| v >= min) {
                 return false;
@@ -617,7 +631,7 @@ impl Filter {
         let has = |k: &str| self.phone.iter().any(|(p, _)| *p == k);
         let screen = has("screen_minutes") || has("unlocks") || has("first_use") || has("data_mb") || has("mobile_mb") || self.category_minutes.is_some();
         let sleep = has("sleep_minutes") || has("bedtime") || has("wake");
-        let checks: [(&str, bool, &[EventKind]); 24] = [
+        let checks: [(&str, bool, &[EventKind]); 25] = [
             ("message/hash/message_length", commit_only, &[Commit]),
             ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
@@ -638,6 +652,7 @@ impl Filter {
             ("device/device_minutes", self.device.is_some() || has("device_minutes"), &[DeviceSession]),
             ("place/visit_minutes", self.place.is_some() || has("visit_minutes"), &[Visit]),
             ("battery_min/charges", has("battery_min") || has("charges"), &[BatteryDaily]),
+            ("motion/move_minutes", self.motion.is_some() || has("move_minutes"), &[Move]),
             ("workout/workout_minutes/distance_km", self.workout.is_some() || has("workout_minutes") || has("distance_km"), &[Workout]),
             ("sleep_minutes/bedtime/wake", sleep, &[SleepDaily]),
             ("chain", self.chain.is_some(), &[QuestCompleted]),

@@ -19,7 +19,7 @@ use rpg_core::xp;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
-use tauri_plugin_phone::{CallEnded, DailyData, DayCalls, DayPhotos, DayScreen, DaySleep, DaySteps, Morning, NightUse, PhoneBreak, PhotoTaken, WorkoutDone, DeviceSession, Visit, DayBattery};
+use tauri_plugin_phone::{CallEnded, DailyData, DayCalls, DayPhotos, DayScreen, DaySleep, DaySteps, Morning, NightUse, PhoneBreak, PhotoTaken, WorkoutDone, DeviceSession, Visit, DayBattery, Move};
 
 use crate::quests::{self, ActiveQuest, OfferView};
 use crate::settings::{ScreenSummary, Settings};
@@ -34,7 +34,7 @@ pub const DAILY_KINDS: [EventKind; 6] = [
     EventKind::BatteryDaily,
 ];
 /// Everything the phone records: the daily records, and the ones sent as they happen.
-pub const PHONE_KINDS: [EventKind; 15] = [
+pub const PHONE_KINDS: [EventKind; 16] = [
     EventKind::StepsDaily,
     EventKind::ScreenDaily,
     EventKind::CallsDaily,
@@ -50,6 +50,7 @@ pub const PHONE_KINDS: [EventKind; 15] = [
     EventKind::Workout,
     EventKind::DeviceSession,
     EventKind::Visit,
+    EventKind::Move,
 ];
 /// Step milestones that send a `steps_reached` event, besides every full thousand (which is how
 /// step exp accrues during the day).
@@ -295,6 +296,7 @@ impl Game {
         for (ev, tz) in &so_far {
             self.break_quest(ev, now, *tz, &mut report)?;
         }
+        let available = available(data);
         let tz_today = local_offset(data);
         let rested_before = rested::multiplier(&self.store, &self.cfg, today_date, tz_today)?.is_some();
         let mut events = Vec::new();
@@ -326,6 +328,9 @@ impl Game {
         }
         for v in &data.visits {
             events.push((v.date.clone(), visit_event(v)?));
+        }
+        for m in &data.moves {
+            events.push((m.date.clone(), move_event(m)?));
         }
         for d in data.battery.iter().filter(|d| d.date.as_str() < today) {
             events.push((d.date.clone(), battery_event(d)?));
@@ -376,7 +381,7 @@ impl Game {
                 });
             }
             if report.offer.is_none() && out.quest.is_none() {
-                report.offer = quests::maybe_offer(&self.store, &self.rules, &self.cfg, &ev, tz, today_date, roll)?;
+                report.offer = quests::maybe_offer(&self.store, &self.rules, &self.cfg, &available, &ev, tz, today_date, roll)?;
             }
             report.xp += out.xp_gains.iter().map(|g| g.amount).sum::<u64>();
             report.level_ups.extend(out.level_ups);
@@ -690,6 +695,26 @@ fn seed(paths: &Paths, files: &Dir, dest: &Path, prefix: &str) -> Result<()> {
             (Some(_), Some(_)) => {}
         }
     }
+    // A starter no longer shipped (retired or renamed) goes too, if the player never edited it.
+    let shipped: BTreeSet<String> = files.files().map(|f| format!("{prefix}{}", f.path().to_string_lossy())).collect();
+    // This folder's own entries: rules (no prefix) don't reach into `quests/`.
+    let ours = |k: &str| k.strip_prefix(prefix).is_some_and(|rest| !rest.contains('/'));
+    let retired: Vec<String> = seeded.keys().filter(|k| ours(k) && !shipped.contains(*k)).cloned().collect();
+    for key in retired {
+        let path = dest.join(&key[prefix.len()..]);
+        match std::fs::read(&path).ok().map(|b| fingerprint(&b)) {
+            Some(cur) if seeded[&key].as_deref() == Some(cur.as_str()) => {
+                std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+                seeded.remove(&key);
+            }
+            // Already gone: forget it.
+            None => {
+                seeded.remove(&key);
+            }
+            // Edited: the player's version stays (and stays theirs).
+            Some(_) => {}
+        }
+    }
     if seeded != before {
         let text: String = seeded
             .iter()
@@ -701,6 +726,25 @@ fn seed(paths: &Paths, files: &Dir, dest: &Path, prefix: &str) -> Result<()> {
         std::fs::write(&manifest, text).with_context(|| format!("writing {}", manifest.display()))?;
     }
     Ok(())
+}
+
+/// Kinds `data` shows the phone reading. Day lists come with their access (days without calls
+/// or photos included); live lists only when something happened.
+fn available(data: &DailyData) -> Vec<EventKind> {
+    use EventKind::*;
+    let lists: [(bool, &[EventKind]); 10] = [
+        (!data.steps.is_empty(), &[StepsDaily, StepsReached]),
+        (!data.screen.is_empty(), &[ScreenDaily, PhoneBreak, Morning, Night]),
+        (!data.calls.is_empty(), &[CallsDaily, Call]),
+        (!data.sleep.is_empty(), &[SleepDaily]),
+        (!data.photos.is_empty(), &[PhotosDaily, Photo]),
+        (!data.workouts.is_empty(), &[Workout]),
+        (!data.devices.is_empty(), &[DeviceSession]),
+        (!data.visits.is_empty(), &[Visit]),
+        (!data.battery.is_empty(), &[BatteryDaily]),
+        (!data.moves.is_empty(), &[Move]),
+    ];
+    lists.into_iter().filter(|(on, _)| *on).flat_map(|(_, k)| k.iter().copied()).collect()
 }
 
 /// The phone's UTC offset, from the newest day in `data` (UTC when it has none).
@@ -867,6 +911,12 @@ fn visit_event(v: &Visit) -> Result<(Event, FixedOffset)> {
     live_event(EventKind::Visit, Source::Phone, format!("visit-{}", v.id), &v.date, v.offset_seconds, millis(v.start_millis)?, data)
 }
 
+/// The kind and how long, at the time it ended.
+fn move_event(m: &Move) -> Result<(Event, FixedOffset)> {
+    let data = object(serde_json::json!({ "motion": m.motion, "move_minutes": m.minutes }));
+    live_event(EventKind::Move, Source::Phone, format!("move-{}", m.id), &m.date, m.offset_seconds, millis(m.end_millis)?, data)
+}
+
 /// Samples that span this much of a day count as the whole day.
 const BATTERY_FULL_DAY_HOURS: f64 = 12.0;
 
@@ -952,6 +1002,7 @@ fn progress(rule: &Rule, days: &[Event]) -> (Option<u64>, &'static str) {
                 [EventKind::Workout] => "workouts",
                 [EventKind::DeviceSession] => "sessions",
                 [EventKind::Visit] => "visits",
+                [EventKind::Move] => "times",
                 _ => "days",
             };
             (Some(matching.len() as u64), unit)
@@ -1159,6 +1210,33 @@ mod tests {
         let line = if with_fp { format!("{name}\t{}", fingerprint(old.as_bytes())) } else { name.to_string() };
         let text: String = text.lines().map(|l| if l.split('\t').next() == Some(name) { line.clone() } else { l.to_string() } + "\n").collect();
         std::fs::write(manifest, text).unwrap();
+    }
+
+    #[test]
+    fn retired_starter_rules_go_unless_edited() {
+        let home = tempfile::tempdir().unwrap();
+        drop(Game::open(home.path()).unwrap());
+        let rules = home.path().join("config/rules");
+        let manifest = home.path().join("data").join(MANIFEST);
+        let fp = |s: &str| fingerprint(s.as_bytes());
+        let old = "id = \"old_one\"
+";
+        let edited_old = "id = \"kept_one\"
+";
+        std::fs::write(rules.join("old_one.toml"), old).unwrap();
+        std::fs::write(rules.join("kept_one.toml"), "id = \"kept_one\" # mine
+").unwrap();
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        text.push_str(&format!("old_one.toml	{}
+kept_one.toml	{}
+", fp(old), fp(edited_old)));
+        std::fs::write(&manifest, text).unwrap();
+        drop(Game::open(home.path()).unwrap());
+        assert!(rules.join("quests").read_dir().unwrap().count() > 0, "quests untouched");
+        assert!(!rules.join("old_one.toml").exists(), "untouched and retired: removed");
+        assert!(rules.join("kept_one.toml").exists(), "edited: the player's now");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        assert!(!text.contains("old_one.toml") && text.contains("kept_one.toml"));
     }
 
     #[test]
@@ -1659,8 +1737,13 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let game = Game::open(home.path()).unwrap();
         let quiet = steps("2026-11-30", &[("2026-11-29", 2_000)]);
+        // Without workouts ever recorded (no access), it isn't offered.
+        let other = tempfile::tempdir().unwrap();
+        let offer = Game::open(other.path()).unwrap().record_with(&quiet, at("2026-11-30T09:00:00Z"), &mut lucky()).unwrap().offer;
+        assert_ne!(offer.map(|o| o.quest_id), Some("get_the_blood_pumping".into()));
         // Every quest after a quiet day hits; the first (by id) is offered.
-        let offer = game.record_with(&quiet, at("2026-11-30T09:00:00Z"), &mut lucky()).unwrap().offer.expect("offered");
+        let earlier = DailyData { workouts: vec![workout("old", "2026-11-20T17:00:00Z", 30, "running", None)], ..quiet.clone() };
+        let offer = game.record_with(&earlier, at("2026-11-30T09:00:00Z"), &mut lucky()).unwrap().offer.expect("offered");
         assert_eq!(offer.quest_id, "get_the_blood_pumping");
         let g = &game;
         g.accept_quest(at("2026-11-30T16:00:00Z")).unwrap();
@@ -1753,6 +1836,66 @@ mod tests {
         assert!(game.record_at(&data).unwrap().unlocks.is_empty(), "nothing is recorded twice");
     }
 
+    fn moved(motion: &str, end: &str, minutes: u64) -> Move {
+        let end = at(end);
+        let start = end.timestamp_millis() - minutes as i64 * 60_000;
+        Move {
+            id: format!("{motion}-{start}"),
+            date: end.with_timezone(&FixedOffset::east_opt(OFFSET).unwrap()).date_naive().to_string(),
+            offset_seconds: OFFSET,
+            start_millis: start,
+            end_millis: end.timestamp_millis(),
+            minutes,
+            motion: motion.into(),
+        }
+    }
+
+    #[test]
+    fn walks_rides_and_drives_unlock_their_achievements() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let data = DailyData {
+            today: "2026-11-30".into(),
+            moves: vec![
+                // 19:00 local (UTC-8) the 26th, then a walk a day for three days.
+                moved("walking", "2026-11-27T03:30:00Z", 30),
+                moved("walking", "2026-11-28T03:30:00Z", 75),
+                moved("walking", "2026-11-29T03:30:00Z", 25),
+                moved("running", "2026-11-29T16:00:00Z", 2),
+                moved("cycling", "2026-11-29T18:00:00Z", 40),
+                moved("driving", "2026-11-29T20:00:00Z", 50),
+            ],
+            ..DailyData::default()
+        };
+        let r = game.record_at(&data).unwrap();
+        assert_eq!(r.xp, r.unlocks.iter().map(|u| u.xp).sum::<u64>(), "moving earns no base exp");
+        let names: Vec<&str> = r.unlocks.iter().map(|u| u.name.as_str()).collect();
+        for want in ["Walkies", "Daily Constitutional", "The Long Way Round", "Evening Stroll", "Pedal Power", "Late for the Bus", "Mover and Shaker"] {
+            assert!(names.iter().any(|n| n.starts_with(want)), "{want}: {names:?}");
+        }
+        let sheet = game.sheet().unwrap();
+        assert_eq!(ach(&sheet, "walkies").progress, Some(3));
+        assert_eq!((ach(&sheet, "road_warrior").progress, ach(&sheet, "road_warrior").unit), (Some(50), "min"));
+        assert!(game.record_at(&data).unwrap().unlocks.is_empty(), "nothing is recorded twice");
+    }
+
+    #[test]
+    fn a_screen_heavy_day_offers_a_walk_once_walks_are_tracked() {
+        let heavy = |moves: Vec<Move>| DailyData {
+            today: "2026-11-30".into(),
+            screen: vec![screen("2026-11-29", 360, 40, 22.0, 0)],
+            moves,
+            ..DailyData::default()
+        };
+        let offered = |data: &DailyData| {
+            let home = tempfile::tempdir().unwrap();
+            let game = Game::open(home.path()).unwrap();
+            game.record_with(data, at("2026-11-30T09:00:00Z"), &mut lucky()).unwrap().offer.map(|o| o.quest_id)
+        };
+        assert_ne!(offered(&heavy(vec![])).as_deref(), Some("fresh_air"), "no motion access, no walk quest");
+        assert_eq!(offered(&heavy(vec![moved("walking", "2026-11-20T03:30:00Z", 30)])).as_deref(), Some("fresh_air"));
+    }
+
     fn battery(date: &str, min: u32, charges: u32, hours: f64) -> DayBattery {
         DayBattery { date: date.into(), offset_seconds: OFFSET, min, max: 100, charges, hours }
     }
@@ -1777,7 +1920,7 @@ mod tests {
         let r = game.record_at(&data).unwrap();
         assert_eq!(r.new_days, 4);
         let names: Vec<&str> = r.unlocks.iter().map(|u| u.name.as_str()).collect();
-        for want in ["Living on the Edge", "Running on Fumes", "Snack Charging", "Tethered", "Unplugged"] {
+        for want in ["Living on the Edge", "Running on Fumes", "Snack Charging", "Tethered", "Cut the Cord"] {
             assert_eq!(names.iter().filter(|n| n.starts_with(want)).count(), 1, "{want}: {names:?}");
         }
     }

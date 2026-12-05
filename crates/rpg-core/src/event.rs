@@ -47,6 +47,8 @@ pub enum EventKind {
     Visit,
     /// One local day of battery readings, sent once the day is over.
     BatteryDaily,
+    /// One stretch of walking, running, cycling or driving the phone detected, at the time it ended.
+    Move,
 }
 
 impl EventKind {
@@ -77,6 +79,7 @@ impl EventKind {
             EventKind::DeviceSession => "device_session",
             EventKind::Visit => "visit",
             EventKind::BatteryDaily => "battery_daily",
+            EventKind::Move => "move",
         }
     }
 
@@ -94,7 +97,7 @@ pub enum Source {
     Claude,
     Quest,
     Health,
-    /// The phone itself: usage stats, the call log, photos, Bluetooth, Wi-Fi and the battery.
+    /// The phone itself: usage stats, the call log, photos, Bluetooth, Wi-Fi, the battery and motion.
     Phone,
 }
 

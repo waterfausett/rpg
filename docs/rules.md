@@ -73,6 +73,7 @@ Unknown fields are a load error, so a typo is reported rather than silently igno
 | `device_session` | Bluetooth (Android app) | `date`, `device` (the player's tag: `car`, `headphones`, `speaker`, `watch` or `other`), `device_minutes`. One per connection of a tagged device, timed when it disconnected. No base exp |
 | `visit` | Wi-Fi (Android app) | `date` (the day it began), `place` (the player's tag: `home`, `work`, `gym`, `school` or `other`), `visit_minutes`. One per stay on a tagged Wi-Fi network, timed when it began (so `hours` reads the arrival) and sent once it's over. Back on the same place within 10 minutes is one visit. No base exp |
 | `battery_daily` | the battery (Android app) | `date`, `battery_min` (the lowest charge seen, in percent), `charges` (times plugged in). Sampled, not continuous: over a day the samples span 12 hours or more both are always there; otherwise `battery_min` only when 20 or less and `charges` only when 1 or more, so a filter never reads more into a partial day than it saw. One per finished day. No base exp |
+| `move` | activity recognition (Android app) | `date`, `motion` (`walking`, `running`, `cycling` or `driving`, any vehicle), `move_minutes`. One per stretch the phone detected, timed when it ended. The same again within 3 minutes is one stretch. No base exp |
 | `photos_daily` | photos (Android app) | `date`, `photos` (camera shots that day, bursts counted once). One per finished day, days without photos included |
 | `calls_daily` | call log (Android app) | `date`, `calls` (calls that connected, either way), `call_minutes`, `missed`. One per finished day, days without calls included |
 
@@ -123,6 +124,8 @@ A filter that can never match one of the rule's `trigger` kinds is a load error 
 | `device` | list of globs | `device_session` | the device's tag matches one of the globs (`device = ["car"]`) |
 | `visit_minutes` | `{ min, max }` | `visit` | how long the visit lasted is within the range |
 | `place` | list of globs | `visit` | the place's tag matches one of the globs (`place = ["work"]`) |
+| `move_minutes` | `{ min, max }` | `move` | how long the stretch lasted is within the range |
+| `motion` | list of globs | `move` | the way of moving matches one of the globs (`motion = ["walking"]`) |
 | `battery_min`, `charges` | `{ min, max }` | `battery_daily` | that field is within the range (a field the day doesn't have never matches; see `battery_daily`) |
 | `workout` | list of globs | `workout` | the workout type matches one of the globs (`workout = ["running"]`) |
 | `late_minutes` | `{ min, max }` | `night` | that field is within the range (`{ max = 0 }` is "no use after 11 pm") |
@@ -270,7 +273,7 @@ fallback = "A commit on every day of the month."
 
 | Type | Parameters | Value |
 | --- | --- | --- |
-| `lifetime` | optional `sum = "<data field>"` or `distinct = "repo"` / `"workout"` / `"place"` (not both) | the number of matching events; with `sum`, the total of that numeric data field (missing counts as 0, rounded down); with `distinct = "repo"`, the number of distinct repos (an event's `github_repo` when it has one, so clones and worktrees of one GitHub repo count once; otherwise its local path); with `distinct = "workout"` or `"place"`, the number of different workout types or place tags |
+| `lifetime` | optional `sum = "<data field>"` or `distinct = "repo"` / `"workout"` / `"place"` / `"motion"` (not both) | the number of matching events; with `sum`, the total of that numeric data field (missing counts as 0, rounded down); with `distinct = "repo"`, the number of distinct repos (an event's `github_repo` when it has one, so clones and worktrees of one GitHub repo count once; otherwise its local path); with `distinct = "workout"`, `"place"` or `"motion"`, the number of different workout types, place tags or ways of moving |
 | `streak_days` | | consecutive local days with a matching event, ending today |
 | `meta` | `of = "distinct_unlocks"` / `"same_unlock"` | counts of your own unlocks, leaving out this rule's own. `distinct_unlocks`: the number of different achievements unlocked, where a ladder (or a skill ladder) counts once whatever its steps. `same_unlock`: the most times any one single (non-ladder) achievement was unlocked. Meta rules run after the other rules for the same event, so they count that event's unlocks. |
 | `skill_level` | | per skill: on every triggering event, each skill's current level is worked out from its stored skill exp (on the `[skill_levels]` curve), and every step with `at` at or below that level that isn't unlocked yet unlocks for that skill. So a skill already past a step (say, levelled while the rule was off) catches up on the next triggering event, whether or not that event levels anything. Each skill gets its own steps (see [Step ids](#step-ids)), named e.g. "Skill Master: Rust (Bronze)". A new skill file gets its steps automatically. It has no single progress value. |

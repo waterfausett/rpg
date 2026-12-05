@@ -87,6 +87,7 @@ class SoundArgs {
         // Android 12+ only grants precise location when asked for both.
         Permission(strings = [Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION], alias = "location"),
         Permission(strings = [Manifest.permission.ACCESS_BACKGROUND_LOCATION], alias = "backgroundLocation"),
+        Permission(strings = [Manifest.permission.ACTIVITY_RECOGNITION], alias = "motion"),
     ],
 )
 class PhonePlugin(private val activity: Activity) : Plugin(activity) {
@@ -176,7 +177,25 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
         ret.put("location", Places.located(activity))
         ret.put("backgroundLocation", Places.background(activity))
         ret.put("locationOn", Places.locationOn(activity))
+        ret.put("motion", Motion.allowed(activity))
         invoke.resolve(ret)
+    }
+
+    @Command
+    fun requestMotion(invoke: Invoke) {
+        if (Motion.allowed(activity)) {
+            motionResult(invoke)
+            return
+        }
+        requestPermissionForAlias("motion", invoke, "motionResult")
+    }
+
+    @PermissionCallback
+    fun motionResult(invoke: Invoke) {
+        val ret = JSObject()
+        ret.put("granted", Motion.allowed(activity))
+        invoke.resolve(ret)
+        if (Motion.allowed(activity)) runCatching { Background.apply(activity) }
     }
 
     /** Precise location first; once that's in, "Allow all the time" (Android's settings page). */

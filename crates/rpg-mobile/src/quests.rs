@@ -94,10 +94,13 @@ fn def<'a>(rules: &'a Rules, id: &str) -> Option<&'a QuestDef> {
 
 /// Yesterday's record `ev` may raise an offer for `today`: quests on, nothing active or waiting,
 /// and the quest's own chance, cooldown and the global gap (counted in day-record time).
+/// `available`: kinds the phone is reading now (see [`crate::game`]).
+#[allow(clippy::too_many_arguments)]
 pub fn maybe_offer(
     store: &Store,
     rules: &Rules,
     cfg: &Config,
+    available: &[EventKind],
     ev: &Event,
     tz: FixedOffset,
     today: NaiveDate,
@@ -107,8 +110,20 @@ pub fn maybe_offer(
     if ev.data["date"].as_str() != yesterday.as_deref() || pending(store)?.is_some() {
         return Ok(None);
     }
+    // Only quests the phone can see done: each step's kind is being read now or has been
+    // recorded before (so a workout quest waits for workout access, a walk quest for motion).
+    let mut quests = Vec::new();
+    for q in &rules.quests {
+        let mut seen = true;
+        for s in &q.steps {
+            seen = seen && (available.contains(&s.kind) || store.count_live_events(s.kind)? > 0);
+        }
+        if seen {
+            quests.push(q.clone());
+        }
+    }
     // `now` = the record's own time: it's "fresh", and cooldowns count in days of records.
-    let Some(offer) = state::offer_for(store, &rules.quests, cfg, ev, ev.ts, tz, roll)? else { return Ok(None) };
+    let Some(offer) = state::offer_for(store, &quests, cfg, ev, ev.ts, tz, roll)? else { return Ok(None) };
     let p = Pending {
         quest_id: offer.quest_id.clone(),
         trigger_id: ev.id.clone(),

@@ -25,7 +25,7 @@ object Sync {
      * photos), a device or network is tagged, or the battery has been sampled.
      */
     suspend fun anything(ctx: Context): Boolean =
-        Battery.tracking(ctx) || Devices.tracking(ctx) || Places.tracking(ctx) || Usage.allowed(ctx) || Calls.allowed(ctx) || Photos.allowed(ctx) ||
+        Battery.tracking(ctx) || Devices.tracking(ctx) || Places.tracking(ctx) || Motion.tracking(ctx) || Usage.allowed(ctx) || Calls.allowed(ctx) || Photos.allowed(ctx) ||
             Health.available(ctx) && Health.granted(ctx).let { it.contains(Health.READ) || it.contains(Health.SLEEP) || it.contains(Health.EXERCISE) }
 
     /**
@@ -63,6 +63,7 @@ object Sync {
             }
             if (Devices.tracking(ctx)) out.put("devices", Devices.sessions(ctx, days))
             if (Places.tracking(ctx)) out.put("visits", Places.visits(ctx, days))
+            if (Motion.tracking(ctx)) out.put("moves", Motion.moves(ctx, days))
             out.put("battery", Battery.days(ctx, days))
             if (Photos.allowed(ctx)) {
                 val scan = timed("photos") { Photos.scan(ctx, days) }

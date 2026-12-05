@@ -134,6 +134,10 @@ impl<R: Runtime> Phone<R> {
     pub fn request_location(&self) -> Result<LocationGranted> {
         Ok(self.0.run_mobile_plugin("requestLocation", ())?)
     }
+    /// Asks for physical activity (Android 10+), for walks, runs, rides and drives.
+    pub fn request_motion(&self) -> Result<Granted> {
+        Ok(self.0.run_mobile_plugin("requestMotion", ())?)
+    }
     /// Tagged Wi-Fi networks, and the connected one.
     pub fn places(&self) -> Result<Places> {
         Ok(self.0.run_mobile_plugin("places", ())?)

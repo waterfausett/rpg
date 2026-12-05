@@ -11,5 +11,9 @@
         <receiver
             android:name="dev.rpg.phone.DebugSyncReceiver"
             android:exported="true" />
+        <!-- Feeds a walk, run, ride or drive starting or stopping, as Play services would (the adb command is in Motion.kt). -->
+        <receiver
+            android:name="dev.rpg.phone.DebugMotionReceiver"
+            android:exported="true" />
     </application>
 </manifest>

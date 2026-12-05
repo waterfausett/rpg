@@ -192,6 +192,12 @@ async fn request_location(app: tauri::AppHandle) -> Result<tauri_plugin_phone::L
     app.phone().request_location().map_err(err)
 }
 
+/// Physical activity (walks, runs, rides and drives).
+#[tauri::command]
+async fn request_motion(app: tauri::AppHandle) -> Result<Granted, String> {
+    app.phone().request_motion().map_err(err)
+}
+
 #[tauri::command]
 async fn places(app: tauri::AppHandle) -> Result<tauri_plugin_phone::Places, String> {
     app.phone().places().map_err(err)
@@ -379,6 +385,7 @@ pub fn run() {
             paired_devices,
             set_device_tag,
             request_location,
+            request_motion,
             places,
             set_place_tag,
             banner_status,

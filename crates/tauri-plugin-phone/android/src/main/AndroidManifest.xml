@@ -37,6 +37,10 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
 
+    <!-- Motion: walks, runs, rides and drives (activity recognition). -->
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <uses-permission android:name="com.google.android.gms.permission.ACTIVITY_RECOGNITION" />
+
     <!-- Unlock banners: drawn over other apps, or notifications as the fallback. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -116,6 +120,11 @@
         <!-- A Wi-Fi network connected (a network callback rpg registers), also while closed. -->
         <receiver
             android:name="dev.rpg.phone.PlaceReceiver"
+            android:exported="false" />
+
+        <!-- Starts and stops of walks, runs, rides and drives, from Play services. -->
+        <receiver
+            android:name="dev.rpg.phone.MotionReceiver"
             android:exported="false" />
 
         <receiver

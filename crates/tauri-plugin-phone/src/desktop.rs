@@ -23,7 +23,7 @@ impl<R: Runtime> Phone<R> {
         Err(Error::Unsupported)
     }
     pub fn access_status(&self) -> Result<AccessStatus> {
-        Ok(AccessStatus { usage: false, call_log: false, photos: false, photos_partial: false, bluetooth: false, location: false, background_location: false, location_on: false })
+        Ok(AccessStatus { usage: false, call_log: false, photos: false, photos_partial: false, bluetooth: false, location: false, background_location: false, location_on: false, motion: false })
     }
     pub fn request_usage(&self) -> Result<Granted> {
         Err(Error::Unsupported)
@@ -44,6 +44,9 @@ impl<R: Runtime> Phone<R> {
         Err(Error::Unsupported)
     }
     pub fn request_location(&self) -> Result<LocationGranted> {
+        Err(Error::Unsupported)
+    }
+    pub fn request_motion(&self) -> Result<Granted> {
         Err(Error::Unsupported)
     }
     pub fn places(&self) -> Result<Places> {

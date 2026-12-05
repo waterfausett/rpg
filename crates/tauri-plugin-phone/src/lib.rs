@@ -5,6 +5,7 @@
 //! - Bluetooth: how long devices the player tagged (car, headphones, ...) were connected.
 //! - Wi-Fi: time on networks the player tagged as places (home, work, ...).
 //! - Battery: each day's lowest charge and how often it was plugged in.
+//! - Motion: walks, runs, rides and drives, from Android's activity recognition.
 //! - Background sync: a WorkManager job, or an always-on service that also syncs on unlock.
 //!   Either one runs the engine through `rpg_mobile_lib`'s JNI entry point, not through Tauri.
 //! - Unlock banners: drawn over other apps once the phone is unlocked, or posted as
@@ -244,6 +245,23 @@ pub struct Visit {
     pub place: String,
 }
 
+/// One stretch of walking, running, cycling or driving, from Android's activity recognition.
+/// Only the kind and timing: never where.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Move {
+    /// The kind and when it began, so a stretch is recorded once.
+    pub id: String,
+    /// The local date it ended.
+    pub date: String,
+    pub offset_seconds: i32,
+    pub start_millis: i64,
+    pub end_millis: i64,
+    pub minutes: u64,
+    /// `walking`, `running`, `cycling` or `driving`.
+    pub motion: String,
+}
+
 /// A tagged Wi-Fi network, for Settings.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Place {
@@ -389,6 +407,9 @@ pub struct DailyData {
     /// Days with battery samples, oldest first, today included.
     #[serde(default)]
     pub battery: Vec<DayBattery>,
+    /// Finished stretches of moving, oldest first (motion access).
+    #[serde(default)]
+    pub moves: Vec<Move>,
 }
 
 /// An app used in the last week (from usage stats), for the settings screen.
@@ -431,6 +452,9 @@ pub struct AccessStatus {
     /// The phone's location switch is on (names are hidden while it's off).
     #[serde(default)]
     pub location_on: bool,
+    /// Physical activity (Android 10+), for walks, runs, rides and drives.
+    #[serde(default)]
+    pub motion: bool,
 }
 
 /// How unlock banners reach the player, and how background sync runs.
