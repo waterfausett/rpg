@@ -74,6 +74,8 @@ pub struct RawFilter {
     pub late_minutes: Option<RawRange>,
     pub photos: Option<RawRange>,
     pub workout_minutes: Option<RawRange>,
+    pub data_mb: Option<RawRange>,
+    pub mobile_mb: Option<RawRange>,
     pub distance_km: Option<RawRange>,
     /// Workout types (`running`, `cycling`, ...), globs.
     pub workout: Option<Vec<String>>,
@@ -267,6 +269,8 @@ impl TryFrom<RawFilter> for Filter {
                 ("workout_minutes", r.workout_minutes),
                 ("distance_km", r.distance_km),
                 ("device_minutes", r.device_minutes),
+                ("data_mb", r.data_mb),
+                ("mobile_mb", r.mobile_mb),
             ]
             .into_iter()
             .filter_map(|(k, r)| Some((k, r?)))
@@ -593,7 +597,7 @@ impl Filter {
         let commit_only =
             self.message.is_some() || self.hash.is_some() || self.hash_palindrome.is_some() || self.message_length.is_some();
         let has = |k: &str| self.phone.iter().any(|(p, _)| *p == k);
-        let screen = has("screen_minutes") || has("unlocks") || has("first_use") || self.category_minutes.is_some();
+        let screen = has("screen_minutes") || has("unlocks") || has("first_use") || has("data_mb") || has("mobile_mb") || self.category_minutes.is_some();
         let sleep = has("sleep_minutes") || has("bedtime") || has("wake");
         let checks: [(&str, bool, &[EventKind]); 22] = [
             ("message/hash/message_length", commit_only, &[Commit]),
@@ -603,7 +607,7 @@ impl Filter {
             ("session_minutes", self.session_minutes.is_some(), &[ClaudeSessionEnd]),
             ("open_sessions", self.open_sessions.is_some(), &[ClaudeSessionStart]),
             ("steps", self.steps.is_some(), &[StepsDaily, StepsReached]),
-            ("screen_minutes/unlocks/first_use/category_minutes", screen, &[ScreenDaily]),
+            ("screen_minutes/unlocks/first_use/data_mb/mobile_mb/category_minutes", screen, &[ScreenDaily]),
             ("last_use", has("last_use"), &[ScreenDaily, Night]),
             ("late_minutes", has("late_minutes"), &[Night]),
             ("calls", has("calls"), &[CallsDaily]),

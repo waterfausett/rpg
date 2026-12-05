@@ -1,12 +1,15 @@
 package dev.rpg.phone
 
 import android.app.AppOpsManager
+import android.app.usage.NetworkStats
+import android.app.usage.NetworkStatsManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.os.Process
@@ -91,6 +94,17 @@ object Usage {
      * Pickups and breaks go by unlocks, so an alarm or a glance at the lock screen isn't using
      * the phone. On a phone with no lock screen (no unlocks at all), the screen turning on counts.
      */
+    /**
+     * Bytes the whole phone sent and received over [type] (Wi-Fi or mobile) in [from]..[to], from
+     * Android's network stats (usage access covers them). Null where Android won't say.
+     */
+    private fun dataBytes(ctx: Context, type: Int, from: Long, to: Long): Long? = runCatching {
+        val stats = ctx.getSystemService(NetworkStatsManager::class.java)
+        @Suppress("DEPRECATION")
+        val b: NetworkStats.Bucket = stats.querySummaryForDevice(type, null, from, to)
+        b.rxBytes + b.txBytes
+    }.getOrNull()
+
     fun scan(ctx: Context, days: Int = DAYS): JSONObject {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
@@ -286,6 +300,8 @@ object Usage {
                     .put("offsetSeconds", zone.rules.getOffset(Instant.ofEpochMilli(dayStart)).totalSeconds)
                 // Android 9+ reports unlocks; none at all on a day of use means no lock screen.
                 if (Build.VERSION.SDK_INT >= 28 && (day.unlocks > 0 || day.apps.isEmpty())) o.put("unlocks", day.unlocks)
+                dataBytes(ctx, ConnectivityManager.TYPE_WIFI, dayStart, dayEnd)?.let { o.put("wifiBytes", it) }
+                dataBytes(ctx, ConnectivityManager.TYPE_MOBILE, dayStart, dayEnd)?.let { o.put("mobileBytes", it) }
                 val apps = JSONArray()
                 for ((pkg, app) in day.apps) {
                     apps.put(

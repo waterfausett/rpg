@@ -746,6 +746,14 @@ fn screen_event(d: &DayScreen, s: &ScreenSummary) -> Result<(Event, FixedOffset)
     if let Some(u) = d.unlocks {
         data.insert("unlocks".into(), u.into());
     }
+    // Megabytes, when Android reports them; the total only with both.
+    const MB: u64 = 1_000_000;
+    if let Some(m) = d.mobile_bytes {
+        data.insert("mobile_mb".into(), (m / MB).into());
+        if let Some(w) = d.wifi_bytes {
+            data.insert("data_mb".into(), ((m + w) / MB).into());
+        }
+    }
     for (k, v) in [("first_use", s.first_use), ("last_use", s.last_use)] {
         if let Some(v) = v {
             data.insert(k.into(), v.into());
@@ -976,6 +984,7 @@ mod tests {
                 app("com.reddit.frontpage", "news", reddit, 8.0, 12.0),
                 app("com.chess", "game", minutes - reddit, 9.0, last_use),
             ],
+            ..DayScreen::default()
         }
     }
 
@@ -1660,6 +1669,22 @@ mod tests {
         assert_eq!((ach(&sheet, "behind_the_wheel").progress, ach(&sheet, "behind_the_wheel").unit), (Some(152), "min"));
         assert_eq!(ach(&sheet, "soundtrack").progress, Some(200), "the watch isn't music");
         assert!(game.record_at(&data).unwrap().unlocks.is_empty(), "nothing is recorded twice");
+    }
+
+    #[test]
+    fn data_use_lands_on_the_screen_day() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let mut hog = screen("2026-11-28", 60, 20, 22.0, 0);
+        (hog.mobile_bytes, hog.wifi_bytes) = (Some(6_200_000_000), Some(1_000_000_000));
+        let mut quiet = screen("2026-11-29", 60, 20, 22.0, 0);
+        (quiet.mobile_bytes, quiet.wifi_bytes) = (Some(20_000_000), Some(60_000_000));
+        let unknown = screen("2026-11-27", 60, 20, 22.0, 0);
+        let data = DailyData { today: "2026-11-30".into(), screen: vec![unknown, hog, quiet], ..DailyData::default() };
+        let r = game.record_at(&data).unwrap();
+        let names: Vec<&str> = r.unlocks.iter().map(|u| u.name.as_str()).collect();
+        assert!(names.contains(&"Data Hog") && names.contains(&"Analog Day"), "{names:?}");
+        assert_eq!(names.iter().filter(|n| **n == "Analog Day").count(), 1, "a day without data stats isn't analog");
     }
 
     #[test]

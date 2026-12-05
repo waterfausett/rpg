@@ -86,6 +86,12 @@ pub struct DayScreen {
     /// Times the lock screen was dismissed. Left out where Android doesn't report it (before
     /// Android 9, or with no lock screen).
     pub unlocks: Option<u64>,
+    /// Bytes the phone sent and received over Wi-Fi and mobile data that day (network stats,
+    /// under usage access). Left out where Android doesn't report them.
+    #[serde(default)]
+    pub wifi_bytes: Option<u64>,
+    #[serde(default)]
+    pub mobile_bytes: Option<u64>,
     /// Apps in the foreground that day, the home screen and system UI not counted.
     #[serde(default)]
     pub apps: Vec<AppUse>,

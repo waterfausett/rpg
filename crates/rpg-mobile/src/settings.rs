@@ -134,7 +134,7 @@ mod tests {
     }
 
     fn day(apps: Vec<AppUse>) -> DayScreen {
-        DayScreen { date: "2026-11-29".into(), offset_seconds: 0, unlocks: Some(10), apps }
+        DayScreen { date: "2026-11-29".into(), offset_seconds: 0, unlocks: Some(10), apps, ..DayScreen::default() }
     }
 
     #[test]
