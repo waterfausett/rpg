@@ -171,6 +171,22 @@ async fn request_photos(app: tauri::AppHandle) -> Result<Granted, String> {
 }
 
 #[tauri::command]
+async fn request_bluetooth(app: tauri::AppHandle) -> Result<Granted, String> {
+    app.phone().request_bluetooth().map_err(err)
+}
+
+#[tauri::command]
+async fn paired_devices(app: tauri::AppHandle) -> Result<Vec<tauri_plugin_phone::PairedDevice>, String> {
+    app.phone().paired_devices().map_err(err)
+}
+
+/// `tag` null stops tracking the device.
+#[tauri::command]
+async fn set_device_tag(app: tauri::AppHandle, address: String, tag: Option<String>) -> Result<(), String> {
+    app.phone().set_device_tag(&address, tag.as_deref()).map_err(err)
+}
+
+#[tauri::command]
 async fn banner_status(app: tauri::AppHandle) -> Result<BannerStatus, String> {
     app.phone().banner_status().map_err(err)
 }
@@ -342,6 +358,9 @@ pub fn run() {
             request_usage,
             request_call_log,
             request_photos,
+            request_bluetooth,
+            paired_devices,
+            set_device_tag,
             banner_status,
             request_overlay,
             request_notifications,

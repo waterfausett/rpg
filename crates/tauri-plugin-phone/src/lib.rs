@@ -2,6 +2,7 @@
 //! - Health Connect: availability, permissions, daily step totals, sleep and workouts.
 //! - Usage access and the call log: daily screen time, unlocks and call time.
 //! - Photos: when camera photos were taken (never the images).
+//! - Bluetooth: how long devices the player tagged (car, headphones, ...) were connected.
 //! - Background sync: a WorkManager job, or an always-on service that also syncs on unlock.
 //!   Either one runs the engine through `rpg_mobile_lib`'s JNI entry point, not through Tauri.
 //! - Unlock banners: drawn over other apps once the phone is unlocked, or posted as
@@ -194,6 +195,36 @@ pub struct WorkoutDone {
     pub distance_meters: Option<u64>,
 }
 
+/// One stretch a tagged Bluetooth device was connected. Only its tag and timing: never the
+/// device's name or address.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceSession {
+    /// The tag and when it connected, so a session is recorded once.
+    pub id: String,
+    /// The local date it disconnected.
+    pub date: String,
+    pub offset_seconds: i32,
+    pub start_millis: i64,
+    pub end_millis: i64,
+    pub minutes: u64,
+    /// The player's tag: `car`, `headphones`, `speaker`, `watch` or `other`.
+    pub device: String,
+}
+
+/// A paired Bluetooth device, for tagging in Settings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct PairedDevice {
+    pub address: String,
+    pub name: String,
+    pub tag: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PairedDevices {
+    pub devices: Vec<PairedDevice>,
+}
+
 /// A stretch with the screen off, counted over waking hours (07:00 to 23:00) only. Stretches
 /// with the phone switched off or dead aren't breaks.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -287,6 +318,9 @@ pub struct DailyData {
     /// Workouts that have ended, oldest first (Health Connect).
     #[serde(default)]
     pub workouts: Vec<WorkoutDone>,
+    /// Finished connections of tagged Bluetooth devices, oldest first.
+    #[serde(default)]
+    pub devices: Vec<DeviceSession>,
 }
 
 /// An app used in the last week (from usage stats), for the settings screen.
@@ -317,6 +351,9 @@ pub struct AccessStatus {
     /// Only some photos were allowed (Android 14+ "Select photos").
     #[serde(default)]
     pub photos_partial: bool,
+    /// Paired Bluetooth devices can be read ("Nearby devices" on Android 12+).
+    #[serde(default)]
+    pub bluetooth: bool,
 }
 
 /// How unlock banners reach the player, and how background sync runs.

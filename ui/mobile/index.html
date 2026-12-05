@@ -172,6 +172,10 @@
           <div><strong>Photos</strong><span class="state" id="photos-state"></span></div>
           <button class="ghost small" id="photos-btn" type="button">Allow</button>
         </div>
+        <div class="row">
+          <div><strong>Bluetooth devices</strong><span class="state" id="bluetooth-state"></span></div>
+          <button class="ghost small" id="bluetooth-btn" type="button">Allow</button>
+        </div>
       </section>
 
       <section class="card" id="banners">
@@ -208,6 +212,12 @@
           <input type="range" id="volume" min="0" max="100" step="5" aria-label="Volume">
         </div>
         <div id="sound-slots"></div>
+      </section>
+
+      <section class="card" id="devices-card" hidden>
+        <h3>Devices</h3>
+        <p>Tag the paired devices you want tracked: rpg counts how long each stays connected, from the next time it connects. Untagged devices are ignored, and names are never stored.</p>
+        <ul class="apps" id="devices"></ul>
       </section>
 
       <section class="card" id="apps-card" hidden>

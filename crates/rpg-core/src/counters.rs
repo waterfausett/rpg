@@ -441,7 +441,7 @@ fn github_key(e: &Event) -> Option<&str> {
         EventKind::Commit | EventKind::MergeConflictResolved | EventKind::Push => e.data["github_repo"].as_str(),
         EventKind::PrOpened | EventKind::PrMerged | EventKind::ReviewSubmitted => e.repo.as_deref(),
         EventKind::ClaudeSessionStart | EventKind::ClaudeSessionEnd | EventKind::QuestCompleted | EventKind::QuestFailed | EventKind::StepsDaily | EventKind::ScreenDaily | EventKind::CallsDaily | EventKind::SleepDaily
-        | EventKind::StepsReached | EventKind::Call | EventKind::PhoneBreak | EventKind::Morning | EventKind::Night | EventKind::PhotosDaily | EventKind::Photo | EventKind::Workout => None,
+        | EventKind::StepsReached | EventKind::Call | EventKind::PhoneBreak | EventKind::Morning | EventKind::Night | EventKind::PhotosDaily | EventKind::Photo | EventKind::Workout | EventKind::DeviceSession => None,
     }
     .filter(|k| !k.is_empty())
 }

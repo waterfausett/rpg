@@ -77,6 +77,9 @@ pub struct RawFilter {
     pub distance_km: Option<RawRange>,
     /// Workout types (`running`, `cycling`, ...), globs.
     pub workout: Option<Vec<String>>,
+    pub device_minutes: Option<RawRange>,
+    /// Device tags (`car`, `headphones`, ...), globs.
+    pub device: Option<Vec<String>>,
     pub message_length: Option<RawRange>,
     pub open_sessions: Option<RawMin>,
     pub chain: Option<RawRange>,
@@ -115,6 +118,7 @@ pub struct Filter {
     chain: Option<RawRange>,
     quest: Option<GlobSet>,
     workout: Option<GlobSet>,
+    device: Option<GlobSet>,
     /// Matches when the inner filter doesn't. Like every other condition it needs the fields it
     /// reads: an event without them matches neither the filter nor its `not`.
     not: Option<Box<Filter>>,
@@ -262,6 +266,7 @@ impl TryFrom<RawFilter> for Filter {
                 ("photos", r.photos),
                 ("workout_minutes", r.workout_minutes),
                 ("distance_km", r.distance_km),
+                ("device_minutes", r.device_minutes),
             ]
             .into_iter()
             .filter_map(|(k, r)| Some((k, r?)))
@@ -275,6 +280,7 @@ impl TryFrom<RawFilter> for Filter {
             chain: r.chain,
             quest: glob_set("quest", r.quest)?,
             workout: glob_set("workout", r.workout)?,
+            device: glob_set("device", r.device)?,
             not,
         })
     }
@@ -331,6 +337,7 @@ impl Filter {
             chain,
             quest,
             workout,
+            device,
             not,
         } = self;
         message.is_none()
@@ -359,6 +366,7 @@ impl Filter {
             && chain.is_none()
             && quest.is_none()
             && workout.is_none()
+            && device.is_none()
             && not.is_none()
     }
 
@@ -396,6 +404,7 @@ impl Filter {
             && (self.chain.is_none() || num("chain"))
             && (self.quest.is_none() || text("quest_id"))
             && (self.workout.is_none() || text("workout"))
+            && (self.device.is_none() || text("device"))
             && (self.open_sessions.is_none() || num("open_sessions"))
             && (self.pr_open_minutes.is_none()
                 || data_time(ev, "created_at").is_some() && data_time(ev, "merged_at").is_some())
@@ -527,6 +536,11 @@ impl Filter {
                 return false;
             }
         }
+        if let Some(g) = &self.device {
+            if !text("device").is_some_and(|d| g.is_match(d)) {
+                return false;
+            }
+        }
         if let Some(min) = self.open_sessions {
             if !data["open_sessions"].as_u64().is_some_and(|v| v >= min) {
                 return false;
@@ -581,7 +595,7 @@ impl Filter {
         let has = |k: &str| self.phone.iter().any(|(p, _)| *p == k);
         let screen = has("screen_minutes") || has("unlocks") || has("first_use") || self.category_minutes.is_some();
         let sleep = has("sleep_minutes") || has("bedtime") || has("wake");
-        let checks: [(&str, bool, &[EventKind]); 21] = [
+        let checks: [(&str, bool, &[EventKind]); 22] = [
             ("message/hash/message_length", commit_only, &[Commit]),
             ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
@@ -599,6 +613,7 @@ impl Filter {
             ("break_minutes", has("break_minutes"), &[PhoneBreak]),
             ("first_pickup", has("first_pickup"), &[Morning]),
             ("photos", has("photos"), &[PhotosDaily]),
+            ("device/device_minutes", self.device.is_some() || has("device_minutes"), &[DeviceSession]),
             ("workout/workout_minutes/distance_km", self.workout.is_some() || has("workout_minutes") || has("distance_km"), &[Workout]),
             ("sleep_minutes/bedtime/wake", sleep, &[SleepDaily]),
             ("chain", self.chain.is_some(), &[QuestCompleted]),

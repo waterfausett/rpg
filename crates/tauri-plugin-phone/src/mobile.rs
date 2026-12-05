@@ -1,4 +1,4 @@
-use crate::{AccessStatus, BannerStatus, DailyData, Granted, RecentApp, RecentApps, Result, Status};
+use crate::{AccessStatus, BannerStatus, DailyData, Granted, PairedDevice, PairedDevices, RecentApp, RecentApps, Result, Status};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tauri::{
     plugin::{PluginApi, PluginHandle},
@@ -69,6 +69,12 @@ struct Picked {
 #[derive(Deserialize)]
 struct Empty {}
 
+#[derive(Serialize)]
+struct TagArgs<'a> {
+    address: &'a str,
+    tag: Option<&'a str>,
+}
+
 impl<R: Runtime> Phone<R> {
     pub fn status(&self) -> Result<Status> {
         Ok(self.0.run_mobile_plugin("status", ())?)
@@ -102,6 +108,20 @@ impl<R: Runtime> Phone<R> {
     /// Asks for read access to photos (Android 13+: "Photos and videos"; older: storage).
     pub fn request_photos(&self) -> Result<Granted> {
         Ok(self.0.run_mobile_plugin("requestPhotos", ())?)
+    }
+    /// Asks for "Nearby devices" (Android 12+), to list paired Bluetooth devices.
+    pub fn request_bluetooth(&self) -> Result<Granted> {
+        Ok(self.0.run_mobile_plugin("requestBluetooth", ())?)
+    }
+    /// Paired Bluetooth devices with their tags (empty without access).
+    pub fn paired_devices(&self) -> Result<Vec<PairedDevice>> {
+        let r: PairedDevices = self.0.run_mobile_plugin("pairedDevices", ())?;
+        Ok(r.devices)
+    }
+    /// Tags a paired device (`None` stops tracking it).
+    pub fn set_device_tag(&self, address: &str, tag: Option<&str>) -> Result<()> {
+        let _: Empty = self.0.run_mobile_plugin("setDeviceTag", TagArgs { address, tag })?;
+        Ok(())
     }
     /// Debug builds only: writes a manual steps record across `date`.
     pub fn insert_test_steps(&self, date: &str, steps: u64) -> Result<()> {

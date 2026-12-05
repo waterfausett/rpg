@@ -259,6 +259,8 @@ It can also track screen time, calls and photos, each behind its own opt-in:
 
 What's stored is counts and times: daily totals, plus when each call, photo and workout happened (a call's length and direction, a workout's type, length and distance). Never phone numbers, contacts, photo contents or names, or what was on screen. The Apps settings keep the package names of apps you recategorize or leave out.
 
+- **Bluetooth** (Android 12+: "Nearby devices"): tag paired devices in Settings as your car, headphones, a speaker, a watch or other. Each time a tagged device disconnects, a `device_session` event records its tag and how long it was connected (never its name or address; untagged devices aren't tracked). Android tells rpg about connections even while it's closed. Achievements: Road Trip (2+ hours in the car), Behind the Wheel (car time), Could Have Walked (a car trip under four minutes), In the Zone (3+ hours of headphones) and Soundtrack (headphone and speaker time). A device that's already connected when you tag it counts from its next connection.
+
 A few phone achievements are jokes, unlocked by odd moments rather than effort: Pocket Dial (a call under 10 seconds), 1337 Steps and Exactly Ten Thousand (a day that ends on that exact count), Witching Hour (a photo between 3 and 4 am), Photo Finish (a photo at 11:59 pm), Paparazzi (50 shots in a day), Bueller? (5 missed calls in a day) and Compulsive Checker (200 unlocks in a day).
 
 Phone settings live in `config/phone.toml` in the app's data folder (written with defaults on first run, from `crates/rpg-mobile/phone.default.toml`):

@@ -23,7 +23,7 @@ impl<R: Runtime> Phone<R> {
         Err(Error::Unsupported)
     }
     pub fn access_status(&self) -> Result<AccessStatus> {
-        Ok(AccessStatus { usage: false, call_log: false, photos: false, photos_partial: false })
+        Ok(AccessStatus { usage: false, call_log: false, photos: false, photos_partial: false, bluetooth: false })
     }
     pub fn request_usage(&self) -> Result<Granted> {
         Err(Error::Unsupported)
@@ -32,6 +32,15 @@ impl<R: Runtime> Phone<R> {
         Err(Error::Unsupported)
     }
     pub fn request_photos(&self) -> Result<Granted> {
+        Err(Error::Unsupported)
+    }
+    pub fn request_bluetooth(&self) -> Result<Granted> {
+        Err(Error::Unsupported)
+    }
+    pub fn paired_devices(&self) -> Result<Vec<crate::PairedDevice>> {
+        Ok(Vec::new())
+    }
+    pub fn set_device_tag(&self, _address: &str, _tag: Option<&str>) -> Result<()> {
         Err(Error::Unsupported)
     }
     pub fn insert_test_steps(&self, _date: &str, _steps: u64) -> Result<()> {

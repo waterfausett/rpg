@@ -20,9 +20,9 @@ object Sync {
     private const val MIN_GAP_MS = 2 * 60_000L
     private val lock = Mutex()
 
-    /** Something to read is granted (steps, sleep, workouts, usage access, the call log or photos). */
+    /** Something to read is granted (steps, sleep, workouts, usage access, the call log or photos), or a device is tagged. */
     suspend fun anything(ctx: Context): Boolean =
-        Usage.allowed(ctx) || Calls.allowed(ctx) || Photos.allowed(ctx) ||
+        Devices.tracking(ctx) || Usage.allowed(ctx) || Calls.allowed(ctx) || Photos.allowed(ctx) ||
             Health.available(ctx) && Health.granted(ctx).let { it.contains(Health.READ) || it.contains(Health.SLEEP) || it.contains(Health.EXERCISE) }
 
     /**
@@ -53,6 +53,7 @@ object Sync {
                 out.put("calls", timed("calls") { Calls.daily(ctx, days) })
                 out.put("callLog", timed("call log") { Calls.recent(ctx, days) })
             }
+            if (Devices.tracking(ctx)) out.put("devices", Devices.sessions(ctx, days))
             if (Photos.allowed(ctx)) {
                 val scan = timed("photos") { Photos.scan(ctx, days) }
                 out.put("photos", scan.getJSONArray("daily"))

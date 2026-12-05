@@ -365,7 +365,7 @@ $("banner").addEventListener("click", next);
 
 // ---- Access: steps, screen time, calls, photos ----
 
-const access = { health: false, usage: false, calls: false, photos: false };
+const access = { health: false, usage: false, calls: false, photos: false, bluetooth: false };
 
 function setRow(id, ok, yes, no, button) {
   $(`${id}-state`).textContent = ok ? yes : no;
@@ -411,9 +411,11 @@ async function refreshAccess() {
   setRow("calls", st.callLog, "Allowed. Call counts and minutes.", "Off. Only counts and durations are read.");
   if (st.photosPartial) setRow("photos", false, "", "Only some photos are allowed, so most go uncounted. Allow all photos.", "Allow all");
   else setRow("photos", st.photos, "Allowed. When camera photos are taken.", "Off. Only when each photo was taken is read, never the photo.", st.photos ? null : "Allow");
+  setRow("bluetooth", st.bluetooth, "Allowed. Tag devices below to track them.", "Off. Lists paired devices so you can tag your car, headphones and so on.");
   access.usage = st.usage;
   access.calls = st.callLog;
   access.photos = st.photos;
+  access.bluetooth = st.bluetooth;
   return st.usage || st.callLog || st.photos;
 }
 
@@ -476,6 +478,65 @@ $("photos-btn").addEventListener("click", async () => {
     toast(`Photos: ${e}`);
   }
 });
+
+$("bluetooth-btn").addEventListener("click", async () => {
+  try {
+    const r = await invoke("request_bluetooth");
+    await refreshAccess();
+    if (r.granted) await refreshDevices();
+    else toast("Nearby devices access wasn't granted.");
+  } catch (e) {
+    toast(`Bluetooth: ${e}`);
+  }
+});
+
+// ---- Settings: devices ----
+
+const DEVICE_TAGS = [["", "Not tracked"], ["car", "Car"], ["headphones", "Headphones"], ["speaker", "Speaker"], ["watch", "Watch"], ["other", "Other"]];
+
+function deviceRow(d) {
+  const li = el("li", d.tag ? "" : "ignored");
+  const head = el("div", "app-head");
+  head.append(el("span", "app-name", d.name));
+  li.append(head);
+  const ctl = el("div", "app-ctl");
+  const select = el("select");
+  select.setAttribute("aria-label", `Tag for ${d.name}`);
+  for (const [v, label] of DEVICE_TAGS) {
+    const o = el("option", null, label);
+    o.value = v;
+    select.append(o);
+  }
+  select.value = d.tag || "";
+  select.addEventListener("change", async () => {
+    try {
+      await invoke("set_device_tag", { address: d.address, tag: select.value || null });
+      li.classList.toggle("ignored", !select.value);
+    } catch (e) {
+      toast(`Couldn't save: ${e}`);
+    }
+  });
+  const wrap = el("span", "selwrap");
+  wrap.append(select);
+  ctl.append(wrap);
+  li.append(ctl);
+  return li;
+}
+
+async function refreshDevices() {
+  $("devices-card").hidden = !access.bluetooth;
+  if (!access.bluetooth) return;
+  let devices = [];
+  try {
+    devices = await invoke("paired_devices");
+  } catch (e) {
+    return;
+  }
+  const list = $("devices");
+  list.replaceChildren();
+  if (!devices.length) list.append(el("li", "empty", "No paired devices. Pair one in Android's Bluetooth settings first."));
+  for (const d of devices) list.append(deviceRow(d));
+}
 
 // ---- Settings: profile, quests, apps ----
 
@@ -555,6 +616,7 @@ async function refreshApps() {
 async function refreshSettings() {
   await Promise.all([checkHealth(), refreshAccess(), refreshBanners(), refreshSounds()]);
   renderSetup();
+  await refreshDevices();
   await refreshApps();
 }
 

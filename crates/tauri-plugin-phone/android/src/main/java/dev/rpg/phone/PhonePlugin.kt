@@ -57,6 +57,12 @@ class DelayArgs {
 }
 
 @InvokeArg
+class TagArgs {
+    var address: String = ""
+    var tag: String? = null
+}
+
+@InvokeArg
 class SoundArgs {
     var path: String = ""
     var volume: Float = 0.8f
@@ -71,6 +77,7 @@ class SoundArgs {
         Permission(strings = [Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED], alias = "photos"),
         Permission(strings = [Manifest.permission.READ_MEDIA_IMAGES], alias = "photos13"),
         Permission(strings = [Manifest.permission.READ_EXTERNAL_STORAGE], alias = "storage"),
+        Permission(strings = [Manifest.permission.BLUETOOTH_CONNECT], alias = "bluetooth"),
     ],
 )
 class PhonePlugin(private val activity: Activity) : Plugin(activity) {
@@ -156,7 +163,37 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
         ret.put("callLog", Calls.allowed(activity))
         ret.put("photos", Photos.allowed(activity))
         ret.put("photosPartial", Photos.partial(activity))
+        ret.put("bluetooth", Devices.allowed(activity))
         invoke.resolve(ret)
+    }
+
+    @Command
+    fun requestBluetooth(invoke: Invoke) {
+        if (Devices.allowed(activity)) {
+            bluetoothResult(invoke)
+            return
+        }
+        requestPermissionForAlias("bluetooth", invoke, "bluetoothResult")
+    }
+
+    @PermissionCallback
+    fun bluetoothResult(invoke: Invoke) {
+        val ret = JSObject()
+        ret.put("granted", Devices.allowed(activity))
+        invoke.resolve(ret)
+    }
+
+    @Command
+    fun pairedDevices(invoke: Invoke) {
+        invoke.resolve(JSObject(JSONObject().put("devices", Devices.paired(activity)).toString()))
+    }
+
+    @Command
+    fun setDeviceTag(invoke: Invoke) {
+        val args = invoke.parseArgs(TagArgs::class.java)
+        Devices.setTag(activity, args.address, args.tag)
+        invoke.resolve(JSObject())
+        runCatching { Background.apply(activity) }
     }
 
     @Command

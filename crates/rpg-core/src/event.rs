@@ -39,6 +39,9 @@ pub enum EventKind {
     Photo,
     /// One workout (an exercise session from Health Connect), at the time it ended.
     Workout,
+    /// One stretch a Bluetooth device the player tagged (car, headphones, ...) was connected,
+    /// at the time it disconnected.
+    DeviceSession,
 }
 
 impl EventKind {
@@ -66,6 +69,7 @@ impl EventKind {
             EventKind::PhotosDaily => "photos_daily",
             EventKind::Photo => "photo",
             EventKind::Workout => "workout",
+            EventKind::DeviceSession => "device_session",
         }
     }
 
@@ -83,7 +87,7 @@ pub enum Source {
     Claude,
     Quest,
     Health,
-    /// The phone itself: usage stats, the call log and photos.
+    /// The phone itself: usage stats, the call log, photos and Bluetooth.
     Phone,
 }
 

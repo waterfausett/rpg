@@ -19,7 +19,7 @@ use rpg_core::xp;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
-use tauri_plugin_phone::{CallEnded, DailyData, DayCalls, DayPhotos, DayScreen, DaySleep, DaySteps, Morning, NightUse, PhoneBreak, PhotoTaken, WorkoutDone};
+use tauri_plugin_phone::{CallEnded, DailyData, DayCalls, DayPhotos, DayScreen, DaySleep, DaySteps, Morning, NightUse, PhoneBreak, PhotoTaken, WorkoutDone, DeviceSession};
 
 use crate::quests::{self, ActiveQuest, OfferView};
 use crate::settings::{ScreenSummary, Settings};
@@ -28,7 +28,7 @@ use crate::settings::{ScreenSummary, Settings};
 pub const DAILY_KINDS: [EventKind; 5] =
     [EventKind::StepsDaily, EventKind::ScreenDaily, EventKind::CallsDaily, EventKind::SleepDaily, EventKind::PhotosDaily];
 /// Everything the phone records: the daily records, and the ones sent as they happen.
-pub const PHONE_KINDS: [EventKind; 12] = [
+pub const PHONE_KINDS: [EventKind; 13] = [
     EventKind::StepsDaily,
     EventKind::ScreenDaily,
     EventKind::CallsDaily,
@@ -41,6 +41,7 @@ pub const PHONE_KINDS: [EventKind; 12] = [
     EventKind::Night,
     EventKind::Photo,
     EventKind::Workout,
+    EventKind::DeviceSession,
 ];
 /// Step milestones that send a `steps_reached` event, besides every full thousand (which is how
 /// step exp accrues during the day).
@@ -311,6 +312,9 @@ impl Game {
         }
         for w in &data.workouts {
             events.push((w.date.clone(), workout_event(w)?));
+        }
+        for d in &data.devices {
+            events.push((d.date.clone(), device_event(d)?));
         }
         for b in &data.breaks {
             events.push((b.date.clone(), break_event(b)?));
@@ -828,6 +832,12 @@ fn workout_event(w: &WorkoutDone) -> Result<(Event, FixedOffset)> {
     live_event(EventKind::Workout, Source::Health, format!("workout-{}", w.id), &w.date, w.offset_seconds, millis(w.end_millis)?, data)
 }
 
+/// The tag and how long, at the time it disconnected.
+fn device_event(d: &DeviceSession) -> Result<(Event, FixedOffset)> {
+    let data = object(serde_json::json!({ "device": d.device, "device_minutes": d.minutes }));
+    live_event(EventKind::DeviceSession, Source::Phone, format!("device-{}", d.id), &d.date, d.offset_seconds, millis(d.end_millis)?, data)
+}
+
 fn photos_event(d: &DayPhotos, shots: u64) -> Result<(Event, FixedOffset)> {
     let data = object(serde_json::json!({ "photos": shots }));
     day_event(EventKind::PhotosDaily, Source::Phone, "photos", &d.date, d.offset_seconds, data)
@@ -893,6 +903,7 @@ fn progress(rule: &Rule, days: &[Event]) -> (Option<u64>, &'static str) {
                 [EventKind::Photo] => "photos",
                 [EventKind::Call] => "calls",
                 [EventKind::Workout] => "workouts",
+                [EventKind::DeviceSession] => "sessions",
                 _ => "days",
             };
             (Some(matching.len() as u64), unit)
@@ -1609,6 +1620,46 @@ mod tests {
         let real = DailyData { workouts: vec![workout("y", "2026-11-30T19:00:00Z", 25, "running", None)], ..quiet };
         let r = g.record_with(&real, at("2026-11-30T19:05:00Z"), &mut || 1.0).unwrap();
         assert_eq!(r.quests.first().map(|q| q.name.as_str()), Some("Get the Blood Pumping"));
+    }
+
+    fn session(device: &str, end: &str, minutes: u64) -> DeviceSession {
+        let end = at(end);
+        let start = end.timestamp_millis() - minutes as i64 * 60_000;
+        DeviceSession {
+            id: format!("{device}-{start}"),
+            date: end.with_timezone(&FixedOffset::east_opt(OFFSET).unwrap()).date_naive().to_string(),
+            offset_seconds: OFFSET,
+            start_millis: start,
+            end_millis: end.timestamp_millis(),
+            minutes,
+            device: device.into(),
+        }
+    }
+
+    #[test]
+    fn tagged_device_sessions_unlock_their_achievements() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let data = DailyData {
+            today: "2026-11-30".into(),
+            devices: vec![
+                session("car", "2026-11-28T20:00:00Z", 150),
+                session("car", "2026-11-29T18:00:00Z", 2),
+                session("headphones", "2026-11-30T01:00:00Z", 200),
+                session("watch", "2026-11-30T02:00:00Z", 600),
+            ],
+            ..DailyData::default()
+        };
+        let r = game.record_at(&data).unwrap();
+        assert_eq!(r.xp, r.unlocks.iter().map(|u| u.xp).sum::<u64>(), "devices earn no base exp");
+        let names: Vec<&str> = r.unlocks.iter().map(|u| u.name.as_str()).collect();
+        for want in ["Road Trip", "Could Have Walked", "In the Zone"] {
+            assert!(names.iter().any(|n| n.starts_with(want)), "{want}: {names:?}");
+        }
+        let sheet = game.sheet().unwrap();
+        assert_eq!((ach(&sheet, "behind_the_wheel").progress, ach(&sheet, "behind_the_wheel").unit), (Some(152), "min"));
+        assert_eq!(ach(&sheet, "soundtrack").progress, Some(200), "the watch isn't music");
+        assert!(game.record_at(&data).unwrap().unlocks.is_empty(), "nothing is recorded twice");
     }
 
     #[test]
