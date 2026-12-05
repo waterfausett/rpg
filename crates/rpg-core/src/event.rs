@@ -42,6 +42,11 @@ pub enum EventKind {
     /// One stretch a Bluetooth device the player tagged (car, headphones, ...) was connected,
     /// at the time it disconnected.
     DeviceSession,
+    /// One stretch on a Wi-Fi network the player tagged as a place (home, work, ...), at the
+    /// time it began (the arrival), sent once it's over.
+    Visit,
+    /// One local day of battery readings, sent once the day is over.
+    BatteryDaily,
 }
 
 impl EventKind {
@@ -70,6 +75,8 @@ impl EventKind {
             EventKind::Photo => "photo",
             EventKind::Workout => "workout",
             EventKind::DeviceSession => "device_session",
+            EventKind::Visit => "visit",
+            EventKind::BatteryDaily => "battery_daily",
         }
     }
 
@@ -87,7 +94,7 @@ pub enum Source {
     Claude,
     Quest,
     Health,
-    /// The phone itself: usage stats, the call log, photos and Bluetooth.
+    /// The phone itself: usage stats, the call log, photos, Bluetooth, Wi-Fi and the battery.
     Phone,
 }
 

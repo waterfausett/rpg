@@ -29,6 +29,14 @@
         android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- Places: the connected Wi-Fi network's name, which Android only shows with precise
+         location ("Allow all the time" while rpg is closed). The location itself is never read. -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+
     <!-- Unlock banners: drawn over other apps, or notifications as the fallback. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -104,6 +112,11 @@
                 <action android:name="android.bluetooth.device.action.ACL_DISCONNECTED" />
             </intent-filter>
         </receiver>
+
+        <!-- A Wi-Fi network connected (a network callback rpg registers), also while closed. -->
+        <receiver
+            android:name="dev.rpg.phone.PlaceReceiver"
+            android:exported="false" />
 
         <receiver
             android:name="dev.rpg.phone.BootReceiver"

@@ -186,6 +186,23 @@ async fn set_device_tag(app: tauri::AppHandle, address: String, tag: Option<Stri
     app.phone().set_device_tag(&address, tag.as_deref()).map_err(err)
 }
 
+/// Precise location, then "Allow all the time" (Wi-Fi places).
+#[tauri::command]
+async fn request_location(app: tauri::AppHandle) -> Result<tauri_plugin_phone::LocationGranted, String> {
+    app.phone().request_location().map_err(err)
+}
+
+#[tauri::command]
+async fn places(app: tauri::AppHandle) -> Result<tauri_plugin_phone::Places, String> {
+    app.phone().places().map_err(err)
+}
+
+/// `tag` null stops tracking the network.
+#[tauri::command]
+async fn set_place_tag(app: tauri::AppHandle, ssid: String, tag: Option<String>) -> Result<(), String> {
+    app.phone().set_place_tag(&ssid, tag.as_deref()).map_err(err)
+}
+
 #[tauri::command]
 async fn banner_status(app: tauri::AppHandle) -> Result<BannerStatus, String> {
     app.phone().banner_status().map_err(err)
@@ -361,6 +378,9 @@ pub fn run() {
             request_bluetooth,
             paired_devices,
             set_device_tag,
+            request_location,
+            places,
+            set_place_tag,
             banner_status,
             request_overlay,
             request_notifications,

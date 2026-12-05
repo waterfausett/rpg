@@ -82,6 +82,11 @@ pub struct RawFilter {
     pub device_minutes: Option<RawRange>,
     /// Device tags (`car`, `headphones`, ...), globs.
     pub device: Option<Vec<String>>,
+    pub visit_minutes: Option<RawRange>,
+    /// Place tags (`home`, `work`, ...), globs.
+    pub place: Option<Vec<String>>,
+    pub battery_min: Option<RawRange>,
+    pub charges: Option<RawRange>,
     pub message_length: Option<RawRange>,
     pub open_sessions: Option<RawMin>,
     pub chain: Option<RawRange>,
@@ -121,6 +126,7 @@ pub struct Filter {
     quest: Option<GlobSet>,
     workout: Option<GlobSet>,
     device: Option<GlobSet>,
+    place: Option<GlobSet>,
     /// Matches when the inner filter doesn't. Like every other condition it needs the fields it
     /// reads: an event without them matches neither the filter nor its `not`.
     not: Option<Box<Filter>>,
@@ -271,6 +277,9 @@ impl TryFrom<RawFilter> for Filter {
                 ("device_minutes", r.device_minutes),
                 ("data_mb", r.data_mb),
                 ("mobile_mb", r.mobile_mb),
+                ("visit_minutes", r.visit_minutes),
+                ("battery_min", r.battery_min),
+                ("charges", r.charges),
             ]
             .into_iter()
             .filter_map(|(k, r)| Some((k, r?)))
@@ -285,6 +294,7 @@ impl TryFrom<RawFilter> for Filter {
             quest: glob_set("quest", r.quest)?,
             workout: glob_set("workout", r.workout)?,
             device: glob_set("device", r.device)?,
+            place: glob_set("place", r.place)?,
             not,
         })
     }
@@ -342,6 +352,7 @@ impl Filter {
             quest,
             workout,
             device,
+            place,
             not,
         } = self;
         message.is_none()
@@ -371,6 +382,7 @@ impl Filter {
             && quest.is_none()
             && workout.is_none()
             && device.is_none()
+            && place.is_none()
             && not.is_none()
     }
 
@@ -409,6 +421,7 @@ impl Filter {
             && (self.quest.is_none() || text("quest_id"))
             && (self.workout.is_none() || text("workout"))
             && (self.device.is_none() || text("device"))
+            && (self.place.is_none() || text("place"))
             && (self.open_sessions.is_none() || num("open_sessions"))
             && (self.pr_open_minutes.is_none()
                 || data_time(ev, "created_at").is_some() && data_time(ev, "merged_at").is_some())
@@ -545,6 +558,11 @@ impl Filter {
                 return false;
             }
         }
+        if let Some(g) = &self.place {
+            if !text("place").is_some_and(|p| g.is_match(p)) {
+                return false;
+            }
+        }
         if let Some(min) = self.open_sessions {
             if !data["open_sessions"].as_u64().is_some_and(|v| v >= min) {
                 return false;
@@ -599,7 +617,7 @@ impl Filter {
         let has = |k: &str| self.phone.iter().any(|(p, _)| *p == k);
         let screen = has("screen_minutes") || has("unlocks") || has("first_use") || has("data_mb") || has("mobile_mb") || self.category_minutes.is_some();
         let sleep = has("sleep_minutes") || has("bedtime") || has("wake");
-        let checks: [(&str, bool, &[EventKind]); 22] = [
+        let checks: [(&str, bool, &[EventKind]); 24] = [
             ("message/hash/message_length", commit_only, &[Commit]),
             ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
@@ -618,6 +636,8 @@ impl Filter {
             ("first_pickup", has("first_pickup"), &[Morning]),
             ("photos", has("photos"), &[PhotosDaily]),
             ("device/device_minutes", self.device.is_some() || has("device_minutes"), &[DeviceSession]),
+            ("place/visit_minutes", self.place.is_some() || has("visit_minutes"), &[Visit]),
+            ("battery_min/charges", has("battery_min") || has("charges"), &[BatteryDaily]),
             ("workout/workout_minutes/distance_km", self.workout.is_some() || has("workout_minutes") || has("distance_km"), &[Workout]),
             ("sleep_minutes/bedtime/wake", sleep, &[SleepDaily]),
             ("chain", self.chain.is_some(), &[QuestCompleted]),

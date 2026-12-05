@@ -365,7 +365,7 @@ $("banner").addEventListener("click", next);
 
 // ---- Access: steps, screen time, calls, photos ----
 
-const access = { health: false, usage: false, calls: false, photos: false, bluetooth: false };
+const access = { health: false, usage: false, calls: false, photos: false, bluetooth: false, places: false };
 
 function setRow(id, ok, yes, no, button) {
   $(`${id}-state`).textContent = ok ? yes : no;
@@ -415,7 +415,16 @@ async function refreshAccess() {
   access.usage = st.usage;
   access.calls = st.callLog;
   access.photos = st.photos;
+  if (st.location && !st.backgroundLocation) {
+    setRow("places", false, "", "Allowed while rpg is open. Pick “Allow all the time” so visits count while it's closed.", "Allow all the time");
+  } else if (st.location && !st.locationOn) {
+    setRow("places", false, "", "Location is switched off, which hides Wi-Fi names. Turn it on in quick settings.", null);
+    $("places-btn").hidden = true;
+  } else {
+    setRow("places", st.location, "Allowed. Tag networks below to track them.", "Off. Tag your home, work or gym Wi-Fi to track time at each. Android calls this location access; rpg reads only the Wi-Fi name.", st.location ? null : "Allow");
+  }
   access.bluetooth = st.bluetooth;
+  access.places = st.location;
   return st.usage || st.callLog || st.photos;
 }
 
@@ -429,7 +438,8 @@ async function checkAndSync() {
   const health = await checkHealth();
   const other = await refreshAccess();
   renderSetup();
-  if (health || other) await sync();
+  // The battery needs no access, so there's always something to sync.
+  await sync();
   return health || other;
 }
 
@@ -489,6 +499,69 @@ $("bluetooth-btn").addEventListener("click", async () => {
     toast(`Bluetooth: ${e}`);
   }
 });
+
+$("places-btn").addEventListener("click", async () => {
+  try {
+    const r = await invoke("request_location");
+    await refreshAccess();
+    if (r.granted) await refreshPlaces();
+    else toast("Location access wasn't granted.");
+  } catch (e) {
+    toast(`Location: ${e}`);
+  }
+});
+
+// ---- Settings: places ----
+
+const PLACE_TAGS = [["", "Not tracked"], ["home", "Home"], ["work", "Work"], ["gym", "Gym"], ["school", "School"], ["other", "Other"]];
+
+function placeRow(ssid, tag, connected) {
+  const li = el("li", tag ? "" : "ignored");
+  const head = el("div", "app-head");
+  head.append(el("span", "app-name", ssid));
+  if (connected) head.append(el("span", "app-min", "connected now"));
+  li.append(head);
+  const ctl = el("div", "app-ctl");
+  const select = el("select");
+  select.setAttribute("aria-label", `Place for ${ssid}`);
+  for (const [v, label] of PLACE_TAGS) {
+    const o = el("option", null, label);
+    o.value = v;
+    select.append(o);
+  }
+  select.value = tag || "";
+  select.addEventListener("change", async () => {
+    try {
+      await invoke("set_place_tag", { ssid, tag: select.value || null });
+      li.classList.toggle("ignored", !select.value);
+    } catch (e) {
+      toast(`Couldn't save: ${e}`);
+    }
+  });
+  const wrap = el("span", "selwrap");
+  wrap.append(select);
+  ctl.append(wrap);
+  li.append(ctl);
+  return li;
+}
+
+async function refreshPlaces() {
+  $("places-card").hidden = !access.places;
+  if (!access.places) return;
+  let v;
+  try {
+    v = await invoke("places");
+  } catch (e) {
+    return;
+  }
+  const list = $("places");
+  list.replaceChildren();
+  // The connected network first (to tag it), then every tagged one.
+  const tagged = new Map(v.places.map((p) => [p.ssid, p.tag]));
+  if (v.current) list.append(placeRow(v.current, tagged.get(v.current), true));
+  for (const p of v.places) if (p.ssid !== v.current) list.append(placeRow(p.ssid, p.tag, false));
+  if (!v.current) list.append(el("li", "empty", "Not on Wi-Fi now. Connect to a place's network to tag it."));
+}
 
 // ---- Settings: devices ----
 
@@ -617,6 +690,7 @@ async function refreshSettings() {
   await Promise.all([checkHealth(), refreshAccess(), refreshBanners(), refreshSounds()]);
   renderSetup();
   await refreshDevices();
+  await refreshPlaces();
   await refreshApps();
 }
 

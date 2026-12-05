@@ -1,4 +1,4 @@
-use crate::{AccessStatus, BannerStatus, DailyData, Error, Granted, RecentApp, Result, Status};
+use crate::{AccessStatus, BannerStatus, DailyData, Error, Granted, LocationGranted, Places, RecentApp, Result, Status};
 use serde::de::DeserializeOwned;
 use tauri::{plugin::PluginApi, AppHandle, Runtime};
 
@@ -23,7 +23,7 @@ impl<R: Runtime> Phone<R> {
         Err(Error::Unsupported)
     }
     pub fn access_status(&self) -> Result<AccessStatus> {
-        Ok(AccessStatus { usage: false, call_log: false, photos: false, photos_partial: false, bluetooth: false })
+        Ok(AccessStatus { usage: false, call_log: false, photos: false, photos_partial: false, bluetooth: false, location: false, background_location: false, location_on: false })
     }
     pub fn request_usage(&self) -> Result<Granted> {
         Err(Error::Unsupported)
@@ -41,6 +41,15 @@ impl<R: Runtime> Phone<R> {
         Ok(Vec::new())
     }
     pub fn set_device_tag(&self, _address: &str, _tag: Option<&str>) -> Result<()> {
+        Err(Error::Unsupported)
+    }
+    pub fn request_location(&self) -> Result<LocationGranted> {
+        Err(Error::Unsupported)
+    }
+    pub fn places(&self) -> Result<Places> {
+        Ok(Places::default())
+    }
+    pub fn set_place_tag(&self, _ssid: &str, _tag: Option<&str>) -> Result<()> {
         Err(Error::Unsupported)
     }
     pub fn insert_test_steps(&self, _date: &str, _steps: u64) -> Result<()> {

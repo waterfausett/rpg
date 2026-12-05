@@ -314,7 +314,7 @@ fn check_counter(c: &Counter, trigger: &[EventKind]) -> Result<(), String> {
         if sum.is_some() && distinct.is_some() {
             return Err("counter `lifetime`: set `sum` or `distinct`, not both".into());
         }
-        if let Some(d) = distinct.as_deref().filter(|d| !["repo", "workout"].contains(d)) {
+        if let Some(d) = distinct.as_deref().filter(|d| !["repo", "workout", "place"].contains(d)) {
             return Err(format!("counter `lifetime`: bad `distinct` value `{d}` (\"repo\" or \"workout\")"));
         }
     }

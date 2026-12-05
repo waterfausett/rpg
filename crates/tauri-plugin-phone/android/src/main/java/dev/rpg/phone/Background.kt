@@ -26,6 +26,7 @@ object Background {
             ExistingPeriodicWorkPolicy.KEEP,
             PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES).build(),
         )
+        Places.watch(ctx)
         val service = Intent(ctx, UnlockService::class.java)
         if (Prefs.mode(ctx) == Prefs.SERVICE) {
             ContextCompat.startForegroundService(ctx, service)

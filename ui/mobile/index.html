@@ -155,7 +155,7 @@
 
       <section class="card">
         <h3>Tracking</h3>
-        <p>Each one is optional. rpg keeps counts and times (steps, minutes, when a call, photo or workout happened), never phone numbers, contacts, photo contents or what's on screen, and nothing leaves this phone.</p>
+        <p>Each one is optional. rpg keeps counts and times (steps, minutes, when a call, photo or workout happened), never phone numbers, contacts, photo contents, where you are or what's on screen, and nothing leaves this phone.</p>
         <div class="row">
           <div><strong>Steps, sleep and workouts</strong><span class="state" id="health-state"></span></div>
           <button class="ghost small" id="health-btn" type="button">Allow</button>
@@ -175,6 +175,13 @@
         <div class="row">
           <div><strong>Bluetooth devices</strong><span class="state" id="bluetooth-state"></span></div>
           <button class="ghost small" id="bluetooth-btn" type="button">Allow</button>
+        </div>
+        <div class="row">
+          <div><strong>Places</strong><span class="state" id="places-state"></span></div>
+          <button class="ghost small" id="places-btn" type="button">Allow</button>
+        </div>
+        <div class="row">
+          <div><strong>Battery</strong><span class="state ok" id="battery-state">On. How low it gets each day and how often it's charged. No permission needed.</span></div>
         </div>
       </section>
 
@@ -218,6 +225,12 @@
         <h3>Devices</h3>
         <p>Tag the paired devices you want tracked: rpg counts how long each stays connected, from the next time it connects. Untagged devices are ignored, and names are never stored.</p>
         <ul class="apps" id="devices"></ul>
+      </section>
+
+      <section class="card" id="places-card" hidden>
+        <h3>Places</h3>
+        <p>Tag the Wi-Fi networks of the places you want tracked: rpg counts how long you stay on each, and when you arrive. Only the connected network's name is read, never your location, and untagged networks are ignored.</p>
+        <ul class="apps" id="places"></ul>
       </section>
 
       <section class="card" id="apps-card" hidden>

@@ -19,21 +19,28 @@ use rpg_core::xp;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
-use tauri_plugin_phone::{CallEnded, DailyData, DayCalls, DayPhotos, DayScreen, DaySleep, DaySteps, Morning, NightUse, PhoneBreak, PhotoTaken, WorkoutDone, DeviceSession};
+use tauri_plugin_phone::{CallEnded, DailyData, DayCalls, DayPhotos, DayScreen, DaySleep, DaySteps, Morning, NightUse, PhoneBreak, PhotoTaken, WorkoutDone, DeviceSession, Visit, DayBattery};
 
 use crate::quests::{self, ActiveQuest, OfferView};
 use crate::settings::{ScreenSummary, Settings};
 
 /// The phone's daily records.
-pub const DAILY_KINDS: [EventKind; 5] =
-    [EventKind::StepsDaily, EventKind::ScreenDaily, EventKind::CallsDaily, EventKind::SleepDaily, EventKind::PhotosDaily];
-/// Everything the phone records: the daily records, and the ones sent as they happen.
-pub const PHONE_KINDS: [EventKind; 13] = [
+pub const DAILY_KINDS: [EventKind; 6] = [
     EventKind::StepsDaily,
     EventKind::ScreenDaily,
     EventKind::CallsDaily,
     EventKind::SleepDaily,
     EventKind::PhotosDaily,
+    EventKind::BatteryDaily,
+];
+/// Everything the phone records: the daily records, and the ones sent as they happen.
+pub const PHONE_KINDS: [EventKind; 15] = [
+    EventKind::StepsDaily,
+    EventKind::ScreenDaily,
+    EventKind::CallsDaily,
+    EventKind::SleepDaily,
+    EventKind::PhotosDaily,
+    EventKind::BatteryDaily,
     EventKind::StepsReached,
     EventKind::Call,
     EventKind::PhoneBreak,
@@ -42,6 +49,7 @@ pub const PHONE_KINDS: [EventKind; 13] = [
     EventKind::Photo,
     EventKind::Workout,
     EventKind::DeviceSession,
+    EventKind::Visit,
 ];
 /// Step milestones that send a `steps_reached` event, besides every full thousand (which is how
 /// step exp accrues during the day).
@@ -315,6 +323,12 @@ impl Game {
         }
         for d in &data.devices {
             events.push((d.date.clone(), device_event(d)?));
+        }
+        for v in &data.visits {
+            events.push((v.date.clone(), visit_event(v)?));
+        }
+        for d in data.battery.iter().filter(|d| d.date.as_str() < today) {
+            events.push((d.date.clone(), battery_event(d)?));
         }
         for b in &data.breaks {
             events.push((b.date.clone(), break_event(b)?));
@@ -697,6 +711,7 @@ fn local_offset(data: &DailyData) -> FixedOffset {
         data.calls.last().map(|d| (&d.date, d.offset_seconds)),
         data.photos.last().map(|d| (&d.date, d.offset_seconds)),
         data.sleep.last().map(|d| (&d.date, d.offset_seconds)),
+        data.battery.last().map(|d| (&d.date, d.offset_seconds)),
     ]
     .into_iter()
     .flatten()
@@ -846,6 +861,30 @@ fn device_event(d: &DeviceSession) -> Result<(Event, FixedOffset)> {
     live_event(EventKind::DeviceSession, Source::Phone, format!("device-{}", d.id), &d.date, d.offset_seconds, millis(d.end_millis)?, data)
 }
 
+/// The tag and how long, at the time it began (so `hours` filters read the arrival).
+fn visit_event(v: &Visit) -> Result<(Event, FixedOffset)> {
+    let data = object(serde_json::json!({ "place": v.place, "visit_minutes": v.minutes }));
+    live_event(EventKind::Visit, Source::Phone, format!("visit-{}", v.id), &v.date, v.offset_seconds, millis(v.start_millis)?, data)
+}
+
+/// Samples that span this much of a day count as the whole day.
+const BATTERY_FULL_DAY_HOURS: f64 = 12.0;
+
+/// A day's lowest charge and its charges. Samples only see part of a day, so each is kept only
+/// when it means what a filter reads into it: over a full day, always; otherwise only a low
+/// charge (it got at least that low) and charges seen (at least that many).
+fn battery_event(d: &DayBattery) -> Result<(Event, FixedOffset)> {
+    let full = d.hours >= BATTERY_FULL_DAY_HOURS;
+    let mut data = serde_json::Map::new();
+    if full || d.min <= 20 {
+        data.insert("battery_min".into(), d.min.into());
+    }
+    if full || d.charges > 0 {
+        data.insert("charges".into(), d.charges.into());
+    }
+    day_event(EventKind::BatteryDaily, Source::Phone, "battery", &d.date, d.offset_seconds, data)
+}
+
 fn photos_event(d: &DayPhotos, shots: u64) -> Result<(Event, FixedOffset)> {
     let data = object(serde_json::json!({ "photos": shots }));
     day_event(EventKind::PhotosDaily, Source::Phone, "photos", &d.date, d.offset_seconds, data)
@@ -912,13 +951,14 @@ fn progress(rule: &Rule, days: &[Event]) -> (Option<u64>, &'static str) {
                 [EventKind::Call] => "calls",
                 [EventKind::Workout] => "workouts",
                 [EventKind::DeviceSession] => "sessions",
+                [EventKind::Visit] => "visits",
                 _ => "days",
             };
             (Some(matching.len() as u64), unit)
         }
         Counter::Lifetime { sum: None, distinct: Some(field) } => {
             let kinds: BTreeSet<&str> = matching.iter().filter_map(|e| e.data[field.as_str()].as_str()).collect();
-            (Some(kinds.len() as u64), "kinds")
+            (Some(kinds.len() as u64), if field == "place" { "places" } else { "kinds" })
         }
         Counter::StreakDays => {
             let date = |e: &Event| e.data["date"].as_str().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
@@ -1669,6 +1709,77 @@ mod tests {
         assert_eq!((ach(&sheet, "behind_the_wheel").progress, ach(&sheet, "behind_the_wheel").unit), (Some(152), "min"));
         assert_eq!(ach(&sheet, "soundtrack").progress, Some(200), "the watch isn't music");
         assert!(game.record_at(&data).unwrap().unlocks.is_empty(), "nothing is recorded twice");
+    }
+
+    fn visit(place: &str, start: &str, minutes: u64) -> Visit {
+        let start = at(start);
+        let s = start.timestamp_millis();
+        Visit {
+            id: format!("{place}-{s}"),
+            date: start.with_timezone(&FixedOffset::east_opt(OFFSET).unwrap()).date_naive().to_string(),
+            offset_seconds: OFFSET,
+            start_millis: s,
+            end_millis: s + minutes as i64 * 60_000,
+            minutes,
+            place: place.into(),
+        }
+    }
+
+    #[test]
+    fn visits_to_tagged_places_unlock_their_achievements() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let data = DailyData {
+            today: "2026-11-30".into(),
+            visits: vec![
+                // 06:30 local (UTC-8), for eleven hours.
+                visit("work", "2026-11-27T14:30:00Z", 660),
+                visit("gym", "2026-11-28T02:00:00Z", 6),
+                visit("gym", "2026-11-28T16:00:00Z", 45),
+                // 02:00 local.
+                visit("home", "2026-11-29T10:00:00Z", 3000),
+            ],
+            ..DailyData::default()
+        };
+        let r = game.record_at(&data).unwrap();
+        assert_eq!(r.xp, r.unlocks.iter().map(|u| u.xp).sum::<u64>(), "visits earn no base exp");
+        let names: Vec<&str> = r.unlocks.iter().map(|u| u.name.as_str()).collect();
+        for want in ["Overtime", "First One In", "Just Here for the Wi-Fi", "Gym Rat", "Homebody", "Out Late", "Out and About"] {
+            assert!(names.iter().any(|n| n.starts_with(want)), "{want}: {names:?}");
+        }
+        let sheet = game.sheet().unwrap();
+        assert_eq!(ach(&sheet, "gym_rat").progress, Some(1), "a six-minute visit isn't a gym session");
+        assert_eq!((ach(&sheet, "out_and_about").progress, ach(&sheet, "out_and_about").unit), (Some(3), "places"));
+        assert!(game.record_at(&data).unwrap().unlocks.is_empty(), "nothing is recorded twice");
+    }
+
+    fn battery(date: &str, min: u32, charges: u32, hours: f64) -> DayBattery {
+        DayBattery { date: date.into(), offset_seconds: OFFSET, min, max: 100, charges, hours }
+    }
+
+    #[test]
+    fn battery_days_count_only_what_the_samples_saw() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let data = DailyData {
+            today: "2026-11-30".into(),
+            battery: vec![
+                // Half a day sampled at 95% or more: not proof it stayed up, nor that it never charged.
+                battery("2026-11-25", 95, 0, 6.0),
+                battery("2026-11-26", 4, 6, 5.0),
+                battery("2026-11-27", 92, 1, 20.0),
+                battery("2026-11-28", 35, 0, 18.0),
+                // Today is still under way.
+                battery("2026-11-30", 3, 0, 10.0),
+            ],
+            ..DailyData::default()
+        };
+        let r = game.record_at(&data).unwrap();
+        assert_eq!(r.new_days, 4);
+        let names: Vec<&str> = r.unlocks.iter().map(|u| u.name.as_str()).collect();
+        for want in ["Living on the Edge", "Running on Fumes", "Snack Charging", "Tethered", "Unplugged"] {
+            assert_eq!(names.iter().filter(|n| n.starts_with(want)).count(), 1, "{want}: {names:?}");
+        }
     }
 
     #[test]

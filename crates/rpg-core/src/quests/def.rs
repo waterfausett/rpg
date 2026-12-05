@@ -113,6 +113,8 @@ fn default_label(kind: EventKind) -> &'static str {
         EventKind::Photo => "Take a photo",
         EventKind::Workout => "Work out",
         EventKind::DeviceSession => "Use a tagged device",
+        EventKind::Visit => "Spend time at a tagged place",
+        EventKind::BatteryDaily => "Log a day of battery",
     }
 }
 

@@ -1,4 +1,4 @@
-use crate::{AccessStatus, BannerStatus, DailyData, Granted, PairedDevice, PairedDevices, RecentApp, RecentApps, Result, Status};
+use crate::{AccessStatus, BannerStatus, DailyData, Granted, LocationGranted, PairedDevice, PairedDevices, Places, RecentApp, RecentApps, Result, Status};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tauri::{
     plugin::{PluginApi, PluginHandle},
@@ -70,6 +70,12 @@ struct Picked {
 struct Empty {}
 
 #[derive(Serialize)]
+struct PlaceArgs<'a> {
+    ssid: &'a str,
+    tag: Option<&'a str>,
+}
+
+#[derive(Serialize)]
 struct TagArgs<'a> {
     address: &'a str,
     tag: Option<&'a str>,
@@ -121,6 +127,20 @@ impl<R: Runtime> Phone<R> {
     /// Tags a paired device (`None` stops tracking it).
     pub fn set_device_tag(&self, address: &str, tag: Option<&str>) -> Result<()> {
         let _: Empty = self.0.run_mobile_plugin("setDeviceTag", TagArgs { address, tag })?;
+        Ok(())
+    }
+    /// Asks for precise location, or once that's in, "Allow all the time" (to read the Wi-Fi
+    /// network's name while rpg is closed).
+    pub fn request_location(&self) -> Result<LocationGranted> {
+        Ok(self.0.run_mobile_plugin("requestLocation", ())?)
+    }
+    /// Tagged Wi-Fi networks, and the connected one.
+    pub fn places(&self) -> Result<Places> {
+        Ok(self.0.run_mobile_plugin("places", ())?)
+    }
+    /// Tags a Wi-Fi network as a place (`None` stops tracking it).
+    pub fn set_place_tag(&self, ssid: &str, tag: Option<&str>) -> Result<()> {
+        let _: Empty = self.0.run_mobile_plugin("setPlaceTag", PlaceArgs { ssid, tag })?;
         Ok(())
     }
     /// Debug builds only: writes a manual steps record across `date`.

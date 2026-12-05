@@ -129,7 +129,9 @@ pub fn base_label(kind: EventKind) -> Option<&'static str> {
         | EventKind::Morning
         | EventKind::Night
         | EventKind::PhotosDaily
-        | EventKind::DeviceSession => None,
+        | EventKind::DeviceSession
+        | EventKind::Visit
+        | EventKind::BatteryDaily => None,
     }
 }
 
@@ -184,7 +186,9 @@ fn base_xp(store: &Store, cfg: &Config, ev: &Event) -> Result<Option<(u64, &'sta
         | EventKind::Morning
         | EventKind::Night
         | EventKind::PhotosDaily
-        | EventKind::DeviceSession => return Ok(None),
+        | EventKind::DeviceSession
+        | EventKind::Visit
+        | EventKind::BatteryDaily => return Ok(None),
         EventKind::ClaudeSessionEnd => {
             let has_start = match ev.data["session_id"].as_str() {
                 Some(id) => store.find_session_start(id)?.is_some(),

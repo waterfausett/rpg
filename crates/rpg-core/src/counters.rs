@@ -82,7 +82,7 @@ pub fn evaluate(rule: &Rule, ctx: &EvalCtx) -> Result<Vec<Fired>> {
 /// matching event (0 with none).
 pub fn progress(rule: &Rule, store: &Store, tz: FixedOffset) -> Result<Option<u64>> {
     Ok(match &rule.counter {
-        // `distinct` is validated to be "repo" or "workout".
+        // `distinct` is validated to be "repo", "workout" or "place".
         Counter::Lifetime { sum, distinct } => Some(lifetime(rule, store, tz, sum.as_deref(), distinct.as_deref())?),
         Counter::StreakDays => Some(streak_days(rule, store, tz, None)?),
         Counter::Meta { of } => Some(meta(rule, store, *of)?),
@@ -104,7 +104,7 @@ struct Tally {
 }
 
 /// `lifetime`: how many matching events, the sum of their `sum` field, or (`distinct`) how many
-/// repos they are in or (`"workout"`) how many workout types. Kept as a stored tally that reads only the events stored since it last
+/// repos they are in or (`"workout"`, `"place"`) how many workout types or places. Kept as a stored tally that reads only the events stored since it last
 /// ran, so the cost stays flat as history grows. The tally is keyed by what the rule counts and
 /// by `tz` (filters can read local time), so editing the rule starts a fresh one.
 fn lifetime(rule: &Rule, store: &Store, tz: FixedOffset, sum: Option<&str>, distinct: Option<&str>) -> Result<u64> {
@@ -441,7 +441,8 @@ fn github_key(e: &Event) -> Option<&str> {
         EventKind::Commit | EventKind::MergeConflictResolved | EventKind::Push => e.data["github_repo"].as_str(),
         EventKind::PrOpened | EventKind::PrMerged | EventKind::ReviewSubmitted => e.repo.as_deref(),
         EventKind::ClaudeSessionStart | EventKind::ClaudeSessionEnd | EventKind::QuestCompleted | EventKind::QuestFailed | EventKind::StepsDaily | EventKind::ScreenDaily | EventKind::CallsDaily | EventKind::SleepDaily
-        | EventKind::StepsReached | EventKind::Call | EventKind::PhoneBreak | EventKind::Morning | EventKind::Night | EventKind::PhotosDaily | EventKind::Photo | EventKind::Workout | EventKind::DeviceSession => None,
+        | EventKind::StepsReached | EventKind::Call | EventKind::PhoneBreak | EventKind::Morning | EventKind::Night | EventKind::PhotosDaily | EventKind::Photo | EventKind::Workout | EventKind::DeviceSession
+        | EventKind::Visit | EventKind::BatteryDaily => None,
     }
     .filter(|k| !k.is_empty())
 }

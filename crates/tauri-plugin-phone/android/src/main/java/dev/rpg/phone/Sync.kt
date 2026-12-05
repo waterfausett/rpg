@@ -20,9 +20,12 @@ object Sync {
     private const val MIN_GAP_MS = 2 * 60_000L
     private val lock = Mutex()
 
-    /** Something to read is granted (steps, sleep, workouts, usage access, the call log or photos), or a device is tagged. */
+    /**
+     * Something to read is granted (steps, sleep, workouts, usage access, the call log or
+     * photos), a device or network is tagged, or the battery has been sampled.
+     */
     suspend fun anything(ctx: Context): Boolean =
-        Devices.tracking(ctx) || Usage.allowed(ctx) || Calls.allowed(ctx) || Photos.allowed(ctx) ||
+        Battery.tracking(ctx) || Devices.tracking(ctx) || Places.tracking(ctx) || Usage.allowed(ctx) || Calls.allowed(ctx) || Photos.allowed(ctx) ||
             Health.available(ctx) && Health.granted(ctx).let { it.contains(Health.READ) || it.contains(Health.SLEEP) || it.contains(Health.EXERCISE) }
 
     /**
@@ -36,6 +39,11 @@ object Sync {
         suspend fun <T> timed(name: String, f: suspend () -> T): T {
             val t = SystemClock.elapsedRealtime()
             return f().also { timing?.put(name, SystemClock.elapsedRealtime() - t) }
+        }
+        // Fresh readings first: the battery now, and whether a visit began or ended.
+        withContext(Dispatchers.IO) {
+            Battery.sample(ctx)
+            Places.check(ctx)
         }
         val granted = timed("access") { if (Health.available(ctx)) Health.granted(ctx) else emptySet() }
         if (granted.contains(Health.READ)) out.put("steps", timed("steps") { Health.dailySteps(ctx, days) })
@@ -54,6 +62,8 @@ object Sync {
                 out.put("callLog", timed("call log") { Calls.recent(ctx, days) })
             }
             if (Devices.tracking(ctx)) out.put("devices", Devices.sessions(ctx, days))
+            if (Places.tracking(ctx)) out.put("visits", Places.visits(ctx, days))
+            out.put("battery", Battery.days(ctx, days))
             if (Photos.allowed(ctx)) {
                 val scan = timed("photos") { Photos.scan(ctx, days) }
                 out.put("photos", scan.getJSONArray("daily"))
@@ -76,9 +86,13 @@ object Sync {
 
     /**
      * Returns how many banners it queued. Does nothing without any access, or within
-     * [MIN_GAP_MS] of the last sync.
+     * [MIN_GAP_MS] of the last sync (the battery and places are still checked).
      */
     suspend fun run(ctx: Context): Int = lock.withLock {
+        withContext(Dispatchers.IO) {
+            Battery.sample(ctx)
+            Places.check(ctx)
+        }
         val wall = System.currentTimeMillis()
         val since = wall - Prefs.lastSync(ctx).first
         if (since in 0 until MIN_GAP_MS) {

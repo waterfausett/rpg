@@ -1,0 +1,8 @@
+id = "unplugged"
+name = "Unplugged"
+tier = "silver"
+trigger = ["battery_daily"]
+filter = { charges = { max = 0 }, battery_min = { min = 20 } }
+counter = { type = "each" }
+hint = "One charge can go a long way."
+fallback = "A whole day without plugging in once, and the battery never dropped below 20%. Restraint, or a very good battery."

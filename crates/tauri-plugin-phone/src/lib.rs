@@ -3,6 +3,8 @@
 //! - Usage access and the call log: daily screen time, unlocks and call time.
 //! - Photos: when camera photos were taken (never the images).
 //! - Bluetooth: how long devices the player tagged (car, headphones, ...) were connected.
+//! - Wi-Fi: time on networks the player tagged as places (home, work, ...).
+//! - Battery: each day's lowest charge and how often it was plugged in.
 //! - Background sync: a WorkManager job, or an always-on service that also syncs on unlock.
 //!   Either one runs the engine through `rpg_mobile_lib`'s JNI entry point, not through Tauri.
 //! - Unlock banners: drawn over other apps once the phone is unlocked, or posted as
@@ -63,6 +65,13 @@ pub struct Status {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Granted {
     pub granted: bool,
+}
+
+/// Location access: `granted` (precise, while rpg is open) and `background` ("Allow all the time").
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocationGranted {
+    pub granted: bool,
+    pub background: bool,
 }
 
 /// One local day's step total.
@@ -218,6 +227,53 @@ pub struct DeviceSession {
     pub device: String,
 }
 
+/// One stay on a Wi-Fi network the player tagged as a place. Only its tag and timing: never the
+/// network's name or the phone's location.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Visit {
+    /// The tag and when it began, so a visit is recorded once.
+    pub id: String,
+    /// The local date it began.
+    pub date: String,
+    pub offset_seconds: i32,
+    pub start_millis: i64,
+    pub end_millis: i64,
+    pub minutes: u64,
+    /// The player's tag: `home`, `work`, `gym`, `school` or `other`.
+    pub place: String,
+}
+
+/// A tagged Wi-Fi network, for Settings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Place {
+    pub ssid: String,
+    pub tag: String,
+}
+
+/// Tagged networks, and the one connected now (when Android shows its name).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Places {
+    pub current: Option<String>,
+    pub places: Vec<Place>,
+}
+
+/// One local day of battery samples (taken at each sync and when charging starts).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DayBattery {
+    pub date: String,
+    pub offset_seconds: i32,
+    /// Lowest and highest charge seen, in percent.
+    pub min: u32,
+    pub max: u32,
+    /// Times it was seen plugged in after being seen unplugged.
+    pub charges: u32,
+    /// How much of the day the samples span: below a full day, the lowest charge and the
+    /// charges are only what was seen.
+    pub hours: f64,
+}
+
 /// A paired Bluetooth device, for tagging in Settings.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct PairedDevice {
@@ -327,6 +383,12 @@ pub struct DailyData {
     /// Finished connections of tagged Bluetooth devices, oldest first.
     #[serde(default)]
     pub devices: Vec<DeviceSession>,
+    /// Finished visits to tagged Wi-Fi places, oldest first.
+    #[serde(default)]
+    pub visits: Vec<Visit>,
+    /// Days with battery samples, oldest first, today included.
+    #[serde(default)]
+    pub battery: Vec<DayBattery>,
 }
 
 /// An app used in the last week (from usage stats), for the settings screen.
@@ -360,6 +422,15 @@ pub struct AccessStatus {
     /// Paired Bluetooth devices can be read ("Nearby devices" on Android 12+).
     #[serde(default)]
     pub bluetooth: bool,
+    /// Precise location, which Android requires to show the Wi-Fi network's name.
+    #[serde(default)]
+    pub location: bool,
+    /// "Allow all the time", so the name is readable while rpg is closed.
+    #[serde(default)]
+    pub background_location: bool,
+    /// The phone's location switch is on (names are hidden while it's off).
+    #[serde(default)]
+    pub location_on: bool,
 }
 
 /// How unlock banners reach the player, and how background sync runs.

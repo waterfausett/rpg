@@ -63,6 +63,12 @@ class TagArgs {
 }
 
 @InvokeArg
+class PlaceArgs {
+    var ssid: String = ""
+    var tag: String? = null
+}
+
+@InvokeArg
 class SoundArgs {
     var path: String = ""
     var volume: Float = 0.8f
@@ -78,6 +84,9 @@ class SoundArgs {
         Permission(strings = [Manifest.permission.READ_MEDIA_IMAGES], alias = "photos13"),
         Permission(strings = [Manifest.permission.READ_EXTERNAL_STORAGE], alias = "storage"),
         Permission(strings = [Manifest.permission.BLUETOOTH_CONNECT], alias = "bluetooth"),
+        // Android 12+ only grants precise location when asked for both.
+        Permission(strings = [Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION], alias = "location"),
+        Permission(strings = [Manifest.permission.ACCESS_BACKGROUND_LOCATION], alias = "backgroundLocation"),
     ],
 )
 class PhonePlugin(private val activity: Activity) : Plugin(activity) {
@@ -164,7 +173,42 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
         ret.put("photos", Photos.allowed(activity))
         ret.put("photosPartial", Photos.partial(activity))
         ret.put("bluetooth", Devices.allowed(activity))
+        ret.put("location", Places.located(activity))
+        ret.put("backgroundLocation", Places.background(activity))
+        ret.put("locationOn", Places.locationOn(activity))
         invoke.resolve(ret)
+    }
+
+    /** Precise location first; once that's in, "Allow all the time" (Android's settings page). */
+    @Command
+    fun requestLocation(invoke: Invoke) {
+        when {
+            Places.allowed(activity) -> locationResult(invoke)
+            Places.located(activity) -> requestPermissionForAlias("backgroundLocation", invoke, "locationResult")
+            else -> requestPermissionForAlias("location", invoke, "locationResult")
+        }
+    }
+
+    @PermissionCallback
+    fun locationResult(invoke: Invoke) {
+        val ret = JSObject()
+        ret.put("granted", Places.located(activity))
+        ret.put("background", Places.background(activity))
+        invoke.resolve(ret)
+        runCatching { Background.apply(activity) }
+    }
+
+    @Command
+    fun places(invoke: Invoke) {
+        invoke.resolve(JSObject(Places.list(activity).toString()))
+    }
+
+    @Command
+    fun setPlaceTag(invoke: Invoke) {
+        val args = invoke.parseArgs(PlaceArgs::class.java)
+        Places.setTag(activity, args.ssid, args.tag)
+        invoke.resolve(JSObject())
+        runCatching { Background.apply(activity) }
     }
 
     @Command

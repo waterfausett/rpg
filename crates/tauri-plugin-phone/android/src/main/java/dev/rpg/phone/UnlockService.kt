@@ -6,6 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -16,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -43,6 +48,27 @@ class UnlockService : Service() {
         }
     }
 
+    /** Plugged in or out: sample the battery. */
+    private val onPower = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            Battery.sample(applicationContext)
+        }
+    }
+
+    /** Wi-Fi came or went: a visit may begin or end, timed now rather than at the next sync. */
+    private val onWifi = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = recheck(false)
+        override fun onLost(network: Network) = recheck(true)
+
+        private fun recheck(lost: Boolean) {
+            scope.launch {
+                // Let Android settle on what's connected now.
+                delay(3_000)
+                runCatching { Places.check(applicationContext, leftNow = lost) }
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         Notifications.ensureChannels(this)
@@ -60,12 +86,23 @@ class UnlockService : Service() {
         // system", so the broadcast would skip us. It's a protected broadcast, so only the
         // platform can send it anyway.
         ContextCompat.registerReceiver(this, onUnlock, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_EXPORTED)
+        val power = IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+        }
+        ContextCompat.registerReceiver(this, onPower, power, ContextCompat.RECEIVER_EXPORTED)
+        runCatching {
+            val wifi = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
+            getSystemService(ConnectivityManager::class.java)?.registerNetworkCallback(wifi, onWifi)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(onUnlock) }
+        runCatching { unregisterReceiver(onPower) }
+        runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(onWifi) }
         scope.cancel()
         super.onDestroy()
     }
