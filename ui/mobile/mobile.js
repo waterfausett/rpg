@@ -421,7 +421,7 @@ async function refreshAccess() {
     setRow("places", false, "", "Location is switched off, which hides Wi-Fi names. Turn it on in quick settings.", null);
     $("places-btn").hidden = true;
   } else {
-    setRow("places", st.location, "Allowed. Tag networks below to track them.", "Off. Tag your home, work or gym Wi-Fi to track time at each. Android calls this location access; rpg reads only the Wi-Fi name.", st.location ? null : "Allow");
+    setRow("places", st.location, "Allowed. Tag networks below to track them.", "Off. Tag your home, work or gym Wi-Fi to track time at each. Android calls this location access (rpg reads only the Wi-Fi name) and asks twice: pick “While using the app”, then “Allow all the time”.", st.location ? null : "Allow");
   }
   access.bluetooth = st.bluetooth;
   setRow("motion", st.motion, "Allowed. Walks, runs, bike rides and drives as the phone detects them.", "Off. Detects walks, runs, bike rides and drives from the phone's motion, never where you go.");
@@ -516,8 +516,9 @@ $("places-btn").addEventListener("click", async () => {
   try {
     const r = await invoke("request_location");
     await refreshAccess();
-    if (r.granted) await refreshPlaces();
-    else toast("Location access wasn't granted.");
+    if (!r.granted) toast("Location access wasn't granted.");
+    else if (!r.background) toast("Visits only count while rpg is open until location is set to “Allow all the time”.");
+    await refreshPlaces();
   } catch (e) {
     toast(`Location: ${e}`);
   }

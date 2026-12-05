@@ -138,18 +138,60 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    /** Health Connect's screen for what's still missing: data types first, then background reads. */
     @Command
     fun requestPermission(invoke: Invoke) {
         if (!Health.available(activity)) {
             invoke.reject("Health Connect is not available on this phone")
             return
         }
-        startActivityForResult(invoke, healthContract.createIntent(activity, Health.wanted(activity)), "healthResult")
+        launch(invoke) { askHealth(invoke, Health.granted(activity)) }
+    }
+
+    /** The Health Connect screen open now asks for background reads (the last step). */
+    private var askingBackground = false
+    /** When it was opened: one that closes at once never asked anything. */
+    private var askedAt = 0L
+
+    private fun askHealth(invoke: Invoke, granted: Set<String>) {
+        val next = Health.nextRequest(activity, granted)
+        if (next.isEmpty()) {
+            resolveHealth(invoke, granted)
+            return
+        }
+        askingBackground = next == setOf(Health.BACKGROUND)
+        askedAt = android.os.SystemClock.elapsedRealtime()
+        startActivityForResult(invoke, healthContract.createIntent(activity, next), "healthResult")
     }
 
     @ActivityCallback
     fun healthResult(invoke: Invoke, result: ActivityResult) {
-        val granted = healthContract.parseResult(result.resultCode, result.data)
+        launch(invoke) {
+            val granted = Health.granted(activity)
+            // Closed at once with nothing new: Health Connect wouldn't ask (it sometimes won't
+            // for an app that already has some access). Its own page for rpg works instead.
+            val instant = android.os.SystemClock.elapsedRealtime() - askedAt < 1_500
+            if (instant && Health.nextRequest(activity, granted).isNotEmpty()) {
+                startActivityForResult(invoke, Health.settingsIntent(activity), "healthSettingsResult")
+                return@launch
+            }
+            // Data types all granted: go on to background reads. Otherwise (some declined, or
+            // that was the background step) stop here.
+            val dataGranted = (Health.dataPermissions(activity) - granted).isEmpty()
+            if (dataGranted && !askingBackground && Health.nextRequest(activity, granted).isNotEmpty()) {
+                askHealth(invoke, granted)
+            } else {
+                resolveHealth(invoke, granted)
+            }
+        }
+    }
+
+    @ActivityCallback
+    fun healthSettingsResult(invoke: Invoke, result: ActivityResult) {
+        launch(invoke) { resolveHealth(invoke, Health.granted(activity)) }
+    }
+
+    private fun resolveHealth(invoke: Invoke, granted: Set<String>) {
         val ret = JSObject()
         val any = granted.contains(Health.READ) || granted.contains(Health.SLEEP) || granted.contains(Health.EXERCISE)
         ret.put("granted", any)
@@ -198,13 +240,26 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
         if (Motion.allowed(activity)) runCatching { Background.apply(activity) }
     }
 
-    /** Precise location first; once that's in, "Allow all the time" (Android's settings page). */
+    /**
+     * Android asks in two steps: precise location ("While using the app"), then "Allow all the
+     * time" on its settings page. One tap goes through both.
+     */
     @Command
     fun requestLocation(invoke: Invoke) {
         when {
             Places.allowed(activity) -> locationResult(invoke)
             Places.located(activity) -> requestPermissionForAlias("backgroundLocation", invoke, "locationResult")
-            else -> requestPermissionForAlias("location", invoke, "locationResult")
+            else -> requestPermissionForAlias("location", invoke, "foregroundLocationResult")
+        }
+    }
+
+    /** The first step's answer: straight on to the second when it was a yes. */
+    @PermissionCallback
+    fun foregroundLocationResult(invoke: Invoke) {
+        if (Places.located(activity) && !Places.background(activity)) {
+            requestPermissionForAlias("backgroundLocation", invoke, "locationResult")
+        } else {
+            locationResult(invoke)
         }
     }
 

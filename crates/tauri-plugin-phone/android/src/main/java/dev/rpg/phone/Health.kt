@@ -45,12 +45,41 @@ object Health {
         client(ctx).features.getFeatureStatus(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND) ==
             HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
 
-    /** What rpg reads (steps, sleep, workouts and their distance), background reads where supported, and write access in debug builds (test data). */
-    fun wanted(ctx: Context): Set<String> {
+    /** Running on the emulator (where the debug tools write test data). */
+    fun emulator(): Boolean =
+        android.os.Build.HARDWARE in setOf("ranchu", "goldfish") || android.os.Build.FINGERPRINT.contains("generic")
+
+    /**
+     * What rpg reads (steps, sleep, workouts and their distance), and write access in debug
+     * builds on the emulator (test data). Not on a real phone: there it's useless, and newer
+     * Health Connect versions close the request screen without asking.
+     */
+    fun dataPermissions(ctx: Context): Set<String> {
         val perms = mutableSetOf(READ, SLEEP, EXERCISE, DISTANCE)
-        if (backgroundSupported(ctx)) perms += BACKGROUND
-        if (debuggable(ctx)) perms += setOf(WRITE, WRITE_EXERCISE, WRITE_DISTANCE)
+        if (debuggable(ctx) && emulator()) perms += setOf(WRITE, WRITE_EXERCISE, WRITE_DISTANCE)
         return perms
+    }
+
+    /** Health Connect's own page of rpg's permissions (Android 14+), or its main settings. */
+    fun settingsIntent(ctx: Context): android.content.Intent =
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            android.content.Intent("android.health.connect.action.MANAGE_HEALTH_PERMISSIONS")
+                .putExtra(android.content.Intent.EXTRA_PACKAGE_NAME, ctx.packageName)
+        } else {
+            android.content.Intent(androidx.health.connect.client.HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)
+        }
+
+    /**
+     * The next request to make, given what's [granted]: the data permissions still missing, then
+     * (once there's something to read) background reads where supported. Newer Health Connect
+     * versions close their screen at once when the two kinds are asked for together. Empty when
+     * there's nothing left to ask.
+     */
+    fun nextRequest(ctx: Context, granted: Set<String>): Set<String> {
+        val missing = dataPermissions(ctx) - granted
+        if (missing.isNotEmpty()) return missing
+        if (backgroundSupported(ctx) && !granted.contains(BACKGROUND)) return setOf(BACKGROUND)
+        return emptySet()
     }
 
     suspend fun granted(ctx: Context): Set<String> = client(ctx).permissionController.getGrantedPermissions()
