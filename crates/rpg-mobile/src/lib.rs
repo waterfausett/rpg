@@ -285,7 +285,7 @@ fn on_emulator() -> bool {
         || matches!(prop("ro.hardware").as_str(), "ranchu" | "goldfish")
 }
 
-/// Debug tools: write a week of sample steps to Health Connect (on an emulator with no data).
+/// Debug tools: write a week of sample steps and a run to Health Connect (on an emulator with no data).
 #[tauri::command]
 async fn add_test_steps(app: tauri::AppHandle) -> Result<(), String> {
     if !debug_tools() {
@@ -297,6 +297,11 @@ async fn add_test_steps(app: tauri::AppHandle) -> Result<(), String> {
     for (back, steps) in (1..).zip(game::TEST_WEEK) {
         let day = today - chrono::Days::new(back);
         phone.insert_test_steps(&day.to_string(), steps).map_err(err)?;
+    }
+    // A run yesterday morning. Skipped (not an error) without workout write access.
+    let yesterday = today - chrono::Days::new(1);
+    if let Err(e) = phone.insert_test_workout(&yesterday.to_string()) {
+        eprintln!("rpg: test workout: {e}");
     }
     Ok(())
 }

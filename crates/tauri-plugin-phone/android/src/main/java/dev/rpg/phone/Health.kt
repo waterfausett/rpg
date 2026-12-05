@@ -5,6 +5,8 @@ import android.content.pm.ApplicationInfo
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.metadata.Metadata
@@ -23,7 +25,11 @@ import org.json.JSONObject
 object Health {
     val READ = HealthPermission.getReadPermission(StepsRecord::class)
     val WRITE = HealthPermission.getWritePermission(StepsRecord::class)
+    private val WRITE_EXERCISE = HealthPermission.getWritePermission(ExerciseSessionRecord::class)
+    private val WRITE_DISTANCE = HealthPermission.getWritePermission(DistanceRecord::class)
     val SLEEP = HealthPermission.getReadPermission(SleepSessionRecord::class)
+    val EXERCISE = HealthPermission.getReadPermission(ExerciseSessionRecord::class)
+    val DISTANCE = HealthPermission.getReadPermission(DistanceRecord::class)
     const val BACKGROUND = HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
 
     fun available(ctx: Context): Boolean =
@@ -39,11 +45,11 @@ object Health {
         client(ctx).features.getFeatureStatus(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND) ==
             HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
 
-    /** Steps and sleep, background reads where supported, and write access in debug builds (test data). */
+    /** What rpg reads (steps, sleep, workouts and their distance), background reads where supported, and write access in debug builds (test data). */
     fun wanted(ctx: Context): Set<String> {
-        val perms = mutableSetOf(READ, SLEEP)
+        val perms = mutableSetOf(READ, SLEEP, EXERCISE, DISTANCE)
         if (backgroundSupported(ctx)) perms += BACKGROUND
-        if (debuggable(ctx)) perms += WRITE
+        if (debuggable(ctx)) perms += setOf(WRITE, WRITE_EXERCISE, WRITE_DISTANCE)
         return perms
     }
 
@@ -136,6 +142,123 @@ object Health {
             out.put(o)
         }
         return out
+    }
+
+    /** Workout types by Health Connect's exercise type; anything else is `other`. */
+    private val WORKOUTS: Map<Int, String> = mapOf(
+        ExerciseSessionRecord.EXERCISE_TYPE_RUNNING to "running",
+        ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL to "running",
+        ExerciseSessionRecord.EXERCISE_TYPE_BIKING to "cycling",
+        ExerciseSessionRecord.EXERCISE_TYPE_BIKING_STATIONARY to "cycling",
+        ExerciseSessionRecord.EXERCISE_TYPE_WALKING to "walking",
+        ExerciseSessionRecord.EXERCISE_TYPE_HIKING to "hiking",
+        ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_POOL to "swimming",
+        ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_OPEN_WATER to "swimming",
+        ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING to "strength",
+        ExerciseSessionRecord.EXERCISE_TYPE_WEIGHTLIFTING to "strength",
+        ExerciseSessionRecord.EXERCISE_TYPE_CALISTHENICS to "strength",
+        ExerciseSessionRecord.EXERCISE_TYPE_YOGA to "yoga",
+        ExerciseSessionRecord.EXERCISE_TYPE_PILATES to "pilates",
+        ExerciseSessionRecord.EXERCISE_TYPE_STRETCHING to "stretching",
+        ExerciseSessionRecord.EXERCISE_TYPE_DANCING to "dancing",
+        ExerciseSessionRecord.EXERCISE_TYPE_ROWING to "rowing",
+        ExerciseSessionRecord.EXERCISE_TYPE_ROWING_MACHINE to "rowing",
+        ExerciseSessionRecord.EXERCISE_TYPE_ELLIPTICAL to "elliptical",
+        ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING to "hiit",
+        ExerciseSessionRecord.EXERCISE_TYPE_STAIR_CLIMBING to "stairs",
+        ExerciseSessionRecord.EXERCISE_TYPE_STAIR_CLIMBING_MACHINE to "stairs",
+        ExerciseSessionRecord.EXERCISE_TYPE_ROCK_CLIMBING to "climbing",
+        ExerciseSessionRecord.EXERCISE_TYPE_SKIING to "skiing",
+        ExerciseSessionRecord.EXERCISE_TYPE_SNOWBOARDING to "snowboarding",
+        ExerciseSessionRecord.EXERCISE_TYPE_MARTIAL_ARTS to "martial_arts",
+        ExerciseSessionRecord.EXERCISE_TYPE_BOXING to "martial_arts",
+        ExerciseSessionRecord.EXERCISE_TYPE_TENNIS to "racket",
+        ExerciseSessionRecord.EXERCISE_TYPE_BADMINTON to "racket",
+        ExerciseSessionRecord.EXERCISE_TYPE_SQUASH to "racket",
+        ExerciseSessionRecord.EXERCISE_TYPE_TABLE_TENNIS to "racket",
+        ExerciseSessionRecord.EXERCISE_TYPE_SOCCER to "team_sport",
+        ExerciseSessionRecord.EXERCISE_TYPE_BASKETBALL to "team_sport",
+        ExerciseSessionRecord.EXERCISE_TYPE_VOLLEYBALL to "team_sport",
+        ExerciseSessionRecord.EXERCISE_TYPE_FOOTBALL_AMERICAN to "team_sport",
+        ExerciseSessionRecord.EXERCISE_TYPE_GOLF to "golf",
+    )
+
+    /**
+     * Workouts that ended in the last [days] local days, oldest first: `[{id, date,
+     * offsetSeconds, startMillis, endMillis, minutes, workout, distanceMeters?}]`, dated the day
+     * each ended. Only the type, timing and distance: never the title, route or heart rate.
+     * `distanceMeters` only with distance access and when the session recorded any.
+     */
+    suspend fun workouts(ctx: Context, days: Int, distance: Boolean): JSONArray {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val start = today.minusDays((days.coerceAtLeast(1) - 1).toLong()).atStartOfDay(zone).toInstant()
+        val sessions = mutableListOf<ExerciseSessionRecord>()
+        var page: String? = null
+        do {
+            val res = client(ctx).readRecords(
+                ReadRecordsRequest(ExerciseSessionRecord::class, timeRangeFilter = TimeRangeFilter.after(start), pageToken = page),
+            )
+            sessions += res.records
+            page = res.pageToken
+        } while (page != null)
+        val out = JSONArray()
+        for (s in sessions.filter { !it.endTime.isBefore(start) }.sortedBy { it.endTime }) {
+            val o = JSONObject()
+                .put("id", s.metadata.id)
+                .put("date", s.endTime.atZone(zone).toLocalDate().toString())
+                .put("offsetSeconds", zone.rules.getOffset(s.endTime).totalSeconds)
+                .put("startMillis", s.startTime.toEpochMilli())
+                .put("endMillis", s.endTime.toEpochMilli())
+                .put("minutes", Duration.between(s.startTime, s.endTime).toMinutes())
+                .put("workout", WORKOUTS[s.exerciseType] ?: "other")
+            if (distance) {
+                // The records written by the app that recorded the session, added up (Health
+                // Connect's own totals skip apps outside its source priority list), so a phone
+                // and a watch both counting the run don't double it.
+                val meters = runCatching {
+                    client(ctx).readRecords(
+                        ReadRecordsRequest(
+                            DistanceRecord::class,
+                            timeRangeFilter = TimeRangeFilter.between(s.startTime, s.endTime),
+                            dataOriginFilter = setOf(s.metadata.dataOrigin),
+                        ),
+                    ).records.sumOf { it.distance.inMeters }
+                }.onFailure { android.util.Log.w("rpg", "workout distance: $it") }.getOrDefault(0.0)
+                if (meters > 0) o.put("distanceMeters", Math.round(meters))
+            }
+            out.put(o)
+        }
+        return out
+    }
+
+    /** Debug builds: a 5.2 km run from 07:00 to 07:30 local on [date]. */
+    suspend fun insertTestWorkout(ctx: Context, date: String) {
+        val zone = ZoneId.systemDefault()
+        val day = LocalDate.parse(date)
+        val start = day.atTime(7, 0).atZone(zone)
+        val end = day.atTime(7, 30).atZone(zone)
+        client(ctx).insertRecords(
+            listOf<androidx.health.connect.client.records.Record>(
+                ExerciseSessionRecord(
+                    startTime = start.toInstant(),
+                    startZoneOffset = start.offset,
+                    endTime = end.toInstant(),
+                    endZoneOffset = end.offset,
+                    exerciseType = ExerciseSessionRecord.EXERCISE_TYPE_RUNNING,
+                    title = "Test run",
+                    metadata = Metadata.manualEntry(),
+                ),
+                DistanceRecord(
+                    startTime = start.toInstant(),
+                    startZoneOffset = start.offset,
+                    endTime = end.toInstant(),
+                    endZoneOffset = end.offset,
+                    distance = androidx.health.connect.client.units.Length.meters(5_200.0),
+                    metadata = Metadata.manualEntry(),
+                ),
+            ),
+        )
     }
 
     /** Debug builds: a manual steps record from 08:00 to 20:00 local on [date]. */

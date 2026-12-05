@@ -249,13 +249,15 @@ A phone that's switched off or out of battery isn't rewarded: Android's shutdown
 
 With sleep access too, each night's main sleep (its longest session) becomes a `sleep_daily` event dated the morning it ended, so sleep achievements land when you wake up rather than at midnight: Well Rested (7h+ asleep), Early to Bed (asleep by 11 pm, as a streak) and Night Owl (asleep after 2 am).
 
+With workout access, each exercise session in Health Connect (from a watch, Fitbit, Strava, a gym app, ...) becomes a `workout` event when it ends: its type (running, cycling, yoga, ...), minutes and, with distance access, distance. Never its title, route or heart rate. A workout earns 2 exp a minute (`per_workout_minute`), and has its own achievements: Break a Sweat (workouts), Iron Will (minutes), Habit Forming (days in a row), Cross Training (kinds of workout), Five K, Century Ride, Marathoner, Dawn Patrol, Endurance, and the joke Technically Exercise (under five minutes). After a quiet day, the quest Get the Blood Pumping may ask for a 20-minute workout.
+
 It can also track screen time, calls and photos, each behind its own opt-in:
 
 - **Usage access** (a special setting, turned on under Settings › Usage access): one `screen_daily` event per day with screen minutes, unlocks, first and last use, and minutes per app category. Android keeps about a week of usage history, so that is as far back as it reaches; a day the history starts partway through isn't recorded.
 - **Call log**: one `calls_daily` event per day with connected calls, their minutes, and missed calls. Calls inside apps (WhatsApp, Discord, ...) aren't in the call log. Google Play only allows this permission for default phone apps, so a Play release would have to drop it.
 - **Photos** (Android 13+: "Photos and videos"; older: storage): one `photos_daily` event per day with the number of camera shots (Picture a Day). Only when each photo was taken is read, from the photo library's index, never the image, its name or location. "Camera" means saved by a camera app (any app that opens as the camera) or under `DCIM/`, so downloads and pictures saved from chat apps don't count, and screenshot folders are skipped. Android 14's "Select photos" (only some) isn't enough: Settings asks for all photos. Only photos still on the phone count, not ones only in a cloud backup. Google Play only allows this permission when photo access is an app's core purpose, so a Play release would likely have to drop it too.
 
-Only daily totals are stored: no app names, phone numbers, contacts or photos.
+What's stored is counts and times: daily totals, plus when each call, photo and workout happened (a call's length and direction, a workout's type, length and distance). Never phone numbers, contacts, photo contents or names, or what was on screen. The Apps settings keep the package names of apps you recategorize or leave out.
 
 A few phone achievements are jokes, unlocked by odd moments rather than effort: Pocket Dial (a call under 10 seconds), 1337 Steps and Exactly Ten Thousand (a day that ends on that exact count), Witching Hour (a photo between 3 and 4 am), Photo Finish (a photo at 11:59 pm), Paparazzi (50 shots in a day), Bueller? (5 missed calls in a day) and Compulsive Checker (200 unlocks in a day).
 

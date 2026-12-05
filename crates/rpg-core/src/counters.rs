@@ -82,8 +82,8 @@ pub fn evaluate(rule: &Rule, ctx: &EvalCtx) -> Result<Vec<Fired>> {
 /// matching event (0 with none).
 pub fn progress(rule: &Rule, store: &Store, tz: FixedOffset) -> Result<Option<u64>> {
     Ok(match &rule.counter {
-        // `distinct` is validated to be "repo".
-        Counter::Lifetime { sum, distinct } => Some(lifetime(rule, store, tz, sum.as_deref(), distinct.is_some())?),
+        // `distinct` is validated to be "repo" or "workout".
+        Counter::Lifetime { sum, distinct } => Some(lifetime(rule, store, tz, sum.as_deref(), distinct.as_deref())?),
         Counter::StreakDays => Some(streak_days(rule, store, tz, None)?),
         Counter::Meta { of } => Some(meta(rule, store, *of)?),
         // `skill_level` is per skill, and moment counters have no running value.
@@ -104,10 +104,10 @@ struct Tally {
 }
 
 /// `lifetime`: how many matching events, the sum of their `sum` field, or (`distinct`) how many
-/// repos they are in. Kept as a stored tally that reads only the events stored since it last
+/// repos they are in or (`"workout"`) how many workout types. Kept as a stored tally that reads only the events stored since it last
 /// ran, so the cost stays flat as history grows. The tally is keyed by what the rule counts and
 /// by `tz` (filters can read local time), so editing the rule starts a fresh one.
-fn lifetime(rule: &Rule, store: &Store, tz: FixedOffset, sum: Option<&str>, distinct: bool) -> Result<u64> {
+fn lifetime(rule: &Rule, store: &Store, tz: FixedOffset, sum: Option<&str>, distinct: Option<&str>) -> Result<u64> {
     let key = tally_key(rule, tz);
     let (after, mut t) = match store.tally(&rule.id, &key)? {
         Some((upto, state)) => match serde_json::from_str::<Tally>(&state) {
@@ -123,8 +123,11 @@ fn lifetime(rule: &Rule, store: &Store, tz: FixedOffset, sum: Option<&str>, dist
             // A missing or non-numeric field adds 0: the event still matched the filter.
             t.sum += e.data[field].as_f64().unwrap_or(0.0);
         }
-        if distinct {
-            t.repos.extend(repo_key(e));
+        // The set is named for repos, its first use; it holds any distinct value.
+        match distinct {
+            Some("repo") => t.repos.extend(repo_key(e)),
+            Some(field) => t.repos.extend(e.data[field].as_str().map(str::to_string)),
+            None => {}
         }
     }
     // Outside a transaction (the site's progress polls) a write costs a disk sync, more than
@@ -134,7 +137,7 @@ fn lifetime(rule: &Rule, store: &Store, tz: FixedOffset, sum: Option<&str>, dist
     }
     Ok(if sum.is_some() {
         t.sum.max(0.0).floor() as u64
-    } else if distinct {
+    } else if distinct.is_some() {
         t.repos.len() as u64
     } else {
         t.count
@@ -438,7 +441,7 @@ fn github_key(e: &Event) -> Option<&str> {
         EventKind::Commit | EventKind::MergeConflictResolved | EventKind::Push => e.data["github_repo"].as_str(),
         EventKind::PrOpened | EventKind::PrMerged | EventKind::ReviewSubmitted => e.repo.as_deref(),
         EventKind::ClaudeSessionStart | EventKind::ClaudeSessionEnd | EventKind::QuestCompleted | EventKind::QuestFailed | EventKind::StepsDaily | EventKind::ScreenDaily | EventKind::CallsDaily | EventKind::SleepDaily
-        | EventKind::StepsReached | EventKind::Call | EventKind::PhoneBreak | EventKind::Morning | EventKind::Night | EventKind::PhotosDaily | EventKind::Photo => None,
+        | EventKind::StepsReached | EventKind::Call | EventKind::PhoneBreak | EventKind::Morning | EventKind::Night | EventKind::PhotosDaily | EventKind::Photo | EventKind::Workout => None,
     }
     .filter(|k| !k.is_empty())
 }

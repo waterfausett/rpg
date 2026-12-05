@@ -111,6 +111,7 @@ fn default_label(kind: EventKind) -> &'static str {
         EventKind::Night => "Get through a night",
         EventKind::PhotosDaily => "Log a day of photos",
         EventKind::Photo => "Take a photo",
+        EventKind::Workout => "Work out",
     }
 }
 

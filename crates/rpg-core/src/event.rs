@@ -37,6 +37,8 @@ pub enum EventKind {
     PhotosDaily,
     /// One photo taken with the phone's camera, at the time it was taken.
     Photo,
+    /// One workout (an exercise session from Health Connect), at the time it ended.
+    Workout,
 }
 
 impl EventKind {
@@ -63,6 +65,7 @@ impl EventKind {
             EventKind::Night => "night",
             EventKind::PhotosDaily => "photos_daily",
             EventKind::Photo => "photo",
+            EventKind::Workout => "workout",
         }
     }
 

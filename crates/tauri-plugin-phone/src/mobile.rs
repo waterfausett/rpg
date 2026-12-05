@@ -108,6 +108,11 @@ impl<R: Runtime> Phone<R> {
         let _: Empty = self.0.run_mobile_plugin("insertTestSteps", InsertArgs { date, steps })?;
         Ok(())
     }
+    /// Debug builds: a 5.2 km test run on `date`.
+    pub fn insert_test_workout(&self, date: &str) -> Result<()> {
+        let _: Empty = self.0.run_mobile_plugin("insertTestWorkout", InsertArgs { date, steps: 0 })?;
+        Ok(())
+    }
     pub fn banner_status(&self) -> Result<BannerStatus> {
         Ok(self.0.run_mobile_plugin("bannerStatus", ())?)
     }

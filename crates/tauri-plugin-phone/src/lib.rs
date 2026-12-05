@@ -1,5 +1,5 @@
 //! The rpg mobile app's Android side, written in Kotlin (`android/`):
-//! - Health Connect: availability, permissions and daily step totals.
+//! - Health Connect: availability, permissions, daily step totals, sleep and workouts.
 //! - Usage access and the call log: daily screen time, unlocks and call time.
 //! - Photos: when camera photos were taken (never the images).
 //! - Background sync: a WorkManager job, or an always-on service that also syncs on unlock.
@@ -54,6 +54,9 @@ pub struct Status {
     /// Sleep sessions can be read.
     #[serde(default)]
     pub sleep_granted: bool,
+    /// Workouts (exercise sessions) can be read.
+    #[serde(default)]
+    pub exercise_granted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,6 +173,27 @@ pub struct PhotoTaken {
     pub taken_millis: i64,
 }
 
+/// One workout (an exercise session in Health Connect). Only its type, timing and distance:
+/// never its title, route or heart rate.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkoutDone {
+    /// Health Connect's record id, so a workout is recorded once.
+    pub id: String,
+    /// The local date it ended.
+    pub date: String,
+    pub offset_seconds: i32,
+    pub start_millis: i64,
+    pub end_millis: i64,
+    pub minutes: u64,
+    /// `running`, `cycling`, `walking`, `hiking`, `swimming`, `strength`, `yoga`, `pilates`,
+    /// `stretching`, `dancing`, `rowing`, `elliptical`, `hiit`, `stairs`, `climbing`, `skiing`,
+    /// `snowboarding`, `martial_arts`, `racket`, `team_sport`, `golf` or `other`.
+    pub workout: String,
+    /// Only when distance can be read and the session recorded some.
+    pub distance_meters: Option<u64>,
+}
+
 /// A stretch with the screen off, counted over waking hours (07:00 to 23:00) only. Stretches
 /// with the phone switched off or dead aren't breaks.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -260,6 +284,9 @@ pub struct DailyData {
     /// Camera photo files, oldest first (photo access).
     #[serde(default)]
     pub photo_log: Vec<PhotoTaken>,
+    /// Workouts that have ended, oldest first (Health Connect).
+    #[serde(default)]
+    pub workouts: Vec<WorkoutDone>,
 }
 
 /// An app used in the last week (from usage stats), for the settings screen.

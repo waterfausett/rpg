@@ -20,10 +20,10 @@ object Sync {
     private const val MIN_GAP_MS = 2 * 60_000L
     private val lock = Mutex()
 
-    /** Something to read is granted (steps, usage access, the call log or photos). */
+    /** Something to read is granted (steps, sleep, workouts, usage access, the call log or photos). */
     suspend fun anything(ctx: Context): Boolean =
         Usage.allowed(ctx) || Calls.allowed(ctx) || Photos.allowed(ctx) ||
-            Health.available(ctx) && Health.granted(ctx).let { it.contains(Health.READ) || it.contains(Health.SLEEP) }
+            Health.available(ctx) && Health.granted(ctx).let { it.contains(Health.READ) || it.contains(Health.SLEEP) || it.contains(Health.EXERCISE) }
 
     /**
      * Steps, sleep, screen time, calls and photos for the last [days] days, from whatever access
@@ -40,6 +40,9 @@ object Sync {
         val granted = timed("access") { if (Health.available(ctx)) Health.granted(ctx) else emptySet() }
         if (granted.contains(Health.READ)) out.put("steps", timed("steps") { Health.dailySteps(ctx, days) })
         if (granted.contains(Health.SLEEP)) out.put("sleep", timed("sleep") { Health.dailySleep(ctx, days) })
+        if (granted.contains(Health.EXERCISE)) {
+            out.put("workouts", timed("workouts") { Health.workouts(ctx, days, granted.contains(Health.DISTANCE)) })
+        }
         withContext(Dispatchers.IO) {
             if (Usage.allowed(ctx)) {
                 val scan = timed("usage") { Usage.scan(ctx, usageDays) }

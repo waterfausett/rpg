@@ -69,6 +69,7 @@ Unknown fields are a load error, so a typo is reported rather than silently igno
 | `morning` | usage access (Android app) | `date`, `first_pickup` (hours after midnight): the day's first unlock after 4 am, sent when it happens. An alarm or a glance at the lock screen isn't an unlock. Not sent when the phone was off that morning |
 | `night` | usage access (Android app) | `date` (the evening it began), `late_minutes` (app use from 23:00 to 04:00), and when there was any use `last_use` (when the night's last app use ended, in hours after the evening's midnight: 00:30 is `24.5`). One per night, 04:00 to 04:00, sent at the 04:00 that ends it. Not sent when the phone was off overnight |
 | `photo` | photos (Android app) | `date`. One per shot taken with the camera (saved by a camera app, or under `DCIM/`), timed when it was taken: photos within 2 seconds of the one before are one shot (a burst). Each earns `[xp] per_photo` |
+| `workout` | Health Connect (Android app) | `date`, `workout` (`running`, `cycling`, `walking`, `hiking`, `swimming`, `strength`, `yoga`, `pilates`, `stretching`, `dancing`, `rowing`, `elliptical`, `hiit`, `stairs`, `climbing`, `skiing`, `snowboarding`, `martial_arts`, `racket`, `team_sport`, `golf` or `other`), `workout_minutes`, `distance_km` (only with distance access, when the session recorded some). One per exercise session, timed when it ended. Each earns `[xp] per_workout_minute` a minute |
 | `photos_daily` | photos (Android app) | `date`, `photos` (camera shots that day, bursts counted once). One per finished day, days without photos included |
 | `calls_daily` | call log (Android app) | `date`, `calls` (calls that connected, either way), `call_minutes`, `missed`. One per finished day, days without calls included |
 
@@ -114,6 +115,8 @@ A filter that can never match one of the rule's `trigger` kinds is a load error 
 | `break_minutes` | `{ min, max }` | `phone_break` | that field is within the range |
 | `first_pickup` | `{ min, max }` | `morning` | that field is within the range (`{ min = 9 }` is "no unlock before 9 am") |
 | `photos` | `{ min, max }` | `photos_daily` | that field is within the range |
+| `workout_minutes`, `distance_km` | `{ min, max }` | `workout` | that field is within the range. A workout without a recorded distance never matches `distance_km` |
+| `workout` | list of globs | `workout` | the workout type matches one of the globs (`workout = ["running"]`) |
 | `late_minutes` | `{ min, max }` | `night` | that field is within the range (`{ max = 0 }` is "no use after 11 pm") |
 | `sleep_minutes`, `bedtime`, `wake` | `{ min, max }` | `sleep_daily` | that field is within the range (`bedtime = { max = 23 }` is "asleep by 11 pm") |
 | `chain` | `{ min, max }` | `quest_completed` | the chain level reached is within the range |
@@ -259,7 +262,7 @@ fallback = "A commit on every day of the month."
 
 | Type | Parameters | Value |
 | --- | --- | --- |
-| `lifetime` | optional `sum = "<data field>"` or `distinct = "repo"` (not both) | the number of matching events; with `sum`, the total of that numeric data field (missing counts as 0, rounded down); with `distinct = "repo"`, the number of distinct repos (an event's `github_repo` when it has one, so clones and worktrees of one GitHub repo count once; otherwise its local path) |
+| `lifetime` | optional `sum = "<data field>"` or `distinct = "repo"` / `"workout"` (not both) | the number of matching events; with `sum`, the total of that numeric data field (missing counts as 0, rounded down); with `distinct = "repo"`, the number of distinct repos (an event's `github_repo` when it has one, so clones and worktrees of one GitHub repo count once; otherwise its local path); with `distinct = "workout"`, the number of different workout types |
 | `streak_days` | | consecutive local days with a matching event, ending today |
 | `meta` | `of = "distinct_unlocks"` / `"same_unlock"` | counts of your own unlocks, leaving out this rule's own. `distinct_unlocks`: the number of different achievements unlocked, where a ladder (or a skill ladder) counts once whatever its steps. `same_unlock`: the most times any one single (non-ladder) achievement was unlocked. Meta rules run after the other rules for the same event, so they count that event's unlocks. |
 | `skill_level` | | per skill: on every triggering event, each skill's current level is worked out from its stored skill exp (on the `[skill_levels]` curve), and every step with `at` at or below that level that isn't unlocked yet unlocks for that skill. So a skill already past a step (say, levelled while the rule was off) catches up on the next triggering event, whether or not that event levels anything. Each skill gets its own steps (see [Step ids](#step-ids)), named e.g. "Skill Master: Rust (Bronze)". A new skill file gets its steps automatically. It has no single progress value. |

@@ -19,7 +19,7 @@ use rpg_core::xp;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
-use tauri_plugin_phone::{CallEnded, DailyData, DayCalls, DayPhotos, DayScreen, DaySleep, DaySteps, Morning, NightUse, PhoneBreak, PhotoTaken};
+use tauri_plugin_phone::{CallEnded, DailyData, DayCalls, DayPhotos, DayScreen, DaySleep, DaySteps, Morning, NightUse, PhoneBreak, PhotoTaken, WorkoutDone};
 
 use crate::quests::{self, ActiveQuest, OfferView};
 use crate::settings::{ScreenSummary, Settings};
@@ -28,7 +28,7 @@ use crate::settings::{ScreenSummary, Settings};
 pub const DAILY_KINDS: [EventKind; 5] =
     [EventKind::StepsDaily, EventKind::ScreenDaily, EventKind::CallsDaily, EventKind::SleepDaily, EventKind::PhotosDaily];
 /// Everything the phone records: the daily records, and the ones sent as they happen.
-pub const PHONE_KINDS: [EventKind; 11] = [
+pub const PHONE_KINDS: [EventKind; 12] = [
     EventKind::StepsDaily,
     EventKind::ScreenDaily,
     EventKind::CallsDaily,
@@ -40,6 +40,7 @@ pub const PHONE_KINDS: [EventKind; 11] = [
     EventKind::Morning,
     EventKind::Night,
     EventKind::Photo,
+    EventKind::Workout,
 ];
 /// Step milestones that send a `steps_reached` event, besides every full thousand (which is how
 /// step exp accrues during the day).
@@ -81,6 +82,8 @@ pub struct SyncReport {
     pub today_call_minutes: Option<u64>,
     /// Camera photos taken today, with photo access.
     pub today_photos: Option<u64>,
+    /// Today's workouts so far, in minutes (none when there were none).
+    pub today_workout_minutes: Option<u64>,
     /// Last night's sleep, once it's in.
     pub last_sleep_minutes: Option<u64>,
     /// Today's exp multiplier after a good night (see `rpg_core::rested`), and whether this
@@ -268,6 +271,7 @@ impl Game {
             today_screen_minutes: data.screen.iter().find(|d| d.date == today).map(|d| self.settings.summarize(d).screen_minutes),
             today_call_minutes: data.calls.iter().find(|d| d.date == today).map(|d| d.call_minutes),
             today_photos: data.photos.iter().any(|d| d.date == today).then(|| shots_on(&shots, today)),
+            today_workout_minutes: Some(data.workouts.iter().filter(|w| w.date == today).map(|w| w.minutes).sum::<u64>()).filter(|&m| m > 0),
             last_sleep_minutes: data.sleep.iter().find(|d| d.date == today).map(|d| d.sleep_minutes),
             ..SyncReport::default()
         };
@@ -304,6 +308,9 @@ impl Game {
         }
         for p in &shots {
             events.push((p.date.clone(), photo_event(p)?));
+        }
+        for w in &data.workouts {
+            events.push((w.date.clone(), workout_event(w)?));
         }
         for b in &data.breaks {
             events.push((b.date.clone(), break_event(b)?));
@@ -812,6 +819,15 @@ fn photo_event(p: &PhotoTaken) -> Result<(Event, FixedOffset)> {
     live_event(EventKind::Photo, Source::Phone, format!("photo-{}", p.id), &p.date, p.offset_seconds, millis(p.taken_millis)?, serde_json::Map::new())
 }
 
+/// Type, length and distance (when recorded), at the time it ended.
+fn workout_event(w: &WorkoutDone) -> Result<(Event, FixedOffset)> {
+    let mut data = object(serde_json::json!({ "workout": w.workout, "workout_minutes": w.minutes }));
+    if let Some(m) = w.distance_meters {
+        data.insert("distance_km".into(), ((m as f64 / 10.0).round() / 100.0).into());
+    }
+    live_event(EventKind::Workout, Source::Health, format!("workout-{}", w.id), &w.date, w.offset_seconds, millis(w.end_millis)?, data)
+}
+
 fn photos_event(d: &DayPhotos, shots: u64) -> Result<(Event, FixedOffset)> {
     let data = object(serde_json::json!({ "photos": shots }));
     day_event(EventKind::PhotosDaily, Source::Phone, "photos", &d.date, d.offset_seconds, data)
@@ -876,9 +892,14 @@ fn progress(rule: &Rule, days: &[Event]) -> (Option<u64>, &'static str) {
             let unit = match rule.trigger.as_slice() {
                 [EventKind::Photo] => "photos",
                 [EventKind::Call] => "calls",
+                [EventKind::Workout] => "workouts",
                 _ => "days",
             };
             (Some(matching.len() as u64), unit)
+        }
+        Counter::Lifetime { sum: None, distinct: Some(field) } => {
+            let kinds: BTreeSet<&str> = matching.iter().filter_map(|e| e.data[field.as_str()].as_str()).collect();
+            (Some(kinds.len() as u64), "kinds")
         }
         Counter::StreakDays => {
             let date = |e: &Event| e.data["date"].as_str().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
@@ -1524,6 +1545,70 @@ mod tests {
         // A ten-minute call isn't a pocket dial.
         let longer = DailyData { call_log: vec![call("2", "2026-11-30T18:00:00Z", 600)], ..DailyData { today: "2026-11-30".into(), ..DailyData::default() } };
         assert!(!game.record_at(&longer).unwrap().unlocks.iter().any(|u| u.name.starts_with("Pocket Dial")));
+    }
+
+    fn workout(id: &str, end: &str, minutes: u64, kind: &str, meters: Option<u64>) -> WorkoutDone {
+        let end = at(end);
+        let local = end.with_timezone(&FixedOffset::east_opt(OFFSET).unwrap());
+        WorkoutDone {
+            id: id.into(),
+            date: local.date_naive().to_string(),
+            offset_seconds: OFFSET,
+            start_millis: end.timestamp_millis() - minutes as i64 * 60_000,
+            end_millis: end.timestamp_millis(),
+            minutes,
+            workout: kind.into(),
+            distance_meters: meters,
+        }
+    }
+
+    #[test]
+    fn workouts_earn_exp_per_minute_and_unlock_their_achievements() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        // UTC-8: a 5.2 km run ending 06:30 local, a ride, then yoga today, and a 3-minute "workout".
+        let data = DailyData {
+            today: "2026-11-30".into(),
+            workouts: vec![
+                workout("a", "2026-11-28T14:30:00Z", 30, "running", Some(5_210)),
+                workout("b", "2026-11-29T20:00:00Z", 45, "cycling", Some(18_000)),
+                workout("c", "2026-11-30T18:00:00Z", 20, "yoga", None),
+                workout("d", "2026-11-30T19:00:00Z", 3, "other", None),
+            ],
+            ..DailyData::default()
+        };
+        let r = game.record_at(&data).unwrap();
+        assert_eq!(r.today_workout_minutes, Some(23));
+        let paid = (30 + 45 + 20 + 3) * 2;
+        assert_eq!(r.xp, r.unlocks.iter().map(|u| u.xp).sum::<u64>() + paid);
+        let names: Vec<&str> = r.unlocks.iter().map(|u| u.name.as_str()).collect();
+        for want in ["Break a Sweat", "Five K", "Dawn Patrol", "Habit Forming", "Cross Training", "Technically Exercise"] {
+            assert!(names.iter().any(|n| n.starts_with(want)), "{want}: {names:?}");
+        }
+        assert!(!names.iter().any(|n| n.starts_with("Century Ride") || n.starts_with("Marathoner")), "{names:?}");
+        let sheet = game.sheet().unwrap();
+        assert_eq!((ach(&sheet, "break_a_sweat").progress, ach(&sheet, "break_a_sweat").unit), (Some(4), "workouts"));
+        assert_eq!((ach(&sheet, "cross_training").progress, ach(&sheet, "cross_training").unit), (Some(3), "kinds"));
+        assert_eq!(ach(&sheet, "iron_will").progress, Some(98));
+        assert_eq!(ach(&sheet, "habit_forming").progress, Some(3));
+        assert_eq!(game.record_at(&data).unwrap().xp, 0, "nothing is recorded twice");
+    }
+
+    #[test]
+    fn a_quiet_day_offers_a_workout_quest() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let quiet = steps("2026-11-30", &[("2026-11-29", 2_000)]);
+        // Every quest after a quiet day hits; the first (by id) is offered.
+        let offer = game.record_with(&quiet, at("2026-11-30T09:00:00Z"), &mut lucky()).unwrap().offer.expect("offered");
+        assert_eq!(offer.quest_id, "get_the_blood_pumping");
+        let g = &game;
+        g.accept_quest(at("2026-11-30T16:00:00Z")).unwrap();
+        let short = DailyData { workouts: vec![workout("x", "2026-11-30T17:00:00Z", 10, "running", None)], ..quiet.clone() };
+        assert!(g.record_with(&short, at("2026-11-30T17:05:00Z"), &mut || 1.0).unwrap().quests.is_empty(), "10 minutes is short");
+        let real = DailyData { workouts: vec![workout("y", "2026-11-30T19:00:00Z", 25, "running", None)], ..quiet };
+        let r = g.record_with(&real, at("2026-11-30T19:05:00Z"), &mut || 1.0).unwrap();
+        assert_eq!(r.quests.first().map(|q| q.name.as_str()), Some("Get the Blood Pumping"));
     }
 
     #[test]

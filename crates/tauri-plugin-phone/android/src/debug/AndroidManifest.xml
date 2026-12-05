@@ -3,6 +3,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- The "Add test steps" button writes sample data on an emulator. -->
     <uses-permission android:name="android.permission.health.WRITE_STEPS" />
+    <uses-permission android:name="android.permission.health.WRITE_EXERCISE" />
+    <uses-permission android:name="android.permission.health.WRITE_DISTANCE" />
 
     <application>
         <!-- `adb shell am broadcast -n dev.rpg.mobile/dev.rpg.phone.DebugSyncReceiver` runs a background sync now. -->

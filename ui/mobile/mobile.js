@@ -389,13 +389,15 @@ async function checkHealth() {
     $("health-btn").hidden = true;
   } else if (st.granted && !st.backgroundGranted) {
     setRow("health", false, "", "Allowed while rpg is open. Allow background access so it syncs while closed.", "Allow background");
-  } else if (st.granted && !st.sleepGranted) {
-    setRow("health", false, "", "Steps allowed. Allow sleep too for the sleep achievements.", "Allow sleep");
+  } else if (st.granted && (!st.sleepGranted || !st.exerciseGranted)) {
+    const missing = [!st.sleepGranted && "sleep", !st.exerciseGranted && "workouts"].filter(Boolean).join(" and ");
+    setRow("health", false, "", `Steps allowed. Allow ${missing} too for their achievements.`, `Allow ${missing}`);
   } else {
-    setRow("health", st.granted, "Allowed. Daily steps and sleep from Health Connect.", "Off. Reads daily steps and sleep from Health Connect.", st.granted ? null : "Allow");
+    setRow("health", st.granted, "Allowed. Steps, sleep and workouts from Health Connect.", "Off. Reads steps, sleep and workouts from Health Connect.", st.granted ? null : "Allow");
   }
-  access.health = st.granted || st.sleepGranted;
-  return st.granted || st.sleepGranted;
+  const any = st.granted || st.sleepGranted || st.exerciseGranted;
+  access.health = any;
+  return any;
 }
 
 async function refreshAccess() {
@@ -735,6 +737,7 @@ function renderToday(r) {
   const more = [];
   if (r.today_screen_minutes != null) more.push(`${duration(r.today_screen_minutes)} on screen`);
   if (r.today_call_minutes != null) more.push(`${duration(r.today_call_minutes)} on calls`);
+  if (r.today_workout_minutes != null) more.push(`${r.today_workout_minutes} min workout`);
   if (r.today_photos != null) more.push(`${r.today_photos} photo${r.today_photos === 1 ? "" : "s"}`);
   if (r.last_sleep_minutes != null) more.push(`${duration(r.last_sleep_minutes)} asleep last night`);
   if (r.well_rested) more.push(`Well Rested: ×${r.well_rested} exp today`);

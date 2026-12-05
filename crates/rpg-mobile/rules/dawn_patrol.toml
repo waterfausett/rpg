@@ -1,0 +1,8 @@
+id = "dawn_patrol"
+name = "Dawn Patrol"
+tier = "silver"
+trigger = ["workout"]
+filter = { hours = { start = 4, end = 7 }, workout_minutes = { min = 15 } }
+counter = { type = "each" }
+hint = "Some people work out before the sun does."
+fallback = "A workout done and dusted before seven in the morning. Everyone else is still hitting snooze."

@@ -126,6 +126,8 @@ pub struct XpConfig {
     pub per_call: u64,
     /// Per `photo` (one shot: a burst counts once).
     pub per_photo: u64,
+    /// Per minute of a `workout`.
+    pub per_workout_minute: u64,
     /// A well-rested day's exp multiplier (see `rested`); 1.0 or less turns it off.
     pub well_rested_multiplier: f64,
     /// Minutes asleep that make the next day well rested.
@@ -144,6 +146,7 @@ impl Default for XpConfig {
             per_1000_steps: 10,
             per_call: 15,
             per_photo: 5,
+            per_workout_minute: 2,
             well_rested_multiplier: 1.25,
             well_rested_sleep_minutes: 420,
         }

@@ -121,6 +121,7 @@ pub fn base_label(kind: EventKind) -> Option<&'static str> {
         EventKind::StepsDaily | EventKind::StepsReached => Some("steps"),
         EventKind::Call => Some("call"),
         EventKind::Photo => Some("photo"),
+        EventKind::Workout => Some("workout"),
         EventKind::ScreenDaily
         | EventKind::CallsDaily
         | EventKind::SleepDaily
@@ -170,6 +171,8 @@ fn base_xp(store: &Store, cfg: &Config, ev: &Event) -> Result<Option<(u64, &'sta
         EventKind::Call => 0,
         // A burst is already one `photo` (rpg-mobile groups them into shots).
         EventKind::Photo => cfg.xp.per_photo,
+        // Per minute, so a long hike earns more than a quick stretch.
+        EventKind::Workout => ev.data["workout_minutes"].as_u64().unwrap_or(0) * cfg.xp.per_workout_minute,
         EventKind::ClaudeSessionStart
         | EventKind::QuestCompleted
         | EventKind::QuestFailed
