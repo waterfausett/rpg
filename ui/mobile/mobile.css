@@ -152,7 +152,7 @@ select { appearance: none; -webkit-appearance: none; width: 100%; padding-right:
 
 .apps-more summary { cursor: pointer; padding: 10px 0 2px; color: var(--gold); font-weight: 700; list-style: none; }
 .apps-more summary::-webkit-details-marker { display: none; }
-.apps-more summary::before { content: "B8"; display: inline-block; margin-right: 8px; transition: transform .15s; }
+.apps-more summary::before { content: "\25B8"; display: inline-block; margin-right: 8px; transition: transform .15s; }
 .apps-more[open] summary::before { transform: rotate(90deg); }
 .apps-more[open] summary { margin-bottom: 6px; }
 .apps li { padding: 12px 0; border-top: 1px solid var(--line); }
