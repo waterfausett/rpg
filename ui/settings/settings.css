@@ -42,6 +42,14 @@ body {
 button, input { font: inherit; color: inherit; }
 :focus-visible { outline: 1px solid var(--gold); outline-offset: 2px; }
 ::selection { background: rgba(255, 200, 61, .35); color: #fff; }
+/* Scrollbars: a thin gilt thumb in a dark well, in place of the platform's grey one.
+   WebView2 and WKWebView both honour the -webkit- pseudo-elements (Chromium ignores them
+   once scrollbar-color is set, so that property is left alone). */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--frame); border: 3px solid transparent; border-radius: 5px; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: var(--gold-deep); }
+::-webkit-scrollbar-corner { background: transparent; }
 
 .app { flex: 1; display: flex; min-height: 0; }
 
