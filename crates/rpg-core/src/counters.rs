@@ -12,9 +12,10 @@ use crate::records::{local_day_bounds, metric_key, RecordBroken};
 use crate::rules::{Counter, FirstScope, MetaOf, Rule, Scope, Step};
 use crate::store::Store;
 use anyhow::Result;
-use chrono::{DateTime, Datelike, Duration, FixedOffset, Months, NaiveDate, TimeZone, Utc};
-use std::collections::BTreeSet;
+use chrono::{DateTime, Datelike, Days, Duration, FixedOffset, Months, NaiveDate, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
 pub struct EvalCtx<'a> {
     pub ev: &'a Event,
@@ -81,24 +82,68 @@ pub fn evaluate(rule: &Rule, ctx: &EvalCtx) -> Result<Vec<Fired>> {
 /// matching event (0 with none).
 pub fn progress(rule: &Rule, store: &Store, tz: FixedOffset) -> Result<Option<u64>> {
     Ok(match &rule.counter {
-        Counter::Lifetime { sum, distinct } => {
-            let events = matching(rule, store, tz, None)?;
-            Some(if let Some(field) = sum {
-                // A missing or non-numeric field adds 0: the event still matched the filter.
-                let total: f64 = events.iter().map(|e| e.data[field.as_str()].as_f64().unwrap_or(0.0)).sum();
-                total.max(0.0).floor() as u64
-            } else if distinct.is_some() {
-                // `distinct` is validated to be "repo".
-                events.iter().filter_map(repo_key).collect::<BTreeSet<_>>().len() as u64
-            } else {
-                events.len() as u64
-            })
-        }
+        // `distinct` is validated to be "repo".
+        Counter::Lifetime { sum, distinct } => Some(lifetime(rule, store, tz, sum.as_deref(), distinct.is_some())?),
         Counter::StreakDays => Some(streak_days(rule, store, tz, None)?),
         Counter::Meta { of } => Some(meta(rule, store, *of)?),
         // `skill_level` is per skill, and moment counters have no running value.
         _ => None,
     })
+}
+
+/// Outside a transaction, a tally is saved once it is this many rowids (stored events of any
+/// kind) behind.
+const TALLY_SAVE_MIN: i64 = 256;
+
+/// A `lifetime` counter's running state over the events it has read so far.
+#[derive(Default, Serialize, Deserialize)]
+struct Tally {
+    count: u64,
+    sum: f64,
+    repos: BTreeSet<String>,
+}
+
+/// `lifetime`: how many matching events, the sum of their `sum` field, or (`distinct`) how many
+/// repos they are in. Kept as a stored tally that reads only the events stored since it last
+/// ran, so the cost stays flat as history grows. The tally is keyed by what the rule counts and
+/// by `tz` (filters can read local time), so editing the rule starts a fresh one.
+fn lifetime(rule: &Rule, store: &Store, tz: FixedOffset, sum: Option<&str>, distinct: bool) -> Result<u64> {
+    let key = tally_key(rule, tz);
+    let (after, mut t) = match store.tally(&rule.id, &key)? {
+        Some((upto, state)) => match serde_json::from_str::<Tally>(&state) {
+            Ok(t) => (upto, t),
+            Err(_) => (0, Tally::default()),
+        },
+        None => (0, Tally::default()),
+    };
+    let (events, upto) = store.events_after(&rule.trigger, after)?;
+    for e in events.iter().filter(|e| rule.filter.matches(e, tz)) {
+        t.count += 1;
+        if let Some(field) = sum {
+            // A missing or non-numeric field adds 0: the event still matched the filter.
+            t.sum += e.data[field].as_f64().unwrap_or(0.0);
+        }
+        if distinct {
+            t.repos.extend(repo_key(e));
+        }
+    }
+    // Outside a transaction (the site's progress polls) a write costs a disk sync, more than
+    // reading a few new rows again next time, so only a real catch-up is saved there.
+    if upto != after && (store.in_tx() || upto - after >= TALLY_SAVE_MIN) {
+        store.set_tally(&rule.id, &key, upto, &serde_json::to_string(&t)?)?;
+    }
+    Ok(if sum.is_some() {
+        t.sum.max(0.0).floor() as u64
+    } else if distinct {
+        t.repos.len() as u64
+    } else {
+        t.count
+    })
+}
+
+/// The stored tally key for `rule` evaluated at `tz`.
+fn tally_key(rule: &Rule, tz: FixedOffset) -> String {
+    format!("v1|{}|{}", tz.local_minus_utc(), rule.tally_key)
 }
 
 /// Which repo an event belongs to: the GitHub repo when the event knows it (compared ignoring
@@ -194,16 +239,49 @@ fn local_date(ts: DateTime<Utc>, tz: FixedOffset) -> NaiveDate {
 }
 
 /// Consecutive local days with a matching event, ending on `end` (default: the day of the
-/// most recent matching event).
+/// most recent matching event). Reads back from `end` a window of days at a time, doubling it
+/// until the streak breaks inside it, so the cost follows the streak, not the history.
 fn streak_days(rule: &Rule, store: &Store, tz: FixedOffset, end: Option<NaiveDate>) -> Result<u64> {
-    let days: BTreeSet<NaiveDate> = matching(rule, store, tz, None)?.iter().map(|e| local_date(e.ts, tz)).collect();
-    let Some(mut day) = end.or_else(|| days.last().copied()) else { return Ok(0) };
-    let mut n = 0;
-    while days.contains(&day) {
-        n += 1;
-        day = day.pred_opt().expect("date in range");
+    let end = match end {
+        Some(day) => day,
+        None => {
+            let mut newest = None;
+            walk_back(store, &rule.trigger, None, None, GAP_PAGE, |e| {
+                if rule.filter.matches(&e, tz) {
+                    newest = Some(local_date(e.ts, tz));
+                }
+                newest.is_none()
+            })?;
+            let Some(day) = newest else { return Ok(0) };
+            day
+        }
+    };
+    let to = local_midnight(end.succ_opt().expect("date in range"), tz);
+    let mut span: u64 = 8;
+    loop {
+        // Stored timestamps are years 0000..=9999 (RFC 3339), so a window from 0000-01-02 holds them all.
+        let earliest = NaiveDate::from_ymd_opt(0, 1, 2).expect("valid date");
+        let from = end.checked_sub_days(Days::new(span - 1)).filter(|d| *d > earliest).unwrap_or(earliest);
+        let days: BTreeSet<NaiveDate> = store
+            .events_between(&rule.trigger, local_midnight(from, tz), to)?
+            .iter()
+            .filter(|e| rule.filter.matches(e, tz))
+            .map(|e| local_date(e.ts, tz))
+            .collect();
+        let mut day = end;
+        let mut n = 0;
+        while days.contains(&day) {
+            n += 1;
+            match day.pred_opt() {
+                Some(d) => day = d,
+                None => return Ok(n),
+            }
+        }
+        if n < span || from == earliest {
+            return Ok(n);
+        }
+        span *= 2;
     }
-    Ok(n)
 }
 
 /// `ev` is the first matching event on the last day of its local month, and every day of
@@ -245,10 +323,23 @@ fn moment(rule: &Rule, ctx: &EvalCtx) -> Result<Option<Value>> {
         }
         Counter::PerKey { key, at } => per_key(rule, ctx, key, *at)?,
         Counter::Run { at } => {
-            let history = history(ctx, |e| e.repo == ev.repo)?;
-            let run = history.iter().rev().take_while(|e| rule.filter.matches(e, ctx.tz)).count();
+            // `ev` and the matching events right before it in its repo; past `at` none matter.
+            let at = *at as usize;
+            let mut run = usize::from(rule.filter.matches(ev, ctx.tz));
+            if run == 1 {
+                let page = (at as u32).saturating_add(1);
+                walk_back(ctx.store, &[ev.kind], ev.repo.as_deref(), Some((ev.ts, &ev.id)), page, |e| {
+                    // Without a repo the query reads every repo: skip the ones that have one.
+                    if e.repo != ev.repo {
+                        return true;
+                    }
+                    let more = rule.filter.matches(&e, ctx.tz);
+                    run += usize::from(more);
+                    more && run <= at
+                })?;
+            }
             // Once per run: when it reaches exactly `at` (the event before it doesn't match).
-            (run == *at as usize).then(|| json!({ "run": run }))
+            (run == at).then(|| json!({ "run": run }))
         }
         Counter::Combo { kinds, within_minutes } => combo(ctx, kinds, *within_minutes)?,
         Counter::GapDays { min, scope } => {
@@ -267,8 +358,7 @@ fn moment(rule: &Rule, ctx: &EvalCtx) -> Result<Option<Value>> {
             let year = ev.ts.with_timezone(&ctx.tz).year();
             let start = year_start(year, ctx.tz);
             let end = year_start(year + 1, ctx.tz);
-            let other = ctx.store.events_of(&[ev.kind], Some(start))?.iter().any(|e| e.ts < end && e.id != ev.id);
-            (!other).then(|| json!({ "year": year }))
+            (ctx.store.count_events(ev.kind, start, end, &ev.id)? == 0).then(|| json!({ "year": year }))
         }
         Counter::PersonalRecord { metric } => ctx
             .broken
@@ -293,33 +383,41 @@ const GAP_PAGE: u32 = 64;
 /// The newest stored event of `ev.kind` (only in `repo`, if given) before `ev` that matches the
 /// rule's filter, reading back `page` events at a time instead of the whole history.
 fn previous_match(rule: &Rule, ctx: &EvalCtx, repo: Option<&str>, page: u32) -> Result<Option<Event>> {
-    let (mut ts, mut id) = (ctx.ev.ts, ctx.ev.id.clone());
-    loop {
-        let batch = ctx.store.events_before(ctx.ev.kind, repo, ts, &id, page)?;
-        let Some(last) = batch.last() else { return Ok(None) };
-        (ts, id) = (last.ts, last.id.clone());
-        let full = batch.len() as u32 == page;
-        if let Some(e) = batch.into_iter().find(|e| rule.filter.matches(e, ctx.tz)) {
-            return Ok(Some(e));
+    let mut prev = None;
+    walk_back(ctx.store, &[ctx.ev.kind], repo, Some((ctx.ev.ts, &ctx.ev.id)), page, |e| {
+        if rule.filter.matches(&e, ctx.tz) {
+            prev = Some(e);
         }
-        if !full {
-            return Ok(None);
-        }
-    }
+        prev.is_none()
+    })?;
+    Ok(prev)
 }
 
-/// Events of `ev.kind` that `keep` accepts, oldest first, up to and including `ev`.
-fn history(ctx: &EvalCtx, keep: impl Fn(&Event) -> bool) -> Result<Vec<Event>> {
-    let mut all = ctx.store.events_of(&[ctx.ev.kind], None)?;
-    if let Some(i) = all.iter().position(|e| e.id == ctx.ev.id) {
-        all.truncate(i + 1);
-    } else {
-        // Not stored (shouldn't happen in the engine): treat it as the newest event.
-        all.retain(|e| e.ts <= ctx.ev.ts);
-        all.push(ctx.ev.clone());
+/// Hands `visit` the stored events of `kinds` (only in `repo`, if given) before `before` (or
+/// from the newest), newest first, until it returns false or they run out. Reads `page` events
+/// per query, so a walk that stops early never loads the whole history.
+fn walk_back(
+    store: &Store,
+    kinds: &[EventKind],
+    repo: Option<&str>,
+    before: Option<(DateTime<Utc>, &str)>,
+    page: u32,
+    mut visit: impl FnMut(Event) -> bool,
+) -> Result<()> {
+    let mut cursor = before.map(|(ts, id)| (ts, id.to_string()));
+    loop {
+        let batch = store.events_before(kinds, repo, cursor.as_ref().map(|(ts, id)| (*ts, id.as_str())), page)?;
+        let full = batch.len() as u32 == page;
+        for e in batch {
+            cursor = Some((e.ts, e.id.clone()));
+            if !visit(e) {
+                return Ok(());
+            }
+        }
+        if !full {
+            return Ok(());
+        }
     }
-    all.retain(|e| keep(e));
-    Ok(all)
 }
 
 /// UTC instant of local midnight on 1 January of `year`.
@@ -722,6 +820,75 @@ counter = { type = \"lifetime\", sum = \"lines_removed\" }");
         let e = mk(EventKind::Commit, "2026-03-01T05:00:00Z", "r", json!({ "lines_removed": 1 }));
         assert_eq!(add(&r, &store, &e), Some(json!({ "progress": 100, "at": 100 })));
         assert_eq!(progress(&r, &store, tz()).unwrap(), Some(100));
+    }
+
+    #[test]
+    fn lifetime_tally_reads_only_new_events() {
+        let store = Store::open_in_memory().unwrap();
+        let r = rule("\"commit\"", "filter = { message = 'wip' }
+at = 100
+counter = { type = \"lifetime\" }");
+        let c = |ts: &str, msg: &str| mk(EventKind::Commit, ts, "r", json!({ "message": msg }));
+        for (ts, m) in [("2026-03-01T01:00:00Z", "wip"), ("2026-03-01T02:00:00Z", "fix"), ("2026-03-01T03:00:00Z", "wip")] {
+            store.insert_event(&c(ts, m)).unwrap();
+        }
+        // In a transaction (as in the engine), so the tally is saved.
+        store.begin_tx().unwrap();
+        assert_eq!(progress(&r, &store, tz()).unwrap(), Some(2));
+        store.commit_tx().unwrap();
+        let (upto, _) = store.tally("r", &tally_key(&r, tz())).unwrap().expect("saved");
+        // Stored later with an older ts (as backfill is): still counted.
+        store.insert_event(&c("2025-01-01T00:00:00Z", "wip")).unwrap();
+        assert_eq!(progress(&r, &store, tz()).unwrap(), Some(3));
+        // That catch-up was outside a transaction and small, so it wasn't saved; and only rows
+        // after the saved one are read, so a doctored saved count carries through.
+        store.set_tally("r", &tally_key(&r, tz()), upto, r#"{"count":50,"sum":0.0,"repos":[]}"#).unwrap();
+        assert_eq!(progress(&r, &store, tz()).unwrap(), Some(51));
+        // A different filter, or another offset, gets its own tally.
+        let fix = rule("\"commit\"", "filter = { message = 'fix' }
+at = 100
+counter = { type = \"lifetime\" }");
+        assert_eq!(progress(&fix, &store, tz()).unwrap(), Some(1));
+        assert_eq!(progress(&r, &store, FixedOffset::east_opt(3600).unwrap()).unwrap(), Some(3));
+        // A state that no longer parses is rebuilt.
+        store.set_tally("r", &tally_key(&r, tz()), upto, "not json").unwrap();
+        assert_eq!(progress(&r, &store, tz()).unwrap(), Some(3));
+    }
+
+    #[test]
+    fn streak_days_reads_back_past_its_first_window() {
+        let store = Store::open_in_memory().unwrap();
+        let r = rule("\"commit\"", "at = 40
+counter = { type = \"streak_days\" }");
+        let on = |d: i64| {
+            let mut e = mk(EventKind::Commit, "2026-01-01T12:00:00Z", "r", json!({}));
+            e.ts += chrono::Duration::days(d);
+            e
+        };
+        // A lone commit, a day off, then 40 days in a row.
+        store.insert_event(&on(-2)).unwrap();
+        for d in 0..39 {
+            assert_eq!(add(&r, &store, &on(d)), None, "{d}");
+        }
+        assert_eq!(add(&r, &store, &on(39)), Some(json!({ "progress": 40, "at": 40 })));
+        assert_eq!(progress(&r, &store, tz()).unwrap(), Some(40));
+    }
+
+    #[test]
+    fn run_without_a_repo_counts_only_repoless_events() {
+        let store = Store::open_in_memory().unwrap();
+        let r = rule("\"commit\"", "filter = { message = 'wip' }
+counter = { type = \"run\", at = 2 }");
+        let at_hour = |h: u32, repo: Option<&str>, m: &str| {
+            let mut e = mk(EventKind::Commit, &format!("2026-03-01T{h:02}:00:00Z"), "x", json!({ "message": m }));
+            e.repo = repo.map(str::to_string);
+            e
+        };
+        assert_eq!(add(&r, &store, &at_hour(1, None, "wip")), None);
+        // A repo's commit doesn't break the repo-less run.
+        assert_eq!(add(&r, &store, &at_hour(2, Some("r"), "fix")), None);
+        assert_eq!(add(&r, &store, &at_hour(3, None, "wip")), Some(json!({ "run": 2 })));
+        assert_eq!(add(&r, &store, &at_hour(4, None, "wip")), None, "already fired at 2");
     }
 
     #[test]

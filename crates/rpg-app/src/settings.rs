@@ -2,6 +2,7 @@
 //! Every command is async and does its work in `spawn_blocking`, so none runs on the main
 //! thread (config listeners may need it) or blocks the async runtime.
 use crate::config_store::ConfigStore;
+use crate::overlay::OverlaySink;
 use crate::runtime::log;
 use crate::sound::{collect_files, preview, resolve_sound};
 use crate::sound_slots::{copy_into, fallback, pin_exists, Slot};
@@ -89,6 +90,7 @@ pub fn snapshot(text: Option<&str>, sounds_root: &Path, files: &[PathBuf]) -> Va
     let volume = (f64::from(cfg.sound.volume) * 1e4).round() / 1e4;
     json!({
         "invalid": null,
+        "profile": { "name": cfg.profile.display_name() },
         "notifications": {
             "dnd": a.dnd,
             "first_banner": a.first_banner,
@@ -236,6 +238,26 @@ pub async fn settings_preview_sound(store: State<'_, Arc<ConfigStore>>, slot: St
     .await
 }
 
+fn parse_tier(tier: &str) -> Result<Tier, String> {
+    TIERS.into_iter().find(|t| t.as_str() == tier).ok_or_else(|| format!("unknown tier: {tier}"))
+}
+
+/// How a test unlock of `tier` is announced: `all` if set, else the tier's setting.
+/// (`first_banner` is left out: it is about an achievement's history, which a test has none of.)
+fn test_announce(cfg: &Config, tier: Tier) -> Announce {
+    cfg.announce.all.unwrap_or(cfg.announce.for_tier(tier))
+}
+
+/// Show a sample `tier` achievement as that tier's unlocks are announced (banner or pop-up),
+/// even under Do not disturb. Awards and stores nothing.
+#[tauri::command]
+pub async fn settings_test_achievement(app: AppHandle, store: State<'_, Arc<ConfigStore>>, tier: String) -> Result<Value, String> {
+    let tier = parse_tier(&tier)?;
+    let overlay = app.try_state::<Arc<OverlaySink>>().ok_or("The overlay isn't available (details in rpg.log)")?;
+    overlay.test_achievement(tier, test_announce(&store.current(), tier));
+    Ok(Value::Null)
+}
+
 #[tauri::command]
 pub async fn settings_open_sounds_folder(store: State<'_, Arc<ConfigStore>>) -> Result<Value, String> {
     let dir = store.paths().sounds();
@@ -266,12 +288,13 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    const COMMANDS: [&str; 7] = [
+    const COMMANDS: [&str; 8] = [
         "settings_get",
         "settings_set",
         "settings_choose_sound",
         "settings_add_folder",
         "settings_preview_sound",
+        "settings_test_achievement",
         "settings_open_sounds_folder",
         "settings_open_config_file",
     ];
@@ -292,6 +315,19 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_shows_profile_name() {
+        assert_eq!(snapshot(None, Path::new("/s"), &[])["profile"]["name"], serde_json::Value::Null);
+        let s = snapshot(Some("[profile]
+name = \"  \"
+"), Path::new("/s"), &[]);
+        assert_eq!(s["profile"]["name"], serde_json::Value::Null, "blank counts as unset");
+        let s = snapshot(Some("[profile]
+name = \"Ada\"
+"), Path::new("/s"), &[]);
+        assert_eq!(s["profile"]["name"], "Ada");
+    }
+
+    #[test]
     fn snapshot_shows_quests() {
         let s = snapshot(None, Path::new("/s"), &[]);
         assert_eq!(
@@ -304,6 +340,17 @@ chain_step = 0.25
 "), Path::new("/s"), &[]);
         assert_eq!(s["quests"]["enabled"], false);
         assert_eq!(s["quests"]["chain_step"], 0.25);
+    }
+
+    #[test]
+    fn test_achievement_follows_the_tier_setting_or_all() {
+        let cfg = Config::default();
+        assert_eq!(test_announce(&cfg, Tier::Bronze), Announce::Toast);
+        assert_eq!(test_announce(&cfg, Tier::Gold), Announce::Banner);
+        let cfg = Config::parse("[announce]\nall = \"toast\"\n").unwrap();
+        assert_eq!(test_announce(&cfg, Tier::Gold), Announce::Toast);
+        assert_eq!(parse_tier("celestial"), Ok(Tier::Celestial));
+        assert!(parse_tier("tin").is_err());
     }
 
     #[test]

@@ -9,6 +9,8 @@
 <body>
   <div class="app">
     <nav id="nav" aria-label="Settings sections">
+      <div class="brand" aria-hidden="true"><span class="gem"></span>rpg</div>
+      <button type="button" data-section="profile">Profile</button>
       <button type="button" data-section="notifications">Notifications</button>
       <button type="button" data-section="sounds">Sounds</button>
       <button type="button" data-section="integrations">Integrations</button>
@@ -16,6 +18,7 @@
       <button type="button" data-section="repos">Repos</button>
     </nav>
     <main id="pane">
+      <section class="panel" data-section="profile" hidden></section>
       <section class="panel" data-section="notifications" hidden></section>
       <section class="panel" data-section="sounds" hidden></section>
       <section class="panel" data-section="integrations" hidden></section>

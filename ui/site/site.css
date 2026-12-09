@@ -1,205 +1,301 @@
-/* Refined Gold. Gold Banner palette: #140e00 / #4a3500 / #ffc83d / #fff3cf */
+/* Gilded Sheet. Gold Banner family (#140e00 / #4a3500 / #ffc83d / #fff3cf), set in Grenze and Alegreya Sans.
+   One loud thing: the level medallion. Everything else is a quiet dark lacquer with thin gilt frames. */
+@font-face { font-family: "Grenze"; src: url("/fonts/grenze-latin-500-normal.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Grenze"; src: url("/fonts/grenze-latin-700-normal.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Alegreya Sans"; src: url("/fonts/alegreya-sans-latin-400-normal.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Alegreya Sans"; src: url("/fonts/alegreya-sans-latin-400-italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "Alegreya Sans"; src: url("/fonts/alegreya-sans-latin-500-normal.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Alegreya Sans"; src: url("/fonts/alegreya-sans-latin-700-normal.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+
 :root {
-  --bg: #1e1600;
-  --panel: #282000;
+  --bg: #120c04;
+  --panel: #1b1307;
+  --panel-hi: #261b0a;
   --glow: #4a3500;
+  --frame: #6b5016;
   --gold: #ffc83d;
+  --gold-deep: #a87410;
   --text: #fff3cf;
-  --dim: rgba(255, 243, 207, 0.75);
-  --line: rgba(255, 200, 61, 0.14);
-  --well: #0b0700;
+  --dim: rgba(255, 243, 207, 0.66);
+  --faint: rgba(255, 243, 207, 0.4);
+  --line: rgba(255, 200, 61, 0.13);
+  --well: #090601;
+  --crimson: #ff4d5e;
   /* Tier palette. Keep in sync with ui/overlay/overlay.css (a test in site.rs checks). */
   --bronze: #cd7f32;
   --silver: #c0c8d0;
   --platinum: #cfe8ff;
   --legendary: #c77dff;
   --celestial: #7df3ff;
+
+  --display: "Grenze", Georgia, serif;
+  --body: "Alegreya Sans", system-ui, sans-serif;
 }
 * { box-sizing: border-box; }
+html { background: var(--bg); }
 body {
   margin: 0; min-height: 100vh; color: var(--text);
-  background: radial-gradient(ellipse 90% 420px at 50% 0%, #443200, var(--bg) 70%) no-repeat, var(--bg);
-  font: 15px/1.5 system-ui, sans-serif;
+  background:
+    radial-gradient(ellipse 620px 420px at max(14%, calc(50% - 400px)) -60px, rgba(255, 186, 40, .20), transparent 70%) no-repeat,
+    radial-gradient(ellipse 120% 60% at 50% 120%, rgba(0, 0, 0, .55), transparent 70%) fixed,
+    var(--bg);
+  font: 16px/1.5 var(--body);
+  font-variant-numeric: lining-nums;
+  -webkit-font-smoothing: antialiased;
 }
-/* Centered column. .tabs has no padding, so its side margin grows to match the padded header and main. */
-.bar, main { max-width: 980px; margin-inline: auto; }
+::selection { background: rgba(255, 200, 61, .35); color: #fff; }
+.bar, main { max-width: 1040px; margin-inline: auto; }
 
-/* ---- Header: level crest beside name and XP ---- */
-.bar { display: flex; gap: 20px; align-items: center; padding: 22px 24px 18px; }
-.crest {
-  flex: none; width: 76px; height: 76px; border-radius: 50%; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; text-align: center;
-  background: radial-gradient(circle at 50% 35%, #5a4200, var(--panel));
-  border: 2px solid var(--gold);
-  box-shadow: 0 0 0 4px var(--bg), 0 0 0 5px rgba(255, 200, 61, .35), 0 0 24px rgba(255, 200, 61, .35);
-}
-.crest b { font: 700 30px/1 Georgia, serif; color: var(--gold); text-shadow: 0 0 12px rgba(255, 200, 61, .6); }
-.crest.wide b { font-size: 22px; }
-.crest small { margin-top: 3px; font-size: 9px; letter-spacing: .25em; text-transform: uppercase; color: var(--dim); }
+/* ---- Header: the level medallion beside name and exp ---- */
+.bar { display: flex; gap: 34px; align-items: center; padding: 40px 28px 30px; }
+.crest { position: relative; flex: none; width: 196px; height: 196px; display: grid; place-content: center; text-align: center; }
+.crest .ring { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); overflow: visible; }
+.ring circle { fill: none; }
+.ring .ring-halo { stroke: rgba(255, 200, 61, .16); stroke-width: 1; }
+.ring .ring-track { stroke: var(--well); stroke-width: 9; }
+.ring .ring-fill { stroke: url(#ringgold); stroke-width: 9; stroke-linecap: round;
+  stroke-dasharray: 100; stroke-dashoffset: 100; transition: stroke-dashoffset 1.4s cubic-bezier(.2, .7, .2, 1);
+  filter: drop-shadow(0 0 6px rgba(255, 200, 61, .65)); }
+.ring .ring-ticks { stroke: rgba(255, 200, 61, .38); stroke-width: 5; stroke-dasharray: .35 4.65; }
+.ring .ring-inner { fill: var(--panel);stroke: var(--frame); stroke-width: 1.2; }
+.crest b { position: relative; font: 700 80px/.86 var(--display); color: var(--gold); letter-spacing: -.01em;
+  background: linear-gradient(180deg, #fff3c4 10%, var(--gold) 50%, #c48a0c 95%); -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent; filter: drop-shadow(0 2px 0 rgba(0, 0, 0, .6)) drop-shadow(0 0 14px rgba(255, 200, 61, .35)); }
+.crest.wide b { font-size: 56px; }
+.crest small { position: relative; margin-top: 6px; font: 500 17px/1 var(--display); color: var(--dim); letter-spacing: .04em; }
+
 .who { flex: 1; min-width: 0; }
-.who .cls { font-size: 11px; letter-spacing: .22em; text-transform: uppercase; color: var(--dim); }
-.who .nm { font: 700 22px/1.2 Georgia, serif; letter-spacing: .02em; }
-.xpbar { margin-top: 10px; height: 12px; border-radius: 7px; background: var(--well); overflow: hidden;
-         box-shadow: inset 0 1px 3px #000, 0 0 0 1px var(--line); }
-.xpfill { height: 100%; width: 0; border-radius: 7px; transition: width .4s;
-          background: linear-gradient(90deg, #8a6200, var(--gold) 85%, #fff0b0); box-shadow: 0 0 10px rgba(255, 200, 61, .6); }
-.xpline { display: flex; justify-content: space-between; gap: 12px; margin-top: 5px; font-size: 13px; color: var(--dim);
-          font-variant-numeric: tabular-nums; }
-#xptext { color: var(--gold); }
+.who .cls { font: 500 18px/1 var(--display); color: var(--gold); opacity: .8; }
+/* A name can be up to 40 characters: one line, cut with an ellipsis. */
+.who .nm { margin: 2px 0 14px; padding-bottom: .08em; font: 700 clamp(48px, 7vw, 76px)/.95 var(--display); letter-spacing: -.01em; color: var(--text);
+  text-shadow: 0 2px 0 rgba(0, 0, 0, .5); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xpline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 22px; font-size: 17px; color: var(--dim);
+  font-variant-numeric: tabular-nums; }
+#xptext { color: var(--text); }
 
-/* ---- Tabs: underline style ---- */
-.tabs { display: flex; gap: 28px; margin: 0 max(24px, calc((100% - 932px) / 2)); border-bottom: 1px solid var(--line); }
+/* ---- Tabs ---- */
+.tabs { display: flex; gap: 6px; max-width: 1040px; margin: 0 auto; padding: 0 28px; position: relative; }
+.tabs::after { content: ""; position: absolute; left: 28px; right: 28px; bottom: 0; height: 1px;
+  background: linear-gradient(90deg, var(--frame), var(--line) 60%, transparent); }
 .tabs button {
-  background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 10px 0;
-  color: var(--dim); font: inherit; font-size: 14px; letter-spacing: .06em; cursor: pointer;
+  position: relative; background: none; border: 0; padding: 10px 16px 12px; cursor: pointer;
+  color: var(--dim); font: 500 21px/1 var(--display); letter-spacing: .01em;
 }
+.tabs button:first-child { padding-left: 0; }
 .tabs button:hover { color: var(--text); }
-.tabs button.active { color: var(--gold); border-bottom-color: var(--gold); }
-.tabs button:focus-visible { outline: 1px solid var(--gold); outline-offset: 4px; }
-.pill { display: inline-block; margin-left: 4px; padding: 0 7px; border-radius: 9px; font-size: 11px; vertical-align: 1px;
-        background: rgba(255, 200, 61, .12); color: var(--gold); font-variant-numeric: tabular-nums; }
+.tabs button.active { color: var(--gold); text-shadow: 0 0 16px rgba(255, 200, 61, .45); }
+.tabs button.active::after { content: ""; position: absolute; left: 16px; right: 16px; bottom: -1px; height: 2px; z-index: 1;
+  background: var(--gold); box-shadow: 0 0 10px var(--gold); }
+.tabs button.active:first-child::after { left: 0; }
+.tabs button:focus-visible { outline: 1px solid var(--gold); outline-offset: -2px; }
+.pill { display: inline-block; margin-left: 6px; padding: 2px 7px 1px; border-radius: 3px; font: 500 13px/1.2 var(--body);
+  vertical-align: 3px; background: rgba(255, 200, 61, .1); color: var(--gold); box-shadow: inset 0 0 0 1px var(--line);
+  font-variant-numeric: tabular-nums; text-shadow: none; }
 .pill:empty { display: none; }
 
-main { padding: 22px 24px 40px; }
-h2 { display: flex; align-items: center; gap: 12px; font: 700 12px Georgia, serif; letter-spacing: .35em;
-     text-transform: uppercase; color: var(--gold); margin: 26px 0 10px; }
-h2::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, var(--line), transparent); }
-h2:first-child { margin-top: 0; }
+main { padding: 30px 28px 64px; }
+/* Section headings: a diamond, the word, a gilt rule. */
+h2 { display: flex; align-items: center; gap: 12px; font: 500 24px/1 var(--display); color: var(--text); margin: 40px 0 14px; }
+h2::before { content: ""; width: 7px; height: 7px; transform: rotate(45deg); background: var(--gold); box-shadow: 0 0 8px var(--gold); flex: none; }
+h2::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, var(--frame), transparent); }
+.panel > h2:first-child, #questbody > h2:first-child { margin-top: 0; }
 
-/* ---- Totals ---- */
-.totals { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
-.stat { background: linear-gradient(180deg, #312500, var(--panel)); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
-.stat b { display: block; font: 700 26px/1.2 Georgia, serif; color: var(--gold); font-variant-numeric: tabular-nums; }
-.stat span { color: var(--dim); font-size: 12px; letter-spacing: .04em; }
+/* ---- Attribute band (totals): one gilt-framed strip, numbers set large ---- */
+.totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); position: relative;
+  background: linear-gradient(180deg, var(--panel-hi), var(--panel)); border: 1px solid var(--frame); border-radius: 3px;
+  box-shadow: inset 0 1px 0 rgba(255, 220, 140, .08), 0 18px 40px -24px #000; }
+.totals::before { content: ""; position: absolute; inset: 4px; border: 1px solid var(--line); pointer-events: none; border-radius: 1px; }
+.stat { position: relative; padding: 18px 20px 16px; text-align: center; }
+.stat + .stat::before { content: ""; position: absolute; left: 0; top: 22%; bottom: 22%; width: 1px;
+  background: linear-gradient(180deg, transparent, var(--frame), transparent); }
+.stat b { display: block; font: 700 44px/1 var(--display); color: var(--gold); font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 18px rgba(255, 200, 61, .28); }
+.stat span { display: block; margin-top: 6px; color: var(--dim); font-size: 15px; }
+.chain .stat:nth-child(2) b { color: var(--crimson); text-shadow: 0 0 18px rgba(255, 77, 94, .4); }
 
-/* ---- Thin progress bar; --fill recolors it ---- */
-.skills .sbar, .ach .abar { height: 6px; border-radius: 4px; background: var(--well); overflow: hidden; box-shadow: 0 0 0 1px var(--line); }
-.skills .sfill, .ach .afill { --fill: var(--gold); height: 100%; width: 0; border-radius: 4px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--fill) 55%, #000), var(--fill)); }
+/* ---- Thin bar; --fill recolors it ---- */
+.skills .sbar, .ach .abar { position: relative; height: 6px; border-radius: 1px; background: var(--well); overflow: hidden; box-shadow: 0 0 0 1px var(--line); }
+.skills .sfill, .ach .afill { --fill: var(--gold); height: 100%; width: 0;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--fill) 50%, #000), var(--fill));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--fill) 60%, transparent); }
 
 /* ---- Skills ---- */
 .skills { list-style: none; margin: 0; padding: 0; }
-.skills li { display: grid; grid-template-columns: minmax(120px, 200px) 52px 1fr 96px; gap: 14px; align-items: center;
-             padding: 8px 2px; border-bottom: 1px solid var(--line); }
+.skills li { display: grid; grid-template-columns: minmax(120px, 220px) 64px 1fr 110px; gap: 18px; align-items: center;
+  padding: 11px 12px; border-bottom: 1px solid var(--line); }
 .skills li.empty { display: block; border: 0; padding: 0; }
-.skills .sname { min-width: 0; font: 600 15px Georgia, serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.skills .slvl { color: var(--gold); font-weight: 700; font-size: 13px; }
-.skills .sxp { color: var(--dim); font-size: 13px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.skills .sname { min-width: 0; font: 500 21px/1.1 var(--display); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skills .slvl { justify-self: start; color: var(--gold); font: 700 15px/1 var(--body); padding: 4px 8px 3px; border-radius: 2px;
+  background: rgba(255, 200, 61, .08); box-shadow: inset 0 0 0 1px var(--line); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.skills .sxp { color: var(--dim); font-size: 15px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* A row opens its detail panel; the caret turns when open. */
-.skills li.srow { cursor: pointer; border-radius: 4px; }
-.skills li.srow:hover, .skills li.srow.open { background: linear-gradient(90deg, rgba(255, 200, 61, .07), transparent 80%); }
+.skills li.srow { cursor: pointer; transition: background .15s; }
+.skills li.srow:hover, .skills li.srow.open { background: linear-gradient(90deg, rgba(255, 200, 61, .08), transparent 85%); }
+.skills li.srow.open { border-bottom-color: transparent; }
 .skills li.srow:focus-visible { outline: 1px solid var(--gold); outline-offset: -1px; }
-.skills .srow .sname::before { content: "\25B8"; display: inline-block; width: 1em; color: var(--dim); font-size: 11px;
-  transition: transform .15s; }
+.skills .srow .sname::before { content: "\25B8"; display: inline-block; width: 1.1em; color: var(--faint); font-size: 13px;
+  vertical-align: 3px; transition: transform .15s; }
 .skills .srow.open .sname::before { transform: rotate(90deg); color: var(--gold); }
-.skills li.sdetail { display: block; padding: 12px 16px 16px; margin-bottom: 6px; border: 1px solid var(--line); border-top: 0;
-  border-radius: 0 0 8px 8px; background: linear-gradient(180deg, #2a2100, var(--panel)); }
-.skills .searned { margin: 0 0 12px; color: var(--dim); font-size: 14px; overflow-wrap: anywhere; }
+.skills li.sdetail { display: block; padding: 18px 22px 20px; margin: 0 0 10px; border: 1px solid var(--line); border-left: 2px solid var(--gold);
+  background: linear-gradient(180deg, var(--panel-hi), var(--panel)); box-shadow: 0 14px 30px -20px #000; }
+.skills .searned { margin: 0 0 12px; color: var(--dim); font-size: 16px; overflow-wrap: anywhere; }
 .skills .searned b { color: var(--gold); }
-.skills .slines { margin: -6px 0 12px; color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
-.skills .slines b { font-weight: 600; } .skills .slines .add { color: var(--text); } .skills .slines .del { color: var(--dim); }
-.skills code { font: 12px ui-monospace, Consolas, monospace; color: var(--text); padding: 0 4px; border-radius: 3px;
+.skills .slines { margin: -6px 0 16px; color: var(--dim); font-size: 15px; font-variant-numeric: tabular-nums; }
+.skills .slines b { font-weight: 700; } .skills .slines .add { color: #9fe0a6; } .skills .slines .del { color: #ff9c8f; }
+.skills code { font: 13px ui-monospace, Consolas, monospace; color: var(--text); padding: 1px 5px; border-radius: 2px;
   background: var(--well); box-shadow: 0 0 0 1px var(--line); }
-.skills .sgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 14px 24px; }
-.skills h4 { margin: 0 0 8px; font: 700 10px Georgia, serif; letter-spacing: .3em; text-transform: uppercase; color: var(--dim); }
-.skills .snote { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
-.skills .sweeks { display: flex; align-items: flex-end; gap: 3px; height: 44px; margin-bottom: 6px; }
-.skills .sweek { flex: 1; min-height: 3px; border-radius: 2px 2px 0 0;
-  background: linear-gradient(180deg, var(--gold), color-mix(in srgb, var(--gold) 45%, #000)); }
-.skills .sweek.none { background: var(--line); }
+.skills .sgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 18px 32px; }
+.skills h4 { margin: 0 0 10px; font: 500 17px/1 var(--display); color: var(--gold); opacity: .85; }
+.skills .snote { color: var(--dim); font-size: 14px; font-variant-numeric: tabular-nums; }
+.skills .sweeks { display: flex; align-items: flex-end; gap: 3px; height: 52px; margin-bottom: 8px; border-bottom: 1px solid var(--line); }
+.skills .sweek { flex: 1; min-height: 3px; border-radius: 1px 1px 0 0;
+  background: linear-gradient(180deg, var(--gold), color-mix(in srgb, var(--gold) 35%, #000)); }
+.skills .sweek:last-child { box-shadow: 0 0 8px rgba(255, 200, 61, .6); }
+.skills .sweek.none { background: var(--line); box-shadow: none; }
 .skills .srepos { list-style: none; margin: 0; padding: 0; }
-.skills .srepos li { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; font-size: 14px; }
+.skills .srepos li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 15px; border: 0; }
 .skills .srepo { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.skills .sladder { --tier: var(--gold); display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; padding: 2px 0; }
-.skills .stier { font-size: 10px; letter-spacing: .3em; text-transform: uppercase; color: var(--tier);
-  text-shadow: 0 0 8px color-mix(in srgb, var(--tier) 50%, transparent); }
-.skills .stier.locked { color: var(--dim); text-shadow: none; }
-@media (prefers-reduced-motion: reduce) { .skills .srow .sname::before { transition: none; } }
+.skills .sladder { --tier: var(--gold); display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; padding: 3px 0; }
+.skills .stier { font: 700 17px/1.2 var(--display); color: var(--tier);
+  text-shadow: 0 0 10px color-mix(in srgb, var(--tier) 50%, transparent); }
+.skills .stier.locked { color: var(--faint); text-shadow: none; }
+@media (prefers-reduced-motion: reduce) {
+  .skills .srow .sname::before, .ring .ring-fill { transition: none; }
+}
 
 /* ---- Event rows (Recent and Event log). An achievement row takes its highest tier via --tier ---- */
 /* Rows share the list's columns (subgrid), so a wide "+12,345 exp" widens the column for every row. */
-.list { list-style: none; margin: 0; padding: 0; display: grid; column-gap: 12px;
-        grid-template-columns: minmax(64px, max-content) minmax(0, 1fr) minmax(0, 28%) max-content; }
+.list { list-style: none; margin: 0; padding: 0; display: grid; column-gap: 18px;
+        grid-template-columns: minmax(72px, max-content) minmax(0, 1fr) minmax(0, 26%) max-content; }
 .list li { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center;
-           padding: 8px 8px; border-bottom: 1px solid var(--line); border-left: 2px solid transparent; }
+           padding: 10px 12px; border-bottom: 1px solid var(--line); border-left: 2px solid transparent; }
 .list li.empty { display: block; grid-column: 1 / -1; border: 0; padding: 0; }
-.list .xp { color: var(--gold); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.list .xp.zero { color: var(--dim); font-weight: 400; }
-.list .kind { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
+.list .xp { color: var(--gold); font: 700 19px/1 var(--display); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.list .xp.zero { color: var(--faint); font: 400 15px/1 var(--body); }
+.list .kind { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; overflow-wrap: anywhere; }
 .list .repo { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.list .when { color: var(--dim); font-size: 13px; text-align: right; white-space: nowrap; }
+.list .when { color: var(--faint); font-size: 14px; text-align: right; white-space: nowrap; }
 .list li.has-ach { --tier: var(--gold); border-left-color: var(--tier);
-  background: linear-gradient(90deg, color-mix(in srgb, var(--tier) 14%, transparent), transparent 70%); }
-.list .achbadge { --tier: var(--gold); display: inline-block; max-width: 100%; padding: 0 8px; border-radius: 10px; font-size: 12px;
-  color: var(--tier); border: 1px solid color-mix(in srgb, var(--tier) 60%, transparent);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tier) 13%, transparent), transparent 70%); }
+.list .achbadge { --tier: var(--gold); display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 1px 9px 1px 7px;
+  border-radius: 2px; font-size: 14px; font-weight: 500; color: var(--tier);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tier) 55%, transparent);
   background: color-mix(in srgb, var(--tier) 10%, transparent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---- Event log kind chips ---- */
-.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
-.chip { font: inherit; font-size: 12px; padding: 2px 12px; border-radius: 12px; cursor: pointer;
-        background: none; border: 1px solid var(--line); color: var(--dim); }
-.chip:hover { color: var(--text); border-color: rgba(255, 200, 61, .4); }
-.chip.on { background: var(--gold); border-color: var(--gold); color: var(--bg); font-weight: 600; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 20px; }
+.chip { font: 500 15px/1 var(--body); padding: 7px 13px 6px; border-radius: 2px; cursor: pointer;
+        background: transparent; border: 1px solid var(--line); color: var(--dim); }
+.chip:hover { color: var(--text); border-color: var(--frame); }
+.chip.on { background: var(--gold); border-color: var(--gold); color: #1a1000; font-weight: 700; box-shadow: 0 0 14px rgba(255, 200, 61, .35); }
 .chip:focus-visible { outline: 1px solid var(--gold); outline-offset: 2px; }
 
 .empty { color: var(--dim); font-style: italic; }
-/* ---- Achievement cards. --tier drives border, tint, glow, name glow, label and ladder bar ---- */
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 12px; }
-.ach { --tier: #6b5a33; position: relative; min-width: 0; overflow-wrap: anywhere;
-       background: var(--panel); border: 1px dashed color-mix(in srgb, var(--tier) 80%, transparent); border-radius: 10px; padding: 14px 16px; }
-.ach.unlocked { --tier: var(--gold); border: 1px solid color-mix(in srgb, var(--tier) 60%, transparent);
-  background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--tier) 16%, transparent), var(--panel) 75%);
-  box-shadow: 0 0 14px color-mix(in srgb, var(--tier) 22%, transparent), inset 0 1px 0 color-mix(in srgb, var(--tier) 30%, transparent); }
+
+/* ---- Tier tally above the achievement grid ---- */
+.tally { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; margin: 0 0 22px; color: var(--dim); font-size: 15px; }
+.tally .tsum { font: 500 22px/1 var(--display); color: var(--text); margin-right: 6px; }
+.tally .tsum b { color: var(--gold); font-weight: 700; }
+.tally .tt { --tier: var(--gold); display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.tally .tt b { color: var(--tier); font-weight: 700; }
+.tally .tt.none { opacity: .45; }
+.gem { display: inline-block; flex: none; width: 9px; height: 9px; transform: rotate(45deg);
+  background: var(--tier, var(--gold)); box-shadow: 0 0 8px color-mix(in srgb, var(--tier, var(--gold)) 80%, transparent); }
+
+/* ---- Achievement cards. --tier drives the corner brackets, tint, glow, gem, tier name and ladder bar ---- */
+/* Masonry columns: a long flavor text doesn't stretch its row's short locked cards. */
+.grid { columns: 3 280px; column-gap: 14px; }
+.grid > * { break-inside: avoid; margin-bottom: 14px; }
+.ach { --tier: #6b5a33; --c: 14px; position: relative; min-width: 0; overflow-wrap: anywhere;
+       background: var(--panel); border: 1px solid var(--line); border-radius: 2px; padding: 18px 20px 16px; }
+/* Gilt corner brackets in the card's tier color. */
+.ach::before { content: ""; position: absolute; inset: -1px; pointer-events: none; opacity: .9;
+  background:
+    linear-gradient(var(--tier), var(--tier)) top left / var(--c) 1px no-repeat,
+    linear-gradient(var(--tier), var(--tier)) top left / 1px var(--c) no-repeat,
+    linear-gradient(var(--tier), var(--tier)) top right / var(--c) 1px no-repeat,
+    linear-gradient(var(--tier), var(--tier)) top right / 1px var(--c) no-repeat,
+    linear-gradient(var(--tier), var(--tier)) bottom left / var(--c) 1px no-repeat,
+    linear-gradient(var(--tier), var(--tier)) bottom left / 1px var(--c) no-repeat,
+    linear-gradient(var(--tier), var(--tier)) bottom right / var(--c) 1px no-repeat,
+    linear-gradient(var(--tier), var(--tier)) bottom right / 1px var(--c) no-repeat; }
+.ach.unlocked { --tier: var(--gold); border-color: color-mix(in srgb, var(--tier) 30%, transparent);
+  background: radial-gradient(ellipse 90% 70% at 50% -10%, color-mix(in srgb, var(--tier) 17%, transparent), transparent 70%), var(--panel);
+  box-shadow: 0 0 22px -6px color-mix(in srgb, var(--tier) 35%, transparent), inset 0 1px 0 color-mix(in srgb, var(--tier) 25%, transparent); }
 .ach.t-bronze { --tier: var(--bronze); } .ach.t-silver { --tier: var(--silver); } .ach.t-gold { --tier: var(--gold); }
 .ach.t-platinum { --tier: var(--platinum); } .ach.t-legendary { --tier: var(--legendary); } .ach.t-celestial { --tier: var(--celestial); }
-.ach:is(.t-platinum, .t-legendary, .t-celestial) {
-  box-shadow: 0 0 18px color-mix(in srgb, var(--tier) 55%, transparent), inset 0 1px 0 color-mix(in srgb, var(--tier) 40%, transparent); }
+.ach.unlocked:is(.t-platinum, .t-legendary, .t-celestial) { --c: 22px;
+  box-shadow: 0 0 30px -4px color-mix(in srgb, var(--tier) 55%, transparent), inset 0 1px 0 color-mix(in srgb, var(--tier) 40%, transparent); }
 /* Legendary and Celestial cards: a slow, endless light sweep and a star on the tier label. */
 .ach:is(.t-legendary, .t-celestial) { overflow: hidden; }
 .ach:is(.t-legendary, .t-celestial)::after { content: ""; position: absolute; inset: 0; pointer-events: none;
-  background: linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, .14) 50%, transparent 65%);
+  background: linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, .13) 50%, transparent 65%);
   transform: translateX(-100%); animation: card-sweep 6s ease-in-out infinite; }
-.ach .tier:is(.legendary, .celestial)::before { content: "\2605  "; }
+.ach .tier:is(.legendary, .celestial)::after { content: "\2605"; margin-left: 6px; font-size: .8em; }
 @keyframes card-sweep { 0%, 60% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
 @media (prefers-reduced-motion: reduce) { .ach:is(.t-legendary, .t-celestial)::after { animation: none; opacity: 0; } }
-.ach.locked { opacity: .65; }
-.ach .off { position: absolute; top: 10px; right: 10px; font-size: 9px; letter-spacing: .2em; text-transform: uppercase;
-            color: var(--dim); border: 1px solid currentColor; border-radius: 4px; padding: 0 5px; }
-.ach .tier { font-size: 10px; letter-spacing: .3em; text-transform: uppercase; color: var(--dim); }
+.ach.locked { background: repeating-linear-gradient(135deg, transparent 0 9px, rgba(255, 200, 61, .025) 9px 10px), var(--panel); }
+.ach.locked::before { opacity: .45; }
+.ach .off { position: absolute; top: 14px; right: 16px; font-size: 13px; color: var(--faint);
+            border: 1px solid currentColor; border-radius: 2px; padding: 0 6px; }
+.ach .tier { display: flex; align-items: center; gap: 9px; font: 500 16px/1 var(--display); color: var(--faint); text-transform: capitalize; }
+.ach .tier .gem { width: 8px; height: 8px; background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
 .ach.unlocked .tier { color: var(--tier); }
-.ach.unlocked .tier:is(.platinum, .legendary, .celestial) { text-shadow: 0 0 8px var(--tier); }
-.ach .name { font: 700 18px/1.3 Georgia, serif; margin: 3px 0 4px; }
-.ach.unlocked .name { text-shadow: 0 0 10px color-mix(in srgb, var(--tier) 70%, transparent); }
-.ach .desc { font: italic 13px Georgia, serif; color: var(--dim); }
-.ach .aprog { margin-top: 12px; }
+.ach.unlocked .tier .gem { background: var(--tier); box-shadow: 0 0 8px var(--tier); }
+.ach.unlocked .tier:is(.platinum, .legendary, .celestial) { text-shadow: 0 0 10px var(--tier); }
+.ach .name { font: 700 25px/1.08 var(--display); margin: 10px 0 6px; color: var(--text); }
+.ach.locked .name { color: var(--dim); }
+.ach.unlocked .name { text-shadow: 0 0 16px color-mix(in srgb, var(--tier) 45%, transparent); }
+.ach .desc { font-style: italic; font-size: 15.5px; line-height: 1.45; color: var(--dim); }
+.ach .aprog { margin-top: 14px; }
 .ach.unlocked .afill { --fill: var(--tier); }
-.ach .atext { margin-top: 4px; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
-.ach .meta { margin-top: 10px; font-size: 12px; color: var(--tier); }
-.hiddenleft { margin: 18px 0 0; text-align: center; color: var(--dim); font: italic 14px Georgia, serif; }
-.hiddenleft::before, .hiddenleft::after { content: "\2726"; margin: 0 10px; color: var(--gold); opacity: .5; font-style: normal; }
-@media (max-width: 640px) {
-  .bar { padding: 18px 16px 14px; gap: 14px; }
-  .crest { width: 64px; height: 64px; } .crest b { font-size: 26px; } .crest.wide b { font-size: 19px; }
-  .xpline { flex-direction: column; gap: 0; }
-  .tabs { margin: 0 16px; gap: 18px; overflow-x: auto; } .tabs button { white-space: nowrap; }
-  main { padding: 18px 16px 32px; }
-  .totals { grid-template-columns: 1fr 1fr; }
-  .list { grid-template-columns: minmax(56px, max-content) minmax(0, 1fr) max-content; column-gap: 10px; }
-  .list li { row-gap: 2px; }
-  .list .repo { grid-column: 2; grid-row: 2; font-size: 13px; }
-  .list .when { grid-column: 3; grid-row: 1; }
-  .skills li { grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 12px; } .skills .sbar { grid-column: 1 / -1; grid-row: 2; }
-}
+.ach .atext { margin-top: 6px; font-size: 14px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.ach .meta { margin-top: 12px; font-size: 14px; color: var(--tier); font-variant-numeric: tabular-nums; }
+.ach.locked .meta { color: var(--faint); }
+.hiddenleft { display: flex; align-items: center; gap: 16px; margin: 30px 0 0; color: var(--dim); font: 500 20px var(--display); }
+.hiddenleft::before, .hiddenleft::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, transparent, var(--frame)); }
+.hiddenleft::after { background: linear-gradient(90deg, var(--frame), transparent); }
 
 /* ---- Quests ---- */
+.chain { margin-bottom: 4px; }
+.chain + h2 { margin-top: 40px; }
 .qlog { list-style: none; margin: 0; padding: 0; }
-.qlog li { --tier: var(--gold); display: grid; grid-template-columns: 6.5rem minmax(0, 1fr) auto auto; gap: 4px 12px; align-items: baseline;
-  padding: 8px 12px; margin-bottom: 4px; border-left: 3px solid var(--tier); border-radius: 4px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--tier) 14%, transparent), transparent 70%); overflow-wrap: anywhere; }
-.qlog .qres { font-size: 11px; letter-spacing: .2em; text-transform: uppercase; color: var(--tier); }
-.qlog .lost .qres { color: var(--dim); }
-.qlog .lost { opacity: .75; }
-.qlog .qdetail { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--tier); }
+.qlog li { --tier: var(--gold); display: grid; grid-template-columns: 6.5rem minmax(0, 1fr) auto auto; gap: 4px 16px; align-items: baseline;
+  padding: 11px 14px; border-bottom: 1px solid var(--line); border-left: 2px solid var(--tier);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tier) 12%, transparent), transparent 60%); overflow-wrap: anywhere; }
+.qlog .qres { font: 500 17px/1 var(--display); color: var(--tier); }
+.qlog .qname { font-size: 16px; }
+.qlog .lost { border-left-color: var(--crimson); background: linear-gradient(90deg, rgba(255, 77, 94, .08), transparent 60%); }
+.qlog .lost .qres { color: var(--crimson); }
+.qlog .lost .qname { color: var(--dim); }
+.qlog .qdetail { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--tier); font-weight: 500; }
 .qlog .lost .qdetail { color: var(--dim); }
-.qlog .when { color: var(--dim); font-size: 13px; white-space: nowrap; }
+.qlog .when { color: var(--faint); font-size: 14px; white-space: nowrap; }
 .qlog .empty { display: block; border-left-color: transparent; background: none; color: var(--dim); }
+.ach.quest .meta { color: var(--dim); }
+.ach.quest .meta b { color: var(--crimson); font-weight: 700; }
+
+@media (max-width: 720px) {
+  .bar { padding: 26px 16px 20px; gap: 18px; }
+  .crest { width: 112px; height: 112px; } .crest b { font-size: 44px; } .crest.wide b { font-size: 32px; } .crest small { font-size: 13px; }
+  .who .nm { font-size: 44px; margin-bottom: 10px; }
+  .xpline { flex-direction: column; gap: 0; font-size: 15px; }
+  .tabs { padding: 0 16px; overflow-x: auto; gap: 0; scrollbar-width: none; } .tabs::after { left: 16px; right: 16px; }
+  .tabs button { white-space: nowrap; font-size: 18px; padding-inline: 12px; }
+  main { padding: 22px 16px 40px; }
+  .totals { grid-template-columns: repeat(3, 1fr); }
+  .stat { padding: 14px 8px 12px; } .stat b { font-size: 32px; } .stat span { font-size: 13px; }
+  .stat:nth-child(3n + 1)::before { display: none; }
+  .list { grid-template-columns: minmax(56px, max-content) minmax(0, 1fr) max-content; column-gap: 12px; }
+  .list li { row-gap: 2px; padding-inline: 8px; }
+  .list .repo { grid-column: 2; grid-row: 2; font-size: 14px; }
+  .list .when { grid-column: 3; grid-row: 1; }
+  .skills li { grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px 12px; padding-inline: 6px; } .skills .sbar { grid-column: 1 / -1; grid-row: 2; }
+  .qlog li { grid-template-columns: minmax(0, 1fr) auto; }
+}
+/* Board cards are offers, not secrets: they show their tier even before the first completion. */
+.ach.quest.locked { background: var(--panel); }
+.ach.quest.locked::before { opacity: .75; }
+.ach.quest .tier { color: var(--tier); }
+.ach.quest .tier .gem { background: var(--tier); box-shadow: 0 0 8px var(--tier); }
+.ach.quest.locked .name { color: var(--text); }

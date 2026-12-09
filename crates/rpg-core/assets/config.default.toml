@@ -1,3 +1,7 @@
+# Your character's name on the character sheet. Empty shows "you".
+[profile]
+name = ""
+
 [xp]
 commit = 10
 push = 25
