@@ -84,6 +84,7 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 - [ ] With the card open, an exp toast or a banner appearing leaves it open (the new window doesn't take focus).
 - [ ] Click the pill open and shut twice quickly: it ends closed, and clicks just above it pass through again.
 - [ ] The first time the card opens, the pill's bottom-right corner stays put (no one-frame jump up or left).
+- [ ] Windows: open and close the card several times: no flicker either way (the pill never blinks out or jumps for a frame), and clicks just above the closed pill still reach the window underneath.
 - [ ] A quest that ends or is replaced with the card open: the card closes, the pill fades, and nothing catches clicks afterwards.
 - [ ] On a 150% display: the pill sits 16px from the work area's corner and nothing is cut off.
 - [ ] Clicking anywhere else (the desktop or another app) collapses the card, and the terminal gets keyboard focus back after you click into it.

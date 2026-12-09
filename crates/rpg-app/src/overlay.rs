@@ -132,6 +132,23 @@ struct Rect {
     h: f64,
 }
 
+/// A size in CSS pixels.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+struct Size {
+    w: f64,
+    h: f64,
+}
+
+/// The pill page's `quest-pill-rect`: where the pill is now, and the most room it may want
+/// (the open card's size), so the window can be made that big once.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+struct PillReport {
+    #[serde(flatten)]
+    rect: Rect,
+    #[serde(default)]
+    room: Option<Size>,
+}
+
 /// Sent to the pill page (`quest-pill-sized`) once its window fits a reported size, so it
 /// can start an animation that needs the room.
 #[derive(Serialize, Clone)]
@@ -194,6 +211,9 @@ struct Flow {
     quest: Option<QuestPayload>,
     /// The pill's last reported rect (`None`: no pill on the page).
     pill_rect: Option<Rect>,
+    /// The pill window's size less its margin (CSS pixels), on Windows only ever grown: see
+    /// `pill_room`. `None` until the first report.
+    pill_room: Option<Size>,
     /// The pointer is on the current banner (it stays up while this is set).
     banner_hovered: bool,
     /// The current banner's frame, as its page last reported it (`None`: not yet).
@@ -315,12 +335,17 @@ impl OverlaySink {
         // it; `null` once it is gone. The pill window follows it; the exp toasts stack above it.
         let i = inner.clone();
         app.listen_any("quest-pill-rect", move |e| {
-            let Ok(rect) = serde_json::from_str::<Option<Rect>>(e.payload()) else { return };
+            let Ok(report) = serde_json::from_str::<Option<PillReport>>(e.payload()) else { return };
+            let rect = report.map(|r| r.rect);
             let mut f = i.flow();
             f.pill_rect = rect;
             emit_pill_height(&i, rect);
-            match rect {
-                Some(r) => fit_pill_window(&i, r),
+            match report {
+                Some(r) => {
+                    let room = pill_room(cfg!(windows), f.pill_room, &r);
+                    f.pill_room = Some(room);
+                    fit_pill_window(&i, room, r.rect);
+                }
                 // Gone after its ending: the window hides. (Gone while the latest update is
                 // live means a pill is being replaced; the new one reports in a moment.)
                 None if f.quest.as_ref().is_some_and(|q| !is_live(q.status)) => {
@@ -657,16 +682,37 @@ fn emit_pill_height(inner: &Inner, rect: Option<Rect>) {
     }
 }
 
-/// Fit the pill window to a pill of `rect`'s size, keeping its bottom-right corner, then tell
-/// the page (`quest-pill-sized`). On the main thread: moving a window belongs there, and the
-/// reply then goes out only once the window has its new size.
-fn fit_pill_window(inner: &Arc<Inner>, rect: Rect) {
+/// How big the pill window should be (less its margin) for `report`, after `prev`.
+///
+/// Resizing a WebView2 window shows its old frame, anchored top-left, for a frame or two
+/// before the page redraws at the new size, and the pill is anchored bottom-right: so every
+/// resize made the pill jump (growing) or vanish (shrinking) for a moment. With `clip` (Windows)
+/// the window instead grows once to the most room the pill wants and never shrinks; a window
+/// region trims it to the pill (see `fit_pill_window`), and changing that redraws nothing.
+/// Without it the window follows the pill exactly, as there is no region to keep clicks on the
+/// empty part from being caught.
+fn pill_room(clip: bool, prev: Option<Size>, report: &PillReport) -> Size {
+    let now = Size { w: report.rect.w, h: report.rect.h };
+    if !clip {
+        return now;
+    }
+    [prev, report.room].into_iter().flatten().fold(now, |a, b| Size { w: a.w.max(b.w), h: a.h.max(b.h) })
+}
+
+/// Fit the pill window to `room` and clip it to a pill of `rect`'s size, keeping its
+/// bottom-right corner, then tell the page (`quest-pill-sized`). On the main thread: moving a
+/// window belongs there, and the reply then goes out only once the window has its new size.
+fn fit_pill_window(inner: &Arc<Inner>, room: Size, rect: Rect) {
     let i = inner.clone();
     let posted = inner.app.run_on_main_thread(move || {
         let (Some(win), Some((area, scale))) = (i.window(PILL), primary_area(&i.app)) else { return };
-        let (x, y, w, h) = pill_bounds(area, scale, &rect);
+        let (x, y, w, h) = pill_bounds(area, scale, &Rect { x: 0.0, y: 0.0, w: room.w, h: room.h });
         if let Err(e) = platform::set_bounds(&win, x, y, w, h) {
             log(&i.state.paths, &format!("sizing the pill window failed: {e:#}"));
+        }
+        let (_, _, vw, vh) = pill_bounds(area, scale, &rect);
+        if let Err(e) = platform::clip_to_bottom_right(&win, vw, vh) {
+            log(&i.state.paths, &format!("clipping the pill window failed: {e:#}"));
         }
         if let Err(e) = i.app.emit_to(PILL, "quest-pill-sized", PillSized { w: rect.w, h: rect.h }) {
             log(&i.state.paths, &format!("emitting quest-pill-sized failed: {e}"));
@@ -1179,8 +1225,30 @@ fallback = "LADDER"
 
     #[test]
     fn pill_rect_report_may_be_null() {
-        assert_eq!(serde_json::from_str::<Option<Rect>>("null").unwrap(), None);
-        let r = serde_json::from_str::<Option<Rect>>(r#"{"x":1,"y":2.5,"w":3,"h":4}"#).unwrap();
-        assert_eq!(r, Some(Rect { x: 1.0, y: 2.5, w: 3.0, h: 4.0 }));
+        assert_eq!(serde_json::from_str::<Option<PillReport>>("null").unwrap(), None);
+        let r = serde_json::from_str::<Option<PillReport>>(r#"{"x":1,"y":2.5,"w":3,"h":4}"#).unwrap();
+        assert_eq!(r, Some(PillReport { rect: Rect { x: 1.0, y: 2.5, w: 3.0, h: 4.0 }, room: None }));
+        let r = serde_json::from_str::<PillReport>(r#"{"x":1,"y":2,"w":3,"h":4,"room":{"w":5,"h":6}}"#).unwrap();
+        assert_eq!(r.room, Some(Size { w: 5.0, h: 6.0 }));
+    }
+
+    #[test]
+    fn pill_window_grows_once_and_never_shrinks_when_clipped() {
+        let closed = PillReport { rect: Rect { x: 8.0, y: 8.0, w: 270.0, h: 34.0 }, room: Some(Size { w: 300.0, h: 140.0 }) };
+        let room = pill_room(true, None, &closed);
+        assert_eq!(room, Size { w: 300.0, h: 140.0 }, "sized for the open card from the first report");
+        // Opening and closing again fit inside: no resize, only the region changes.
+        let open = PillReport { rect: Rect { x: 8.0, y: 8.0, w: 300.0, h: 140.0 }, room: Some(Size { w: 300.0, h: 140.0 }) };
+        assert_eq!(pill_room(true, Some(room), &open), room);
+        assert_eq!(pill_room(true, Some(room), &PillReport { room: None, ..closed }), room);
+        // A taller card (another step) grows it.
+        let taller = PillReport { rect: Rect { x: 8.0, y: 8.0, w: 300.0, h: 160.0 }, room: None };
+        assert_eq!(pill_room(true, Some(room), &taller), Size { w: 300.0, h: 160.0 });
+    }
+
+    #[test]
+    fn pill_window_follows_the_pill_without_a_region() {
+        let closed = PillReport { rect: Rect { x: 8.0, y: 8.0, w: 270.0, h: 34.0 }, room: Some(Size { w: 300.0, h: 140.0 }) };
+        assert_eq!(pill_room(false, Some(Size { w: 300.0, h: 140.0 }), &closed), Size { w: 270.0, h: 34.0 });
     }
 }
