@@ -141,5 +141,31 @@ pub fn claude_event(kind: EventKind, stdin_json: &str) -> Result<Event> {
     let session_id = get("session_id").ok_or_else(|| anyhow!("missing session_id"))?;
     let cwd = get("cwd").unwrap_or_default();
     let repo = (!cwd.is_empty()).then(|| cwd.clone());
-    Ok(Event::new(kind, Source::Claude, repo, json!({ "session_id": session_id, "cwd": cwd })))
+    let mut data = json!({ "session_id": session_id, "cwd": cwd });
+    // SessionStart says why it fired (startup, resume, clear, compact); SessionEnd says why the
+    // session ended (clear, logout, prompt_input_exit, other).
+    let extra = match kind {
+        EventKind::ClaudeSessionStart => "source",
+        _ => "reason",
+    };
+    if let Some(v) = get(extra) {
+        data[extra] = json!(v);
+    }
+    Ok(Event::new(kind, Source::Claude, repo, data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_event_keeps_why_the_hook_fired() {
+        let s = claude_event(EventKind::ClaudeSessionStart, r#"{"session_id":"s","cwd":"/x","source":"resume"}"#).unwrap();
+        assert_eq!(s.data["source"], "resume");
+        let e = claude_event(EventKind::ClaudeSessionEnd, r#"{"session_id":"s","cwd":"/x","reason":"clear"}"#).unwrap();
+        assert_eq!(e.data["reason"], "clear");
+        assert!(e.data.get("source").is_none());
+        let bare = claude_event(EventKind::ClaudeSessionStart, r#"{"session_id":"s"}"#).unwrap();
+        assert!(bare.data.get("source").is_none());
+    }
 }

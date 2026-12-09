@@ -2,7 +2,7 @@ id = "speed_date"
 name = "Speed Date"
 tier = "bronze"
 trigger = ["claude_session_end"]
-filter = { session_minutes = { max = 0.5 } }
+filter = { session_minutes = { max = 0.5 }, resumed = false }
 counter = { type = "each" }
 repeatable = true
 hint = "Brief, and not a match."
