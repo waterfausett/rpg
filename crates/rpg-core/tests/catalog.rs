@@ -732,6 +732,11 @@ fn speed_date() {
     // An end with no known start has no length and is not a speed date.
     let (_, e) = session("a", "2026-11-24T08:00:00Z", 30);
     assert!(!fires(&r, &[], e, "speed_date"));
+    // A session resumed and then closed straight away is not a speed date.
+    let (s, mut e) = session("a", "2026-11-24T08:00:00Z", 10);
+    let resume = ev(EventKind::ClaudeSessionStart, "2026-11-24T09:00:00Z", json!({"session_id": "a", "source": "resume"}));
+    e.ts = resume.ts + Duration::seconds(10);
+    assert!(!fires(&r, &[s, resume], e, "speed_date"));
 }
 
 #[test]

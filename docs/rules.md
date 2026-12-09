@@ -56,8 +56,8 @@ Unknown fields are a load error, so a typo is reported rather than silently igno
 | `pr_opened` | GitHub | `number`, `title`, `url`, `additions`, `deletions`, `created_at`, `files` (`path`, `added`, `removed`; left out when the PR changes more than 100 files) |
 | `pr_merged` | GitHub | as `pr_opened`, plus `merged_at` |
 | `review_submitted` | GitHub | `url` (of the PR) |
-| `claude_session_start` | Claude Code hook | `session_id`, `open_sessions` |
-| `claude_session_end` | Claude Code hook | `session_id`, `session_minutes` (only when the start is known) |
+| `claude_session_start` | Claude Code hook | `session_id`, `source` (`startup`, `resume`, `clear` or `compact`), `open_sessions` |
+| `claude_session_end` | Claude Code hook | `session_id`, `reason`, and when the start is known `session_minutes` and `resumed` |
 | `quest_completed` | quest (internal) | `quest_id`, `tier`, `chain` (level reached after this completion), `multiplier`, `xp` |
 | `quest_failed` | quest (internal) | `quest_id`, `tier`, `chain_lost` (the chain level that was lost) |
 
@@ -90,7 +90,8 @@ A filter that can never match one of the rule's `trigger` kinds is a load error 
 | `time` | `"HH:MM"` | any | the local time is exactly that minute |
 | `dates` | list of `"MM-DD"` | any | the local date is listed (`"02-29"` is allowed) |
 | `pr_open_minutes` | `{ min, max }` | `pr_merged` | merged minus created, in minutes, is within the range |
-| `session_minutes` | `{ min, max }` | `claude_session_end` | the session length is within the range (only for sessions with a known start) |
+| `session_minutes` | `{ min, max }` | `claude_session_end` | the session length is within the range (only for sessions with a known start). A resumed session is timed from its latest resume; compacting doesn't restart the clock |
+| `resumed` | `true` or `false` | `claude_session_end` | the session was resumed at some point (`claude --resume`, or an app restoring it) or not (only for sessions with a known start) |
 | `open_sessions` | `{ min }` | `claude_session_start` | at least this many Claude sessions are open, this one included |
 | `chain` | `{ min, max }` | `quest_completed` | the chain level reached is within the range |
 | `quest` | list of globs | `quest_completed`, `quest_failed` | the quest id matches one of the globs |
