@@ -15,22 +15,38 @@ pub fn configure_app(app: &mut tauri::App) {
 /// or focusable change (dropping the tool-window bit and adding the app-window bit), so a
 /// subclass fixes up each such change as it happens.
 /// macOS: `focusable(false)` already stops it becoming key or main (tao), so showing it
-/// doesn't take focus; here it is also put on every Space and over full-screen apps, and
-/// kept out of Cmd-` window cycling. Clicking it still activates the app (#64).
+/// doesn't take focus. A click would still activate the app, so the window is marked to
+/// prevent activation, as a non-activating `NSPanel` is (#64): AppKit's private
+/// `_setPreventsActivation:`, which `NSPanel` calls for its non-activating style mask. This
+/// keeps tao's own window class (swapping it for an `NSPanel` subclass would break its
+/// instance variables). Explicit activation still works, so the quest card can take focus.
+/// The window is also put on every Space and over full-screen apps, and kept out of Cmd-`
+/// window cycling.
 #[allow(unused_variables)]
 pub fn make_non_activating(window: &tauri::WebviewWindow) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     {
+        use objc2::{sel, ClassType};
+        use objc2_app_kit::NSWindow;
+        let prevents = sel!(_setPreventsActivation:);
+        let can_prevent = NSWindow::class().responds_to(prevents);
         let win = window.clone();
         window.run_on_main_thread(move || {
-            use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior as B};
+            use objc2_app_kit::NSWindowCollectionBehavior as B;
             let Ok(ptr) = win.ns_window() else { return };
             // SAFETY: `ptr` is the live NSWindow behind `win`, used on the main thread.
             let ns: &NSWindow = unsafe { &*ptr.cast::<NSWindow>() };
             ns.setCollectionBehavior(
                 ns.collectionBehavior() | B::CanJoinAllSpaces | B::Stationary | B::FullScreenAuxiliary | B::IgnoresCycle,
             );
+            if can_prevent {
+                // SAFETY: NSWindow responds to this selector (checked above); it takes one BOOL.
+                unsafe { objc2::msg_send![ns, _setPreventsActivation: true] }
+            }
         })?;
+        if !can_prevent {
+            anyhow::bail!("this macOS has no _setPreventsActivation:, so clicking the window activates the app");
+        }
     }
     #[cfg(windows)]
     {
