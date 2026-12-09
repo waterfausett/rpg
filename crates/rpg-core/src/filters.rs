@@ -56,6 +56,7 @@ pub struct RawFilter {
     pub dates: Option<Vec<String>>,
     pub pr_open_minutes: Option<RawRange>,
     pub session_minutes: Option<RawRange>,
+    pub resumed: Option<bool>,
     pub message_length: Option<RawRange>,
     pub open_sessions: Option<RawMin>,
     pub chain: Option<RawRange>,
@@ -85,6 +86,7 @@ pub struct Filter {
     dates: Option<Vec<(u32, u32)>>,
     pr_open_minutes: Option<RawRange>,
     session_minutes: Option<RawRange>,
+    resumed: Option<bool>,
     message_length: Option<RawRange>,
     open_sessions: Option<u64>,
     chain: Option<RawRange>,
@@ -217,6 +219,7 @@ impl TryFrom<RawFilter> for Filter {
             dates,
             pr_open_minutes: r.pr_open_minutes,
             session_minutes: r.session_minutes,
+            resumed: r.resumed,
             message_length: r.message_length,
             open_sessions: r.open_sessions.map(|o| o.min),
             chain: r.chain,
@@ -269,6 +272,7 @@ impl Filter {
             dates,
             pr_open_minutes,
             session_minutes,
+            resumed,
             message_length,
             open_sessions,
             chain,
@@ -293,6 +297,7 @@ impl Filter {
             && dates.is_none()
             && pr_open_minutes.is_none()
             && session_minutes.is_none()
+            && resumed.is_none()
             && message_length.is_none()
             && open_sessions.is_none()
             && chain.is_none()
@@ -328,6 +333,7 @@ impl Filter {
             && (!self.wants_files() || data["files"].is_array())
             && (self.lines.is_none() || lines_keys.is_some_and(|(a, r)| num(a) && num(r)))
             && (self.session_minutes.is_none() || num("session_minutes"))
+            && (self.resumed.is_none() || data["resumed"].is_boolean())
             && (self.chain.is_none() || num("chain"))
             && (self.quest.is_none() || text("quest_id"))
             && (self.open_sessions.is_none() || num("open_sessions"))
@@ -417,6 +423,11 @@ impl Filter {
                 return false;
             }
         }
+        if let Some(want) = self.resumed {
+            if data["resumed"].as_bool() != Some(want) {
+                return false;
+            }
+        }
         if let Some(r) = &self.chain {
             if !data["chain"].as_f64().is_some_and(|v| in_range(r, v)) {
                 return false;
@@ -478,12 +489,13 @@ impl Filter {
         use EventKind::*;
         let commit_only =
             self.message.is_some() || self.hash.is_some() || self.hash_palindrome.is_some() || self.message_length.is_some();
-        let checks: [(&str, bool, &[EventKind]); 8] = [
+        let checks: [(&str, bool, &[EventKind]); 9] = [
             ("message/hash/message_length", commit_only, &[Commit]),
             ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
             ("pr_open_minutes", self.pr_open_minutes.is_some(), &[PrMerged]),
             ("session_minutes", self.session_minutes.is_some(), &[ClaudeSessionEnd]),
+            ("resumed", self.resumed.is_some(), &[ClaudeSessionEnd]),
             ("open_sessions", self.open_sessions.is_some(), &[ClaudeSessionStart]),
             ("chain", self.chain.is_some(), &[QuestCompleted]),
             ("quest", self.quest.is_some(), &[QuestCompleted, QuestFailed]),
@@ -591,6 +603,16 @@ mod tests {
         );
         assert!(filt("pr_open_minutes = {max = 10}").matches(&e, utc()));
         assert!(!filt("pr_open_minutes = {min = 10}").matches(&e, utc()));
+    }
+
+    #[test]
+    fn resumed_flag() {
+        let e = |v: Value| ev(EventKind::ClaudeSessionEnd, "2026-01-05T10:00:00Z", v);
+        assert!(filt("resumed = false").matches(&e(json!({"resumed": false})), utc()));
+        assert!(!filt("resumed = false").matches(&e(json!({"resumed": true})), utc()));
+        assert!(filt("resumed = true").matches(&e(json!({"resumed": true})), utc()));
+        assert!(!filt("resumed = false").matches(&e(json!({})), utc()));
+        assert!(filt("resumed = true").kinds_ok(&[EventKind::ClaudeSessionStart]).is_err());
     }
 
     #[test]
