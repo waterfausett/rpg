@@ -75,6 +75,12 @@
   }
 
   function sendRect(r, force) {
+    // The most room the pill may want: the app (on Windows) sizes the window for it once and
+    // clips it to the pill, rather than resizing it on every open and close.
+    if (r && pill) {
+      const o = targetSize(true, pill.el.classList.contains("checking"));
+      r.room = { w: Math.max(o.w, r.w), h: Math.max(o.h, r.h) };
+    }
     const key = JSON.stringify(r);
     if (key === lastRect && !force) return;
     lastRect = key;
