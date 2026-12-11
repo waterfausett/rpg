@@ -34,6 +34,9 @@ pub struct QuestDef {
     pub cooldown_hours: u64,
     pub minutes: u32,
     pub same: Option<Same>,
+    /// Skip the offer when the trigger's repo and branch already have an open PR, as the
+    /// latest GitHub poll saw it.
+    pub unless_open_pr: bool,
     pub steps: Vec<QuestStep>,
     pub xp: u64,
     pub hint: Option<String>,
@@ -46,6 +49,11 @@ impl QuestDef {
     pub fn has_github_step(&self) -> bool {
         self.steps.iter().any(|s| is_pr_kind(s.kind))
     }
+}
+
+/// Kinds whose events carry a `branch`.
+fn is_branch_kind(k: EventKind) -> bool {
+    matches!(k, EventKind::Commit | EventKind::MergeConflictResolved | EventKind::Push)
 }
 
 fn is_pr_kind(k: EventKind) -> bool {
@@ -74,6 +82,8 @@ struct RawQuest {
     cooldown_hours: u64,
     minutes: u32,
     same: Option<Same>,
+    #[serde(default)]
+    unless_open_pr: bool,
     steps: Vec<toml::Value>,
     xp: Option<u64>,
     hint: Option<String>,
@@ -161,6 +171,9 @@ pub fn parse_quest(text: &str) -> Result<QuestDef, String> {
     if r.same == Some(Same::Pr) && !r.trigger.iter().all(|&k| is_pr_kind(k)) {
         return Err("`same = \"pr\"` needs a `trigger` made only of PR kinds (pr_opened, pr_merged, review_submitted)".into());
     }
+    if r.unless_open_pr && !r.trigger.iter().all(|&k| is_branch_kind(k)) {
+        return Err("`unless_open_pr` needs a `trigger` made only of kinds with a branch (commit, merge_conflict_resolved, push)".into());
+    }
     let filter = Filter::try_from(r.filter.unwrap_or_default()).map_err(|e| format!("`filter`: {e}"))?;
     filter.kinds_ok(&r.trigger).map_err(|e| format!("`filter`: {e}"))?;
     let steps = r.steps.into_iter().enumerate().map(|(i, s)| parse_step(i + 1, s)).collect::<Result<Vec<_>, _>>()?;
@@ -178,6 +191,7 @@ pub fn parse_quest(text: &str) -> Result<QuestDef, String> {
         cooldown_hours: r.cooldown_hours,
         minutes: r.minutes,
         same: r.same,
+        unless_open_pr: r.unless_open_pr,
         steps,
         hint: r.hint,
         fallback: r.fallback,
@@ -246,6 +260,17 @@ fallback = "You committed. Bold."
         assert_eq!(q.xp, 500);
         assert_eq!(q.same, Some(Same::Repo));
         assert!(q.has_github_step());
+        assert!(!q.unless_open_pr, "off unless set");
+        let q = parse_quest(&SHIP_IT.replace("same = \"repo\"", "same = \"repo\"\nunless_open_pr = true")).unwrap();
+        assert!(q.unless_open_pr);
+        let push = SHIP_IT.replace("same = \"repo\"", "unless_open_pr = true").replace("[\"commit\"]", "[\"commit\", \"push\", \"merge_conflict_resolved\"]");
+        assert!(parse_quest(&push).unwrap().unless_open_pr);
+    }
+
+    #[test]
+    fn starter_ship_it_skips_branches_with_an_open_pr() {
+        let q = parse_quest(include_str!("../../assets/quests/ship_it_speedrun.toml")).unwrap();
+        assert!(q.unless_open_pr);
     }
 
     #[test]
@@ -265,6 +290,10 @@ fallback = "You committed. Bold."
             (with("same = \"repo\"", "same = \"branch\""), "same"),
             (with("{ kind = \"push\" }", "{ kind = \"push\", filter = { message = \"x\" } }"), "filter"),
             (with("id = \"ship_it_speedrun\"", "id = \"a.b\""), "id"),
+            // PR and Claude events have no branch to look an open PR up by.
+            (with("trigger = [\"commit\"]", "trigger = [\"commit\", \"pr_opened\"]\nunless_open_pr = true"), "unless_open_pr"),
+            (with("trigger = [\"commit\"]", "trigger = [\"claude_session_end\"]\nunless_open_pr = true"), "unless_open_pr"),
+            (with("same = \"repo\"", "same = \"repo\"\nunless_open_pr = \"yes\""), "unless_open_pr"),
         ];
         for (text, frag) in cases {
             let e = parse_quest(&text).expect_err(frag);

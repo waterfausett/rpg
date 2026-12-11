@@ -2,9 +2,10 @@ use crate::event::{Event, EventKind, Source};
 use crate::proc;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-const QUERY: &str = "query($n: Int!) { viewer { login pullRequests(first:$n, orderBy:{field:UPDATED_AT, direction:DESC}) { nodes { id number title url createdAt mergedAt additions deletions changedFiles files(first:100) { nodes { path additions deletions } } repository { nameWithOwner } } } } }";
+const QUERY: &str = "query($n: Int!) { viewer { login pullRequests(first:$n, orderBy:{field:UPDATED_AT, direction:DESC}) { nodes { id number title url state headRefName headRepository { nameWithOwner } createdAt mergedAt additions deletions changedFiles files(first:100) { nodes { path additions deletions } } repository { nameWithOwner } } } } }";
 
 /// Reviews come from search, not `contributionsCollection`: GitHub leaves many reviews out of
 /// contributions (#74). Each found PR lists the viewer's own reviews on it.
@@ -93,6 +94,7 @@ pub fn parse(json: &Value, backfill: bool) -> Result<Vec<Event>> {
             "number": pr["number"], "title": pr["title"], "url": pr["url"],
             "additions": pr["additions"], "deletions": pr["deletions"],
             "created_at": pr["createdAt"], "merged_at": pr["mergedAt"],
+            "head_branch": pr["headRefName"], "head_repo": pr["headRepository"]["nameWithOwner"], "state": pr["state"],
         });
         if let Some(files) = pr_files(pr) {
             data["files"] = files;
@@ -112,6 +114,50 @@ pub fn parse(json: &Value, backfill: bool) -> Result<Vec<Event>> {
     }
     events.sort_by_key(|e| e.ts);
     Ok(events)
+}
+
+/// The meta key holding the open PR heads from the latest poll (see [`open_heads`]).
+pub const OPEN_PRS_KEY: &str = "github_open_prs";
+
+/// One open PR's head as the latest poll saw it: the PR's (base) repo, the repo its branch
+/// lives in when GitHub knows it (a fork's, or the same repo), and the branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenHead {
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_repo: Option<String>,
+    pub branch: String,
+}
+
+impl OpenHead {
+    /// Whether a local event in GitHub repo `repo` on `branch` is on this PR's head. Repos
+    /// compare ignoring case, branches exactly.
+    pub fn is(&self, repo: &str, branch: &str) -> bool {
+        self.branch == branch
+            && (self.repo.eq_ignore_ascii_case(repo) || self.head_repo.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(repo)))
+    }
+}
+
+/// The heads of the open PRs among `events` (from [`parse`]): `pr_opened` events whose `state`
+/// is `OPEN` and that know their head branch. Merged and closed PRs, and events from older
+/// builds without `state` or `head_branch`, are left out.
+pub fn open_heads(events: &[Event]) -> Vec<OpenHead> {
+    let mut heads: Vec<OpenHead> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::PrOpened && e.data["state"] == "OPEN")
+        .filter_map(|e| {
+            let branch = e.data["head_branch"].as_str().filter(|b| !b.is_empty())?;
+            let head_repo = e.data["head_repo"].as_str().filter(|r| !r.is_empty()).map(String::from);
+            Some(OpenHead { repo: e.repo.clone()?, head_repo, branch: branch.to_string() })
+        })
+        .collect();
+    heads.dedup();
+    heads
+}
+
+/// Read the [`OPEN_PRS_KEY`] meta value. Missing or unreadable means no known open PRs.
+pub fn parse_open_heads(raw: Option<&str>) -> Vec<OpenHead> {
+    raw.and_then(|r| serde_json::from_str(r).ok()).unwrap_or_default()
 }
 
 /// When the one-time backfill completed, from its stored meta value. `None` when the value is
@@ -174,6 +220,60 @@ mod tests {
         assert_eq!(evs[1].data["files"], evs[0].data["files"]);
         // PR_bbb changed 2 files but GitHub sent 1: no partial list.
         assert!(evs[3].data.get("files").is_none());
+    }
+
+    #[test]
+    fn parse_keeps_head_branch_and_state() {
+        let v: Value = serde_json::from_str(FIXTURE).unwrap();
+        let evs = parse(&v, true).unwrap();
+        for i in [0, 1] {
+            assert_eq!(evs[i].data["head_branch"], "feat/widget");
+            assert_eq!(evs[i].data["head_repo"], "octo/widgets");
+            assert_eq!(evs[i].data["state"], "MERGED");
+        }
+        assert_eq!(evs[3].data["head_branch"], "wip/gadget");
+        assert_eq!(evs[3].data["head_repo"], "fork/gadgets");
+        assert_eq!(evs[3].data["state"], "OPEN");
+        // PR events don't get a `branch`, so filters and `same` bindings see them as before.
+        assert!(evs.iter().all(|e| e.data.get("branch").is_none()));
+    }
+
+    #[test]
+    fn open_heads_lists_only_open_prs_with_a_branch() {
+        let v: Value = serde_json::from_str(FIXTURE).unwrap();
+        let heads = open_heads(&parse(&v, false).unwrap());
+        assert_eq!(heads, vec![OpenHead { repo: "octo/gadgets".into(), head_repo: Some("fork/gadgets".into()), branch: "wip/gadget".into() }]);
+        let h = &heads[0];
+        assert!(h.is("Octo/Gadgets", "wip/gadget"));
+        assert!(h.is("fork/gadgets", "wip/gadget"), "the fork the branch lives in");
+        assert!(!h.is("octo/gadgets", "WIP/gadget"), "branches compare exactly");
+        assert!(!h.is("octo/widgets", "wip/gadget"));
+
+        // Closed (not merged) PRs, and older events without `state` or `head_branch`, are left out.
+        let pr = |id: &str, extra: Value| {
+            let mut data = json!({"url": format!("u/{id}")});
+            for (k, x) in extra.as_object().unwrap() {
+                data[k] = x.clone();
+            }
+            gh_event(format!("gh:pr_opened:{id}"), EventKind::PrOpened, Utc::now(), Some("o/r".into()), false, data)
+        };
+        let evs = [
+            pr("closed", json!({"state": "CLOSED", "head_branch": "a"})),
+            pr("old", json!({})),
+            pr("nobranch", json!({"state": "OPEN"})),
+            pr("open", json!({"state": "OPEN", "head_branch": "b", "head_repo": null})),
+        ];
+        assert_eq!(open_heads(&evs), vec![OpenHead { repo: "o/r".into(), head_repo: None, branch: "b".into() }]);
+    }
+
+    #[test]
+    fn open_heads_meta_round_trips_and_tolerates_junk() {
+        let heads = vec![OpenHead { repo: "o/r".into(), head_repo: None, branch: "b".into() }];
+        let raw = serde_json::to_string(&heads).unwrap();
+        assert_eq!(parse_open_heads(Some(&raw)), heads);
+        assert!(parse_open_heads(None).is_empty());
+        assert!(parse_open_heads(Some("not json")).is_empty());
+        assert!(parse_open_heads(Some("{\"repo\": 1}")).is_empty());
     }
 
     #[test]

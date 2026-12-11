@@ -8,6 +8,7 @@ Quest files are TOML, like rules. This page is the format reference. For the eve
 
 - An offer comes only from a **live** event: not backfill, not part of the startup "while you were away" batch, and not older than 5 minutes (for a GitHub event, `poll_minutes` + 5 minutes, since the poll finds it late). Never while Do not disturb is on or quests are off.
 - A quest with a GitHub step (`pr_opened`, `pr_merged`, `review_submitted`) is never offered while `[github] enabled = false`. With `same = "repo"` or `"branch"`, it is also not offered for a trigger in a repo with no GitHub remote, since its PR events could never match.
+- A quest with `unless_open_pr = true` is not offered when the trigger's GitHub repo and branch already have an open PR of yours. It goes by the latest GitHub poll, which sees your 30 most recently updated PRs, so a PR opened since that poll isn't known yet. A trigger in a repo with no GitHub remote, or before the first poll, is never held back.
 - At most one offer or active quest exists at a time.
 - For one event, the quests whose `trigger` and `filter` match, whose own `cooldown_hours` and the global `min_gap_minutes` have passed, each roll their own `chance`, so file order doesn't matter. If more than one hits, one of those is picked at random and offered. Keep `chance` low on quests triggered by commits: every commit rolls.
 - **Accept** starts the deadline at that moment and resets the pass count. **Pass**, or letting the offer run out (`offer_seconds`), counts as a pass. After `max_passes` passes in a row the chain resets.
@@ -37,6 +38,7 @@ chance = 0.04
 cooldown_hours = 24
 minutes = 15
 same = "repo"
+unless_open_pr = true
 steps = [
   { kind = "push" },
   { kind = "pr_opened" },
@@ -56,6 +58,7 @@ fallback = "You committed. Bold. Now finish the job before your nerve runs out."
 | `cooldown_hours` | integer | no, default 0 | Minimum hours between offers of this quest. |
 | `minutes` | integer | yes | Time limit after accepting. At least 1. |
 | `same` | string | no | Ties the steps to the triggering event. See below. |
+| `unless_open_pr` | bool | no, default `false` | Don't offer when the trigger's repo and branch already have an open PR (see above). Only for a `trigger` made of kinds with a branch: `commit`, `merge_conflict_resolved` and `push`. Ship It (Speedrun) sets it, since its PR step can't be done on a branch that already has one. |
 | `steps` | list of tables | yes | The goal. At least one step. |
 | `xp` | integer | no | Reward before the multiplier. Defaults to half the tier's achievement exp: 125 / 250 / 500 / 1,000 / 2,000 / 4,000. |
 | `hint` | string | no | Shown on the character sheet's quest board. |
@@ -79,7 +82,7 @@ Unknown fields in a step are errors too.
 Binds the steps to the event that triggered the offer:
 
 - `"repo"`: the step event must be in the same repo (the GitHub repo when both have one, compared ignoring case, otherwise the local repo path).
-- `"branch"`: the same repo and the same branch. PR events have no branch, so a quest with a PR step (`pr_opened`, `pr_merged`, `review_submitted`) can't use it (use `"repo"`).
+- `"branch"`: the same repo and the same branch. PR events have no `branch` (their `head_branch` is not used here), so a quest with a PR step (`pr_opened`, `pr_merged`, `review_submitted`) can't use it (use `"repo"`).
 - `"pr"`: the same pull request, matched on the PR url. It needs a `trigger` made only of `pr_opened`, `pr_merged` and `review_submitted`.
 
 ## Examples
