@@ -50,6 +50,12 @@ class HomeArgs {
 }
 
 @InvokeArg
+class QuestArgs {
+    /** rpg-mobile's `ActiveQuest` as JSON; null when no quest is under way. */
+    var quest: String? = null
+}
+
+@InvokeArg
 class DelayArgs {
     var delaySeconds: Int = 0
     var sound: String? = null
@@ -492,6 +498,14 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
             ),
         )
         Handler(Looper.getMainLooper()).postDelayed({ Presenter.flush(ctx) }, delay * 1000L)
+        invoke.resolve(JSObject())
+    }
+
+    /** The quest under way changed (or is gone): update its ongoing notification. */
+    @Command
+    fun showQuest(invoke: Invoke) {
+        val args = invoke.parseArgs(QuestArgs::class.java)
+        Notifications.showQuest(activity, args.quest?.let { runCatching { JSONObject(it) }.getOrNull() })
         invoke.resolve(JSObject())
     }
 

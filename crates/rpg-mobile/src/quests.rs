@@ -18,6 +18,22 @@ use serde::{Deserialize, Serialize};
 
 /// The meta key holding the waiting offer (JSON), or empty.
 const OFFER_KEY: &str = "phone_quest_offer";
+/// The meta key holding today's step count so far, as of the last sync (JSON [`TodaySteps`]).
+const TODAY_STEPS_KEY: &str = "phone_today_steps";
+
+/// Today's steps so far: a "walk N steps" step only hears of milestones, so its progress comes
+/// from here.
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+struct TodaySteps {
+    date: String,
+    offset_seconds: i32,
+    steps: u64,
+}
+
+/// Saves today's step count so far (see [`active`]).
+pub fn set_today_steps(store: &Store, date: &str, offset_seconds: i32, steps: u64) -> Result<()> {
+    store.meta_set(TODAY_STEPS_KEY, &serde_json::to_string(&TodaySteps { date: date.into(), offset_seconds, steps })?)
+}
 /// Hours after midnight an accepted quest stays open, for today's records to arrive (the
 /// night's comes at 4 am, and a sleeping phone may sync late).
 pub const GRACE_HOURS: i64 = 9;
@@ -237,15 +253,48 @@ pub fn pass(store: &Store, cfg: &Config) -> Result<bool> {
     Ok(broke)
 }
 
+/// A step's `filter = { steps = { min = N } }`, as written.
+fn steps_target(q: &rpg_core::quests::QuestStep) -> Option<u32> {
+    let min = q.source.get("filter")?.get("steps")?.get("min")?;
+    min.as_integer().map(|n| n as f64).or_else(|| min.as_float()).map(|n| n.ceil() as u32)
+}
+
 pub fn active(store: &Store, rules: &Rules) -> Result<Option<ActiveQuest>> {
-    Ok(state::active_view(store)?.map(|v| ActiveQuest {
-        hint: def(rules, &v.quest_id).and_then(|d| d.hint.clone()),
-        live: def(rules, &v.quest_id)
-            .is_some_and(|d| d.steps.iter().all(|s| !crate::game::DAILY_KINDS.contains(&s.kind) && s.kind != EventKind::Night)),
+    let Some(v) = state::active_view(store)? else { return Ok(None) };
+    let d = def(rules, &v.quest_id);
+    // Today's steps, when they're for the quest's day: the one whose deadline they'd give. An
+    // accepted quest's deadline counts whole minutes from accepting, so it can be up to a minute off.
+    let steps_today = store
+        .meta_get(TODAY_STEPS_KEY)?
+        .and_then(|s| serde_json::from_str::<TodaySteps>(&s).ok())
+        .filter(|t| due(&t.date, t.offset_seconds).is_ok_and(|due| (due - v.deadline).num_seconds().abs() < 120))
+        .map(|t| t.steps);
+    let steps = v
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let row = StepRow::from(s);
+            // "Walk N steps": count steps toward N rather than the one milestone event it waits for.
+            let target = d
+                .and_then(|d| d.steps.get(i))
+                .filter(|q| q.kind == EventKind::StepsReached && q.label == s.label)
+                .and_then(steps_target);
+            match (target, steps_today) {
+                (Some(need), _) if row.have >= row.need => StepRow { have: need, need, ..row },
+                // Short of done until the engine sees the milestone, even if the count got there.
+                (Some(need), have) => StepRow { have: have.unwrap_or(0).min(u64::from(need.saturating_sub(1))) as u32, need, ..row },
+                (None, _) => row,
+            }
+        })
+        .collect();
+    Ok(Some(ActiveQuest {
+        hint: d.and_then(|d| d.hint.clone()),
+        live: d.is_some_and(|d| d.steps.iter().all(|s| !crate::game::DAILY_KINDS.contains(&s.kind) && s.kind != EventKind::Night)),
         quest_id: v.quest_id,
         name: v.name,
         tier: v.tier.as_str().to_string(),
-        steps: v.steps.iter().map(StepRow::from).collect(),
+        steps,
         reward: v.reward,
         deadline: v.deadline.to_rfc3339(),
     }))

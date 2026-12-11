@@ -382,7 +382,14 @@ pub(crate) fn advance(store: &Store, rules: &Rules, cfg: &Config, ev: &Event, tz
     set_meta_u32(store, QUEST_CHAIN, n)?;
     set_meta_u32(store, QUEST_BEST_CHAIN, ch.best.max(n))?;
     let xp = reward(row.xp, row.multiplier);
-    let data = json!({ "quest_id": row.quest_id, "tier": row.tier, "chain": n, "multiplier": row.multiplier, "xp": xp });
+    let data = json!({
+        "quest_id": row.quest_id,
+        "tier": row.tier,
+        "chain": n,
+        "multiplier": row.multiplier,
+        "xp": xp,
+        "quest_minutes": quest_minutes(&row, ev.ts),
+    });
     let mut qev = Event::new(EventKind::QuestCompleted, Source::Quest, None, data);
     qev.ts = ev.ts;
     store.insert_event(&qev)?;
@@ -414,12 +421,17 @@ pub(crate) fn out_of_reach(row: &QuestRow, ev: &Event) -> bool {
         })
 }
 
+/// Whole minutes from accepting `row` to `at`, when it ended.
+fn quest_minutes(row: &QuestRow, at: DateTime<Utc>) -> i64 {
+    (at - row.accepted_at).num_minutes().max(0)
+}
+
 /// Fail `row` (the active quest) at `at`: reset the chain, record `quest_failed` then and run
 /// its rules into `out`. The caller holds the transaction.
 pub(crate) fn fail(store: &Store, rules: &Rules, cfg: &Config, row: &QuestRow, at: DateTime<Utc>, tz: FixedOffset, out: &mut Outcome) -> Result<(Event, QuestView)> {
     let lost = chain(store)?.n;
     set_meta_u32(store, QUEST_CHAIN, 0)?;
-    let data = json!({ "quest_id": row.quest_id, "tier": row.tier, "chain_lost": lost });
+    let data = json!({ "quest_id": row.quest_id, "tier": row.tier, "chain_lost": lost, "quest_minutes": quest_minutes(row, at) });
     let mut qev = Event::new(EventKind::QuestFailed, Source::Quest, None, data);
     qev.ts = at;
     store.insert_event(&qev)?;

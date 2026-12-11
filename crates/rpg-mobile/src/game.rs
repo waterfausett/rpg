@@ -108,6 +108,8 @@ pub struct SyncReport {
     /// here plays at. No path when muted or no file fits.
     pub level_up_sound: Option<String>,
     pub volume: f32,
+    /// The quest under way after this sync, for its ongoing notification.
+    pub active: Option<ActiveQuest>,
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq)]
@@ -165,6 +167,8 @@ pub struct Sheet {
     pub days_recorded: u32,
     pub achievements: Vec<AchievementView>,
     pub recent: Vec<RecentUnlock>,
+    /// Sound volume (0 to 1), for replaying a recent unlock's banner.
+    pub volume: f32,
     pub rule_errors: Vec<String>,
 }
 
@@ -232,9 +236,15 @@ pub struct TierView {
 #[derive(Debug, Serialize)]
 pub struct RecentUnlock {
     pub name: String,
+    /// `name` without the ladder tier, as the unlock banner shows it.
+    pub title: String,
     pub tier: String,
     pub xp: u64,
     pub ts: String,
+    /// The banner's text: the stored flavor text, else the rule's fallback.
+    pub text: String,
+    /// The banner's sound file (absolute path), for replaying it from the list.
+    pub sound: Option<String>,
 }
 
 impl Game {
@@ -295,6 +305,9 @@ impl Game {
         }
         for (ev, tz) in &so_far {
             self.break_quest(ev, now, *tz, &mut report)?;
+        }
+        if let Some(d) = data.steps.iter().find(|d| d.date == today) {
+            quests::set_today_steps(&self.store, &d.date, d.offset_seconds, d.steps)?;
         }
         let available = available(data);
         let tz_today = local_offset(data);
@@ -385,32 +398,46 @@ impl Game {
             }
             report.xp += out.xp_gains.iter().map(|g| g.amount).sum::<u64>();
             report.level_ups.extend(out.level_ups);
-            report.unlocks.extend(out.unlocks.iter().map(|u| UnlockView {
-                name: u.name.clone(),
-                title: u.title.clone(),
-                tier: u.tier.as_str().to_string(),
-                xp: u.xp,
-                text: self.rules.list.iter().find(|r| r.id == u.base_rule_id).map_or_else(String::new, |r| r.fallback.clone()),
-                sound: self.sound(&SoundKey::Achievement { rule_id: u.base_rule_id.clone(), tier: u.tier }),
-            }));
+            report.unlocks.extend(out.unlocks.iter().map(|u| self.unlock_view(u)));
         }
         report.new_days = new_dates.len() as u32;
         report.well_rested = rested::multiplier(&self.store, &self.cfg, today_date, tz_today)?;
         report.newly_rested = report.well_rested.is_some() && !rested_before;
         if let Some((_, out, view)) = engine::expire_quest(&self.store, &self.rules, &self.cfg, now, local_offset(data))? {
-            failed(&mut report, out, view);
+            self.failed(&mut report, out, view);
         }
         if !report.level_ups.is_empty() {
             report.level_up_sound = self.sound(&SoundKey::LevelUp);
         }
         report.volume = self.cfg.sound.volume.clamp(0.0, 1.0);
+        report.active = self.active_quest()?;
         Ok(report)
+    }
+
+    /// An unlock's banner.
+    fn unlock_view(&self, u: &engine::Unlock) -> UnlockView {
+        UnlockView {
+            name: u.name.clone(),
+            title: u.title.clone(),
+            tier: u.tier.as_str().to_string(),
+            xp: u.xp,
+            text: self.rules.list.iter().find(|r| r.id == u.base_rule_id).map_or_else(String::new, |r| r.fallback.clone()),
+            sound: self.sound(&SoundKey::Achievement { rule_id: u.base_rule_id.clone(), tier: u.tier }),
+        }
+    }
+
+    /// A failed quest's banner, and the exp and unlocks its `quest_failed` event earned.
+    fn failed(&self, report: &mut SyncReport, out: engine::Outcome, view: rpg_core::quests::state::QuestView) {
+        report.xp += out.xp_gains.iter().map(|g| g.amount).sum::<u64>();
+        report.level_ups.extend(out.level_ups);
+        report.unlocks.extend(out.unlocks.iter().map(|u| self.unlock_view(u)));
+        report.quests.push(QuestResult { name: view.name, tier: view.tier.as_str().to_string(), status: "failed", xp: 0, sound: None });
     }
 
     /// Fail the active quest if `ev` puts it out of reach (see [`engine::break_quest`]).
     fn break_quest(&self, ev: &Event, now: DateTime<Utc>, tz: FixedOffset, report: &mut SyncReport) -> Result<()> {
         if let Some((_, out, view)) = engine::break_quest(&self.store, &self.rules, &self.cfg, ev, now, tz)? {
-            failed(report, out, view);
+            self.failed(report, out, view);
         }
         Ok(())
     }
@@ -475,6 +502,11 @@ impl Game {
 
     pub fn accept_quest(&self, now: DateTime<Utc>) -> Result<()> {
         quests::accept(&self.store, &self.rules, &self.cfg, now).map(|_| ())
+    }
+
+    /// The quest under way, if any.
+    pub fn active_quest(&self) -> Result<Option<ActiveQuest>> {
+        quests::active(&self.store, &self.rules)
     }
 
     /// Returns whether passing broke the chain.
@@ -611,7 +643,24 @@ impl Game {
         let recent = unlocks
             .into_iter()
             .take(10)
-            .map(|u| RecentUnlock { name: u.name, tier: u.tier, xp: u.xp, ts: u.ts.to_rfc3339() })
+            .map(|u| {
+                let base = u.rule_id.split('.').next().unwrap_or_default();
+                let rule = self.rules.list.iter().find(|r| r.id == base);
+                let tier: Option<rules::Tier> = serde_json::from_value(serde_json::Value::String(u.tier.clone())).ok();
+                let title = tier
+                    .and_then(|t| u.name.strip_suffix(&format!(" ({})", t.label())))
+                    .unwrap_or(&u.name)
+                    .to_string();
+                RecentUnlock {
+                    title,
+                    text: u.flavor_text.clone().or_else(|| rule.map(|r| r.fallback.clone())).unwrap_or_default(),
+                    sound: tier.and_then(|t| self.sound(&SoundKey::Achievement { rule_id: base.to_string(), tier: t })),
+                    name: u.name,
+                    tier: u.tier,
+                    xp: u.xp,
+                    ts: u.ts.to_rfc3339(),
+                }
+            })
             .collect();
         Ok(Sheet {
             name: self.cfg.profile.name.clone(),
@@ -627,6 +676,7 @@ impl Game {
                 .len() as u32,
             achievements,
             recent,
+            volume: self.cfg.sound.volume.clamp(0.0, 1.0),
             rule_errors: self.rule_errors.clone(),
         })
     }
@@ -822,12 +872,6 @@ fn screen_event(d: &DayScreen, s: &ScreenSummary) -> Result<(Event, FixedOffset)
 }
 
 /// A failed quest into the report (its rules may still pay exp).
-fn failed(report: &mut SyncReport, out: engine::Outcome, view: rpg_core::quests::state::QuestView) {
-    report.xp += out.xp_gains.iter().map(|g| g.amount).sum::<u64>();
-    report.level_ups.extend(out.level_ups);
-    report.quests.push(QuestResult { name: view.name, tier: view.tier.as_str().to_string(), status: "failed", xp: 0, sound: None });
-}
-
 /// The last second of local day `date`.
 fn day_end(date: &str, offset_seconds: i32) -> Result<DateTime<Utc>> {
     let tz = FixedOffset::east_opt(offset_seconds).context("bad UTC offset")?;
@@ -1093,7 +1137,7 @@ mod tests {
         let game = Game::open(home.path()).unwrap();
         assert!(game.rule_errors.is_empty(), "{:?}", game.rule_errors);
         assert_eq!(game.rules.list.len(), STARTER_RULES.files().count());
-        assert!(game.rules.list.iter().all(|r| r.trigger.iter().all(|k| PHONE_KINDS.contains(k))));
+        assert!(game.rules.list.iter().all(|r| r.trigger.iter().all(|k| PHONE_KINDS.contains(k) || k.is_quest())));
     }
 
     #[test]
@@ -1117,6 +1161,9 @@ mod tests {
         assert_eq!(ach(&sheet, "forced_march").progress, Some(2));
         assert_eq!(ach(&sheet, "odometer").progress, Some(22_500));
         assert!(ach(&sheet, "ten_thousand_club").tiers[0].unlocked);
+        let ten = sheet.recent.iter().find(|u| u.name.starts_with("Ten Thousand Club")).unwrap();
+        assert_eq!(ten.title, "Ten Thousand Club", "a banner title drops the ladder tier");
+        assert!(!ten.text.is_empty());
     }
 
     #[test]
@@ -1337,13 +1384,20 @@ kept_one.toml	{}
         let page = game.quests_page(day("2026-11-30")).unwrap();
         assert_eq!(page.offer.as_ref().map(|o| o.quest_id.as_str()), Some("long_haul"));
 
-        game.accept_quest(at("2026-11-30T16:00:00Z")).unwrap();
+        // Mid-minute, as a real tap is: the deadline lands seconds off the end of the day.
+        game.accept_quest(at("2026-11-30T16:00:20.5Z")).unwrap();
         let page = game.quests_page(day("2026-11-30")).unwrap();
         assert!(page.offer.is_none());
         let active = page.active.expect("under way");
-        assert_eq!((active.steps[0].have, active.steps[0].need), (0, 1));
+        assert_eq!((active.steps[0].have, active.steps[0].need), (0, 15_000), "counted in steps, not milestones");
         assert!(active.live, "a step milestone completes it as it happens");
-        assert_eq!(active.deadline, "2026-12-01T17:00:00+00:00", "end of the 30th (UTC-8) plus nine hours");
+        assert!(active.deadline.starts_with("2026-12-01T17:00:"), "end of the 30th (UTC-8) plus nine hours: {}", active.deadline);
+
+        // A sync during the 30th: the step shows today's count so far.
+        let r = game.record_at(&steps("2026-11-30", &[("2026-11-29", 12_000), ("2026-11-30", 6_400)])).unwrap();
+        let a = r.active.expect("still under way");
+        assert_eq!((a.steps[0].have, a.steps[0].need), (6_400, 15_000));
+        assert_eq!(game.quests_page(day("2026-11-30")).unwrap().active.unwrap().steps[0].have, 6_400);
 
         // The first sync of Dec 1 records the 30th: 16k steps completes it.
         let r = game.record_at(&steps("2026-12-01", &[("2026-11-29", 12_000), ("2026-11-30", 16_000)])).unwrap();
@@ -1546,10 +1600,12 @@ kept_one.toml	{}
         // 22:00: used until 21:30, still on track.
         let r = game.record_with(&tonight(21.5), at("2026-12-01T06:00:00Z"), &mut || 1.0).unwrap();
         assert!(r.quests.is_empty());
+        assert_eq!(r.active.as_ref().map(|a| a.name.as_str()), Some("Early Night"), "the sync reports it for its notification");
         assert!(!game.quests_page(day("2026-11-30")).unwrap().active.expect("under way").live, "the night's record");
         // 23:00: used until 22:54, past 22:30. It fails now, not at 9 am.
         let r = game.record_with(&tonight(22.9), at("2026-12-01T07:00:00Z"), &mut || 1.0).unwrap();
         assert_eq!(r.quests, failed_quest("Early Night", "silver"));
+        assert!(r.active.is_none(), "a failed quest's notification goes");
         let page = game.quests_page(day("2026-11-30")).unwrap();
         assert_eq!((page.failed, page.active.is_none()), (1, true));
         assert_eq!(page.log[0].ts.as_deref(), Some("2026-12-01T07:00:00+00:00"));
@@ -1571,6 +1627,7 @@ kept_one.toml	{}
         assert!(game.record_with(&today(15), at("2026-11-30T20:00:00Z"), &mut || 1.0).unwrap().quests.is_empty());
         let r = game.record_with(&today(25), at("2026-11-30T22:00:00Z"), &mut || 1.0).unwrap();
         assert_eq!(r.quests, failed_quest("Scroll Detox", "silver"));
+        assert!(!r.unlocks.iter().any(|u| u.name == "Hold My Beer"), "six hours in isn't a blunder");
 
         // Unplugged, never seen over during the day: the day's record fails it when it lands,
         // and the same record may offer the next quest.
@@ -1585,6 +1642,20 @@ kept_one.toml	{}
         assert_eq!(r.quests, failed_quest("Unplugged", "gold"));
         assert_eq!(game.quests_page(day("2026-12-01")).unwrap().log[0].ts.as_deref(), Some("2026-12-01T07:59:59+00:00"), "at the day's end");
         assert_eq!(r.offer.map(|o| o.quest_id).as_deref(), Some("scroll_detox"));
+    }
+
+    #[test]
+    fn failing_a_quest_within_the_hour_is_hold_my_beer() {
+        let home = tempfile::tempdir().unwrap();
+        let game = Game::open(home.path()).unwrap();
+        let busy = DailyData { today: "2026-11-30".into(), screen: vec![screen("2026-11-29", 300, 40, 23.5, 60)], ..DailyData::default() };
+        assert_eq!(game.record_with(&busy, at("2026-11-30T09:00:00Z"), &mut lucky()).unwrap().offer.expect("offered").quest_id, "scroll_detox");
+        game.accept_quest(at("2026-11-30T16:00:00Z")).unwrap();
+        // Already over the scrolling limit at the first sync after accepting.
+        let over = DailyData { screen: vec![screen("2026-11-29", 300, 40, 23.5, 60), screen("2026-11-30", 60, 10, 12.0, 25)], ..busy };
+        let r = game.record_with(&over, at("2026-11-30T16:30:00Z"), &mut || 1.0).unwrap();
+        assert_eq!(r.quests, failed_quest("Scroll Detox", "silver"));
+        assert!(r.unlocks.iter().any(|u| u.name == "Hold My Beer"), "{:?}", r.unlocks);
     }
 
     #[test]

@@ -93,6 +93,8 @@ pub struct RawFilter {
     pub message_length: Option<RawRange>,
     pub open_sessions: Option<RawMin>,
     pub chain: Option<RawRange>,
+    /// Minutes from accepting a quest to finishing or failing it.
+    pub quest_minutes: Option<RawRange>,
     pub quest: Option<Vec<String>>,
     /// Matches when this inner filter does not (see `Filter::not`).
     pub not: Option<Box<RawFilter>>,
@@ -285,6 +287,7 @@ impl TryFrom<RawFilter> for Filter {
                 ("battery_min", r.battery_min),
                 ("charges", r.charges),
                 ("move_minutes", r.move_minutes),
+                ("quest_minutes", r.quest_minutes),
             ]
             .into_iter()
             .filter_map(|(k, r)| Some((k, r?)))
@@ -631,7 +634,7 @@ impl Filter {
         let has = |k: &str| self.phone.iter().any(|(p, _)| *p == k);
         let screen = has("screen_minutes") || has("unlocks") || has("first_use") || has("data_mb") || has("mobile_mb") || self.category_minutes.is_some();
         let sleep = has("sleep_minutes") || has("bedtime") || has("wake");
-        let checks: [(&str, bool, &[EventKind]); 25] = [
+        let checks: [(&str, bool, &[EventKind]); 26] = [
             ("message/hash/message_length", commit_only, &[Commit]),
             ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
@@ -657,6 +660,7 @@ impl Filter {
             ("sleep_minutes/bedtime/wake", sleep, &[SleepDaily]),
             ("chain", self.chain.is_some(), &[QuestCompleted]),
             ("quest", self.quest.is_some(), &[QuestCompleted, QuestFailed]),
+            ("quest_minutes", has("quest_minutes"), &[QuestCompleted, QuestFailed]),
         ];
         for (name, used, ok) in checks {
             if used {

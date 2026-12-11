@@ -12,8 +12,14 @@ import android.graphics.Typeface
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import org.json.JSONObject
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
 
-/** Notification channels: unlocks (the banner fallback) and the always-on service's own. */
+/** Notification channels: unlocks (the banner fallback), the active quest, and the always-on service's own. */
 object Notifications {
     /** Unlocks pop up over whatever is on screen (high importance), with the phone's sound... */
     const val UNLOCKS = "unlocks_popup"
@@ -22,6 +28,9 @@ object Notifications {
     const val SERVICE = "background"
     /** The quest offer notification (one offer at a time), replaced by the answer. */
     const val OFFER_ID = 3
+    /** The quest under way: ongoing and silent, kept up to date by every sync. */
+    const val QUEST = "active_quest"
+    const val QUEST_ID = 4
     /** Default-importance channels from earlier versions: an app can't raise a channel's
      *  importance, so they were replaced. */
     private val OLD = listOf("unlocks", "unlocks_quiet")
@@ -39,6 +48,11 @@ object Notifications {
             NotificationChannel(UNLOCKS_QUIET, "Achievement unlocks with rpg sounds", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Unlocks that play their rpg sound instead of the notification sound"
                 setSound(null, null)
+            },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(QUEST, "Active quest", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "The quest under way and its progress, until it's done or runs out"
             },
         )
         nm.createNotificationChannel(
@@ -175,6 +189,67 @@ object Notifications {
             NotificationManagerCompat.from(ctx).notify(OFFER_ID, n)
         } catch (e: SecurityException) {
             Log.w("rpg", "couldn't show the quest answer: ${e.message}")
+        }
+    }
+
+    /**
+     * The quest under way ([quest]: rpg-mobile's `ActiveQuest`) as an ongoing, silent
+     * notification with each step's progress, gone at its deadline; null removes it.
+     */
+    fun showQuest(ctx: Context, quest: JSONObject?) {
+        val nm = NotificationManagerCompat.from(ctx)
+        if (quest == null) {
+            nm.cancel(QUEST_ID)
+            return
+        }
+        if (!allowed(ctx)) return
+        ensureChannels(ctx)
+        val deadline = runCatching { OffsetDateTime.parse(quest.optString("deadline")) }.getOrNull()
+        val left = deadline?.let { it.toInstant().toEpochMilli() - System.currentTimeMillis() }
+        if (left != null && left <= 0) {
+            nm.cancel(QUEST_ID)
+            return
+        }
+        val steps = quest.optJSONArray("steps")
+        val lines = (0 until (steps?.length() ?: 0)).map { i ->
+            val s = steps!!.getJSONObject(i)
+            val need = s.optInt("need")
+            val have = s.optInt("have").coerceAtMost(need)
+            "${if (have >= need) "✓" else "·"} ${s.optString("label")}" + if (need > 1) "  %,d / %,d".format(have, need) else ""
+        }
+        val tier = quest.optString("tier")
+        val until = deadline?.atZoneSameInstant(ZoneId.systemDefault())
+            ?.format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).withLocale(Locale.getDefault()))
+        val reward = quest.optLong("reward")
+        val foot = listOfNotNull(
+            if (reward > 0) "+%,d exp".format(reward) else null,
+            until?.let { "open until $it" },
+        ).joinToString(" · ")
+        val b = NotificationCompat.Builder(ctx, QUEST)
+            .setSmallIcon(R.drawable.rpg_stat_icon)
+            .setColor(color(tier))
+            .setLargeIcon(badge(ctx, tier, "!"))
+            .setSubText("${tier.replaceFirstChar { it.uppercase() }} quest")
+            .setContentTitle(quest.optString("name"))
+            .setContentText(lines.firstOrNull() ?: foot)
+            .setStyle(NotificationCompat.BigTextStyle().bigText((lines + foot).filter { it.isNotEmpty() }.joinToString("\n")))
+            .setContentIntent(openApp(ctx))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+        // One step with a count: show it as a bar too.
+        if (steps?.length() == 1) {
+            val s = steps.getJSONObject(0)
+            val need = s.optInt("need")
+            if (need > 1) b.setProgress(need, s.optInt("have").coerceAtMost(need), false)
+        }
+        if (left != null) b.setTimeoutAfter(left)
+        try {
+            nm.notify(QUEST_ID, b.build())
+        } catch (e: SecurityException) {
+            Log.w("rpg", "couldn't show the active quest: ${e.message}")
         }
     }
 

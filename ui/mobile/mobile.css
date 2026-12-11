@@ -104,6 +104,11 @@ button.icon svg { width: 24px; height: 24px; display: block; fill: none; stroke:
 .setup, .offer-link { border-color: rgba(255, 200, 61, .35); }
 .offer-link { display: grid; gap: 2px; }
 .offer-link strong { font-family: var(--display); font-size: 22px; color: var(--gold); }
+.quest-link { display: grid; gap: 6px; color: inherit; text-decoration: none; }
+.quest-link-name { font-family: var(--display); font-size: 22px; line-height: 1.1; color: var(--tier, var(--gold)); }
+.quest-link .qsteps { margin: 0; padding: 0; list-style: none; }
+.quest-link .bar-fill { background: var(--tier, var(--gold)); }
+.quest-link-meta { font-size: 14px; }
 .empty-note { color: var(--dim); }
 .quiet { color: var(--faint); text-align: center; margin: 4px 8px 18px; }
 
@@ -201,6 +206,8 @@ select { appearance: none; -webkit-appearance: none; width: 100%; padding-right:
 .off { position: absolute; top: 12px; right: 12px; font-size: 12px; color: var(--faint); border: 1px solid var(--line); border-radius: 99px; padding: 0 8px; }
 
 .recent li { display: flex; justify-content: space-between; gap: 10px; padding: 10px 2px; border-bottom: 1px solid var(--line); }
+.recent li[role="button"] { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.recent li[role="button"]:active { background: var(--line); }
 .recent .when { color: var(--faint); font-size: 14px; white-space: nowrap; }
 .recent .empty, .qlog .empty { color: var(--faint); border: 0; }
 .footer { color: var(--faint); font-size: 13px; text-align: center; margin-top: 28px; }

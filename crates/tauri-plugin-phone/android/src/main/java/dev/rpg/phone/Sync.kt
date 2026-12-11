@@ -114,6 +114,7 @@ object Sync {
         val t2 = SystemClock.elapsedRealtime()
         if (report.has("error")) throw IllegalStateException(report.getString("error"))
         Prefs.setLastSync(ctx, wall, today.toString())
+        Notifications.showQuest(ctx, report.optJSONObject("active"))
         val banners = banners(report)
         Prefs.enqueue(ctx, banners)
         Log.i(

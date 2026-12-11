@@ -123,7 +123,13 @@ function renderSheet(s) {
   if (!s.recent.length) recent.append(el("li", "empty", "Nothing yet. Go for a walk."));
   for (const u of s.recent) {
     const li = el("li");
+    li.tabIndex = 0;
+    li.setAttribute("role", "button");
     li.append(el("span", "tc " + tierClass(u.tier), u.name), el("span", "when", ago(u.ts)));
+    // Replay the unlock's banner, sound and all.
+    const show = () => enqueue({ tier: u.tier, title: u.title, text: u.text, xp: u.xp, sound: u.sound, volume: s.volume });
+    li.addEventListener("click", show);
+    li.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), show()));
     recent.append(li);
   }
   const errs = s.rule_errors.length ? ` · ${s.rule_errors.length} file(s) failed to load` : "";
@@ -205,7 +211,7 @@ function stepList(ul, steps) {
       li.append(el("span", null, s));
     } else {
       const done = s.have >= s.need;
-      li.append(el("span", done ? "done" : null, s.label), el("span", "have" + (done ? " done" : ""), done ? "done" : `${s.have} / ${s.need}`));
+      li.append(el("span", done ? "done" : null, s.label), el("span", "have" + (done ? " done" : ""), done ? "done" : `${fmt(s.have)} / ${fmt(s.need)}`));
     }
     ul.append(li);
   }
@@ -218,6 +224,11 @@ function setTier(node, tier) {
 
 let questOffer = null;
 
+/** When a quest under way stays open until, e.g. "Sat 9:00 AM". */
+function questUntil(a) {
+  return new Date(a.deadline).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+}
+
 function renderQuestIndicators(q) {
   questOffer = q && q.enabled ? q.offer : null;
   $("quest-pill").hidden = !questOffer;
@@ -226,6 +237,25 @@ function renderQuestIndicators(q) {
   if (questOffer) {
     $("offer-link-tier").replaceChildren(tierLabel(questOffer.tier, `${questOffer.tier} quest`));
     $("offer-link-name").textContent = questOffer.name;
+  }
+
+  // The quest under way, with its progress, on the character screen.
+  const a = q && q.active;
+  const link = $("quest-link");
+  link.hidden = !a;
+  if (a) {
+    setTier(link, a.tier);
+    $("quest-link-tier").replaceChildren(tierLabel(a.tier, "Quest under way"));
+    $("quest-link-name").textContent = a.name;
+    stepList($("quest-link-steps"), a.steps);
+    // One counted step: a bar too, like today's steps.
+    const one = a.steps.length === 1 && a.steps[0].need > 1 ? a.steps[0] : null;
+    $("quest-link-bar").hidden = !one;
+    if (one) {
+      const pct = Math.min(100, (100 * one.have) / one.need);
+      requestAnimationFrame(() => ($("quest-link-fill").style.width = `${pct}%`));
+    }
+    $("quest-link-meta").textContent = `${a.reward ? `+${fmt(a.reward)} exp · ` : ""}open until ${questUntil(a)}`;
   }
 }
 
@@ -257,7 +287,7 @@ function renderQuests(q) {
     $("active-name").textContent = a.name;
     $("active-hint").textContent = a.hint || "";
     stepList($("active-steps"), a.steps);
-    const until = new Date(a.deadline).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+    const until = questUntil(a);
     $("active-meta").textContent = a.live
       ? `+${fmt(a.reward)} exp. Completes as soon as a sync sees it (open until ${until}).`
       : `+${fmt(a.reward)} exp. Today's record completes it once the day is over and synced (open until ${until}).`;

@@ -57,24 +57,43 @@ async fn connect_health(app: tauri::AppHandle) -> Result<Granted, String> {
 #[tauri::command]
 async fn sync(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<SyncReport, String> {
     let data = app.phone().daily_data(SYNC_DAYS).map_err(err)?;
-    let _engine = ENGINE.lock().map_err(err)?;
-    state.0.lock().map_err(err)?.record(&data, chrono::Utc::now()).map_err(err)
+    let report = {
+        let _engine = ENGINE.lock().map_err(err)?;
+        state.0.lock().map_err(err)?.record(&data, chrono::Utc::now()).map_err(err)?
+    };
+    show_quest(&app, report.active.as_ref());
+    Ok(report)
 }
 
+/// The active quest's ongoing notification follows what the app shows. Best effort: a
+/// notification failing to post never fails the command.
+fn show_quest(app: &tauri::AppHandle, active: Option<&quests::ActiveQuest>) {
+    let json = active.and_then(|a| serde_json::to_string(a).ok());
+    let _ = app.phone().show_quest(json.as_deref());
+}
+
+/// Async (off the main thread) so it can update the active quest's notification.
 #[tauri::command]
-fn quests(state: State<'_, AppState>) -> Result<QuestsPage, String> {
-    let _engine = ENGINE.lock().map_err(err)?;
-    state.0.lock().map_err(err)?.quests_page(today()).map_err(err)
+async fn quests(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<QuestsPage, String> {
+    let page = {
+        let _engine = ENGINE.lock().map_err(err)?;
+        state.0.lock().map_err(err)?.quests_page(today()).map_err(err)?
+    };
+    show_quest(&app, page.active.as_ref());
+    Ok(page)
 }
 
 /// Async (off the main thread) so it can drop the offer's notification.
 #[tauri::command]
 async fn accept_quest(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    {
+    let active = {
         let _engine = ENGINE.lock().map_err(err)?;
-        state.0.lock().map_err(err)?.accept_quest(chrono::Utc::now()).map_err(err)?;
-    }
+        let game = state.0.lock().map_err(err)?;
+        game.accept_quest(chrono::Utc::now()).map_err(err)?;
+        game.active_quest().map_err(err)?
+    };
     let _ = app.phone().cancel_offer();
+    show_quest(&app, active.as_ref());
     Ok(())
 }
 

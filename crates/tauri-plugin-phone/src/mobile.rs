@@ -42,6 +42,11 @@ struct HomeArgs<'a> {
 }
 
 #[derive(Serialize)]
+struct QuestArgs<'a> {
+    quest: Option<&'a str>,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DelayArgs<'a> {
     delay_seconds: u32,
@@ -194,6 +199,12 @@ impl<R: Runtime> Phone<R> {
     /// Removes the quest offer notification (the offer was answered in the app).
     pub fn cancel_offer(&self) -> Result<()> {
         let _: Empty = self.0.run_mobile_plugin("cancelOffer", ())?;
+        Ok(())
+    }
+    /// Shows the quest under way (`ActiveQuest` as JSON) in its ongoing notification, or
+    /// removes that notification when `quest` is `None`.
+    pub fn show_quest(&self, quest: Option<&str>) -> Result<()> {
+        let _: Empty = self.0.run_mobile_plugin("showQuest", QuestArgs { quest })?;
         Ok(())
     }
     /// Lets the player pick an audio file; returns a copy of it in the app's cache, or `None`

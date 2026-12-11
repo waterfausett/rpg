@@ -31,7 +31,8 @@ pub extern "system" fn Java_dev_rpg_phone_Native_recordDays<'l>(
 }
 
 /// The quest offer notification's buttons: `action` is `accept` or `pass`. Returns
-/// `{"ok": true, "broke": bool}` or `{"error": "..."}`. Never throws into the JVM.
+/// `{"ok": true, "broke": bool, "active": ActiveQuest | null}` or `{"error": "..."}`. Never
+/// throws into the JVM.
 #[no_mangle]
 pub extern "system" fn Java_dev_rpg_phone_Native_questAction<'l>(
     mut env: JNIEnv<'l>,
@@ -49,7 +50,7 @@ pub extern "system" fn Java_dev_rpg_phone_Native_questAction<'l>(
             "pass" => game.pass_quest()?,
             other => anyhow::bail!("unknown quest action `{other}`"),
         };
-        Ok(serde_json::json!({ "ok": true, "broke": broke }))
+        Ok(serde_json::json!({ "ok": true, "broke": broke, "active": game.active_quest()? }))
     })();
     let out = result.unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") })).to_string();
     match env.new_string(out) {

@@ -85,6 +85,9 @@ impl<R: Runtime> Phone<R> {
     pub fn cancel_offer(&self) -> Result<()> {
         Ok(())
     }
+    pub fn show_quest(&self, _quest: Option<&str>) -> Result<()> {
+        Ok(())
+    }
     pub fn pick_sound(&self) -> Result<Option<String>> {
         Err(Error::Unsupported)
     }

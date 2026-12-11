@@ -42,6 +42,7 @@ class QuestActionReceiver : BroadcastReceiver() {
                 }
                 Log.i("rpg", "quest $action from the notification: $r")
                 Notifications.questAnswered(ctx, title, text)
+                if (action == "accept" && !r.has("error")) Notifications.showQuest(ctx, r.optJSONObject("active"))
             } finally {
                 pending.finish()
             }
