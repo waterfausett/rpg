@@ -71,7 +71,7 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 - [ ] Ignore: the fuse running out exits normally and counts as a pass.
 - [ ] Pass: normal exit, counts as a pass.
 - [ ] Accept: the banner shrinks and fades toward the bottom-right, stays inside the window, and the quest starts.
-- [ ] Clicking the banner body does nothing (no title bar or border flashes on Windows), and hovering doesn't stop the fuse. Clicks on the transparent glow margin reach the window underneath, and the buttons are clickable.
+- [ ] Clicking the banner body does nothing (no title bar or border flashes on Windows, and the window you were in keeps focus), and hovering doesn't stop the fuse. Clicks on the transparent glow margin reach the window underneath, and the buttons are clickable.
 - [ ] An offer raised while an achievement banner shows comes next, ahead of other queued achievements.
 - [ ] Achievement, level-up, summary and notice banners look and behave as before (no goal, buttons or fuse; clicking dismisses).
 - [ ] With reduced motion, the banner fades in and out with no scale, flash or sweep; the fuse still shrinks, with no spark flicker or smoke.
