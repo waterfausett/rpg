@@ -51,6 +51,8 @@ The `Release` workflow checks that the tag matches the version, runs the tests, 
 
 The updater signing key is the `TAURI_SIGNING_PRIVATE_KEY` repo secret (no password). The maintainer keeps a copy at `~/.tauri/rpg-updater.key`, and the matching public key is in `tauri.conf.json`. If the key is lost, installed apps can't verify new releases, and everyone has to reinstall by hand once.
 
+When the Android app changed since the previous release tag (`crates/rpg-mobile`, `crates/tauri-plugin-phone`, `crates/rpg-core` or `ui/mobile`), the release also gets `rpg_<version>_android-arm64.apk`. It's signed with the upload key from three repo secrets: `ANDROID_KEYSTORE` (the `.jks` file, base64), `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` (used for both the store and the key). A tag fails without them. The maintainer keeps the keystore at `~/.tauri/rpg-android-upload.jks` (alias `upload`) and its password in `rpg-android-upload.password` next to it. Keep a copy of both: Android installs an update only when it's signed with the same key, so a new key means uninstalling the app (and losing its data) once. Locally, a release build is signed when `crates/rpg-mobile/gen/android/keystore.properties` (gitignored) has `storeFile`, `keyAlias` and `password`.
+
 ## Uninstall
 
 `rpg uninstall-hooks` (or tray **Uninstall hooks**) restores your previous `core.hooksPath` (or unsets it) and removes only rpg's entries from `settings.json`. Turn off **Start at login**, then delete the app. Your data stays until you delete the data dir. Always run `uninstall-hooks` **before** deleting the data dir: the global `core.hooksPath` points into it, and if that folder is gone git silently runs no hooks at all, in any repo.
