@@ -53,7 +53,7 @@ Unknown fields are a load error, so a typo is reported rather than silently igno
 | `commit` | git hook | `message`, `hash`, `branch`, `files` (`path`, `added`, `removed`), `lines_added`, `lines_removed`, `github_repo` |
 | `merge_conflict_resolved` | git hook | `hash`, `branch`, `files` (`path`), `file_count`, `github_repo` |
 | `push` | git hook | `branch`, `remote`, `github_repo` |
-| `pr_opened` | GitHub | `number`, `title`, `url`, `additions`, `deletions`, `created_at`, `files` (`path`, `added`, `removed`; left out when the PR changes more than 100 files) |
+| `pr_opened` | GitHub | `number`, `title`, `url`, `additions`, `deletions`, `created_at`, `head_branch`, `head_repo` (the repo the branch lives in, a fork's for a PR from a fork), `state` (`OPEN`, `MERGED` or `CLOSED` when the app first saw the event; events from before 0.18.5 have none of these three), `files` (`path`, `added`, `removed`; left out when the PR changes more than 100 files) |
 | `pr_merged` | GitHub | as `pr_opened`, plus `merged_at` |
 | `review_submitted` | GitHub | `url` (of the PR) |
 | `claude_session_start` | Claude Code hook | `session_id`, `source` (`startup`, `resume`, `clear` or `compact`), `open_sessions` |

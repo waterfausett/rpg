@@ -8,6 +8,7 @@ use crate::config::{Config, QuestsConfig};
 use crate::engine::{apply_rules, in_tx, Outcome, XpGain};
 use crate::event::{Event, EventKind, Source};
 use crate::filters::{Filter, RawFilter};
+use crate::github;
 use crate::records;
 use crate::rules::{Flavor, Rules, Tier};
 use crate::store::{NewQuest, QuestRow, Store};
@@ -240,6 +241,18 @@ pub fn offer_for(
     let completable = |q: &QuestDef| {
         !q.has_github_step() || (cfg.github.enabled && (!matches!(q.same, Some(Same::Repo | Same::Branch)) || knows_github_repo))
     };
+    // `unless_open_pr`: the trigger's GitHub repo and branch already have an open PR, as the
+    // latest poll saw it. A trigger without both, or no poll yet, blocks nothing.
+    let mut open_heads = None;
+    let mut has_open_pr = || -> Result<bool> {
+        let (Some(repo), Some(branch)) = (ev.data["github_repo"].as_str().filter(|g| !g.is_empty()), ev.data["branch"].as_str()) else {
+            return Ok(false);
+        };
+        if open_heads.is_none() {
+            open_heads = Some(github::parse_open_heads(store.meta_get(github::OPEN_PRS_KEY)?.as_deref()));
+        }
+        Ok(open_heads.iter().flatten().any(|h| h.is(repo, branch)))
+    };
     // Every candidate rolls its own `chance`, so file order doesn't matter; when several hit,
     // one more roll picks among them.
     let mut hits = Vec::new();
@@ -248,6 +261,9 @@ pub fn offer_for(
             if now < last + Duration::hours(def.cooldown_hours as i64) {
                 continue;
             }
+        }
+        if def.unless_open_pr && has_open_pr()? {
+            continue;
         }
         if roll() < def.chance {
             hits.push(def);
@@ -620,6 +636,76 @@ enabled = false
         // Quests without a GitHub step still offer with GitHub off.
         let store = Store::open_in_memory().unwrap();
         assert!(offer_for(&store, &[q(HOT_STREAK)], &off, &local, t0(), tz(), &mut zero()).unwrap().is_some());
+    }
+
+    /// A store whose latest poll saw open PRs with these heads (`[]` writes an empty list).
+    fn store_with_open_prs(heads: Value) -> Store {
+        let store = Store::open_in_memory().unwrap();
+        store.meta_set(github::OPEN_PRS_KEY, &heads.to_string()).unwrap();
+        store
+    }
+
+    fn commit_on(branch: &str) -> Event {
+        ev(EventKind::Commit, "C:/w", mins(0), json!({"github_repo": "Octo/Widget", "branch": branch}))
+    }
+
+    fn offers(store: &Store, def: &QuestDef, e: &Event) -> bool {
+        offer_for(store, std::slice::from_ref(def), &Config::default(), e, t0(), tz(), &mut zero()).unwrap().is_some()
+    }
+
+    #[test]
+    fn ship_it_skips_a_branch_with_an_open_pr() {
+        let ship = q(SHIP_IT);
+        assert!(ship.unless_open_pr);
+        let open = json!([{"repo": "octo/widget", "branch": "feat/x"}]);
+        assert!(!offers(&store_with_open_prs(open.clone()), &ship, &commit_on("feat/x")), "open PR on this branch");
+        // A fork's PR: the branch lives in the clone's repo, the PR in upstream.
+        let fork = json!([{"repo": "upstream/widget", "head_repo": "octo/widget", "branch": "feat/x"}]);
+        assert!(!offers(&store_with_open_prs(fork), &ship, &commit_on("feat/x")), "open PR from this fork");
+        // Other branches and repos are unaffected.
+        assert!(offers(&store_with_open_prs(open.clone()), &ship, &commit_on("feat/y")));
+        let other = ev(EventKind::Commit, "C:/o", mins(0), json!({"github_repo": "octo/other", "branch": "feat/x"}));
+        assert!(offers(&store_with_open_prs(open.clone()), &ship, &other));
+        // Quests without the field ignore open PRs.
+        let mut plain = q(SHIP_IT);
+        plain.unless_open_pr = false;
+        assert!(offers(&store_with_open_prs(open), &plain, &commit_on("feat/x")));
+    }
+
+    #[test]
+    fn ship_it_still_offers_without_an_open_pr() {
+        let ship = q(SHIP_IT);
+        // No PR at all, and no poll yet.
+        assert!(offers(&store_with_open_prs(json!([])), &ship, &commit_on("feat/x")));
+        assert!(offers(&Store::open_in_memory().unwrap(), &ship, &commit_on("feat/x")));
+        // Merged or closed PRs on the branch are left out of the poll's open list (see
+        // `github::open_heads`), so the stored list holds only other branches' PRs.
+        let v: Value = serde_json::from_str(include_str!("../../tests/fixtures/github_viewer.json")).unwrap();
+        let heads = github::open_heads(&github::parse(&v, false).unwrap());
+        let store = store_with_open_prs(serde_json::to_value(&heads).unwrap());
+        let merged = ev(EventKind::Commit, "C:/w", mins(0), json!({"github_repo": "octo/widgets", "branch": "feat/widget"}));
+        assert!(offers(&store, &ship, &merged), "only a merged PR on this branch");
+        let open = ev(EventKind::Commit, "C:/g", mins(0), json!({"github_repo": "octo/gadgets", "branch": "wip/gadget"}));
+        assert!(!offers(&store_with_open_prs(serde_json::to_value(&heads).unwrap()), &ship, &open), "fixture's open PR");
+    }
+
+    #[test]
+    fn old_or_bad_open_pr_data_blocks_nothing() {
+        let ship = q(SHIP_IT);
+        // Unreadable meta (an older or broken value) is treated as no open PRs.
+        let store = Store::open_in_memory().unwrap();
+        store.meta_set(github::OPEN_PRS_KEY, "garbage").unwrap();
+        assert!(offers(&store, &ship, &commit_on("feat/x")));
+        // Stored PR events from older builds carry no head branch or state: they don't block,
+        // and they still credit the quest's PR step.
+        let store = Store::open_in_memory().unwrap();
+        let rules = Rules::default();
+        run(&store, &rules, &ev(EventKind::PrOpened, "octo/widget", mins(-3), json!({"url": "old"})));
+        let v = start(&store, &ship, &commit_on("feat/x"));
+        assert_eq!(v.status, QuestStatus::Active);
+        run(&store, &rules, &ev(EventKind::Push, "C:/w", mins(1), json!({"github_repo": "Octo/Widget"})));
+        let o = run(&store, &rules, &ev(EventKind::PrOpened, "octo/widget", mins(2), json!({"url": "new"})));
+        assert_eq!(o.quest.expect("credited").status, QuestStatus::Completed);
     }
 
     #[test]
