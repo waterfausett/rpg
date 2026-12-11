@@ -704,6 +704,10 @@ fn poll_github(state: &AppState, tx: &Sender<Msg>) -> Result<usize> {
     for ev in &events {
         inbox::write_event(&state.paths.inbox(), ev)?;
     }
+    // Stored PR events never change after their first poll, so which PRs are still open is
+    // kept apart: this poll's list replaces the last one (quests with `unless_open_pr`).
+    let open = serde_json::to_string(&github::open_heads(&events))?;
+    let _ = tx.send(Msg::SetMeta(github::OPEN_PRS_KEY, open));
     if backfill {
         let _ = tx.send(Msg::SetMeta(BACKFILL_KEY, chrono::Utc::now().to_rfc3339()));
     }
