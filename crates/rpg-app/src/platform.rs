@@ -124,13 +124,24 @@ unsafe extern "system" fn keep_tool_window(
     _data: usize,
 ) -> windows_sys::Win32::Foundation::LRESULT {
     use windows_sys::Win32::UI::Shell::DefSubclassProc;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, STYLESTRUCT, WM_STYLECHANGING};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, STYLESTRUCT, WM_NCACTIVATE, WM_NCPAINT, WM_STYLECHANGING,
+    };
     if msg == WM_STYLECHANGING && wparam as i32 == GWL_EXSTYLE {
         // SAFETY: for WM_STYLECHANGING, lparam points to the STYLESTRUCT being applied.
         let s = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
         s.styleNew = tool_window_style(s.styleNew);
     }
-    // SAFETY: passes the message on unchanged to the next window proc.
+    // tao keeps WS_CAPTION on undecorated windows and hides the frame only by sizing the client
+    // area over it (WM_NCCALCSIZE). The default handlers of these two still paint a caption and
+    // border straight onto the window, flashing a classic title bar over a clicked overlay. An
+    // overlay has no non-client area: skip the paint, and let WM_NCACTIVATE through to tao (it
+    // tracks focus there) with lparam -1, which tells DefWindowProc not to repaint the frame.
+    if msg == WM_NCPAINT {
+        return 0;
+    }
+    let lparam = if msg == WM_NCACTIVATE { -1 } else { lparam };
+    // SAFETY: passes the message on to the next window proc.
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
