@@ -174,14 +174,23 @@ jobs:
             echo "password=$ANDROID_KEY_PASSWORD"
           } > crates/rpg-mobile/gen/android/keystore.properties
 
+      # On Android, Tauri takes the version (versionName, and versionCode as
+      # major*1000000 + minor*1000 + patch) only from a `version` in its config, not from
+      # Cargo.toml, so hand it the workspace version. Without it every APK is 1.0, code 1.
       - name: Build APK
         working-directory: crates/rpg-mobile
-        run: cargo tauri android build --apk --target aarch64
+        run: |
+          set -euo pipefail
+          v=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rpg-mobile") | .version')
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          jq -n --arg v "$v" '{version: $v}' > "$RUNNER_TEMP/version.json"
+          cargo tauri android build --apk --target aarch64 --config "$RUNNER_TEMP/version.json"
+          cat gen/android/app/tauri.properties
 
       - name: Collect APK
         run: |
           set -euo pipefail
-          v=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rpg-mobile") | .version')
+          v=$VERSION
           apks=$(find crates/rpg-mobile/gen/android/app/build/outputs/apk -name '*-release*.apk')
           [ "$(echo "$apks" | wc -l)" = 1 ] && [ -n "$apks" ] || { echo "::error::expected one APK, got: $apks"; exit 1; }
           mkdir dist
