@@ -84,6 +84,7 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 - [ ] With the card open, an exp toast or a banner appearing leaves it open (the new window doesn't take focus).
 - [ ] Click the pill open and shut twice quickly: it ends closed, and clicks just above it pass through again.
 - [ ] The first time the card opens, the pill's bottom-right corner stays put (no one-frame jump up or left).
+- [ ] Windows: open and close the card several times: no flicker either way (the pill never blinks out or jumps for a frame), and clicks just above the closed pill still reach the window underneath.
 - [ ] A quest that ends or is replaced with the card open: the card closes, the pill fades, and nothing catches clicks afterwards.
 - [ ] On a 150% display: the pill sits 16px from the work area's corner and nothing is cut off.
 - [ ] Clicking anywhere else (the desktop or another app) collapses the card, and the terminal gets keyboard focus back after you click into it.
@@ -124,5 +125,6 @@ Do the sections above on a Mac too (taskbar and Alt+Tab mean the Dock and Cmd-Ta
 - [ ] A commit in a work repo with its own `.git/hooks/*` (and in one that uses husky or a local `core.hooksPath`) behaves exactly as without rpg, apart from the pop-up.
 - [ ] With `gh` signed in to the work account, a poll shows up in `rpg.log` and PRs and reviews from the work org count.
 - [ ] Overlays show on every Space, over a full-screen app, and stay put in Mission Control; Cmd-` never lands on them.
-- [ ] Clicking a banner to dismiss it: does the terminal keep focus? (Expected no until [#64](https://github.com/waterfausett/rpg/issues/64).) Also the quest pill checks in #64.
+- [ ] Clicking a banner or toast leaves the terminal focused (#64). The log has no "could not make non-activating" line.
+- [ ] Quest pill: opening its card focuses it (you can type in it), a toast or banner showing while it's open doesn't close it, and clicking elsewhere closes it.
 - [ ] **Check for updates** against a newer release installs it in place and relaunches, with hooks still working.

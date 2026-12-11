@@ -1,10 +1,39 @@
 # rpg
 
-Your commits finally get the recognition they deserve. **rpg** is a small tray app that turns dev work into an RPG: XP and levels for commits, pushes, PRs, reviews and Claude Code sessions, plus *Dungeon Crawler Carl*-style achievements with a gold banner, a sound byte and a snarky announcement. It runs entirely on your machine, with a character-sheet page on localhost.
+**Your commits finally get the recognition they deserve.**
+
+rpg is a small tray app that turns everyday dev work into an RPG. Commits, pushes, pull requests, reviews and Claude Code sessions earn exp. You level up, your skills level up, and now and then the system notices something you did and announces it, loudly, with a banner in the achievement's tier colors, a sound byte and a snarky line in the spirit of *Dungeon Crawler Carl*.
+
+![An achievement banner and exp pop-ups over the character sheet](docs/images/hero.png)
+
+## What you get
+
+- **Exp and levels.** Every commit, push, PR, review and Claude session is worth exp. A `+10 exp · commit` pop-up slides in bottom-right, and your character levels up on a steepening curve.
+- **Achievements.** 70-odd starters, from bronze to celestial, and most are hidden (`???`) until you earn them: *Night Shift* (a commit between midnight and four), *Self-Inflicted* (a push straight to main), *The Leviathan* (a PR over a thousand lines), *Archaeologist* (touch a file nobody has touched in five years). The unlock text can be rewritten on the spot by Claude, so the snark is about what you actually did.
+- **Skills.** *Rust Lv 7*, *YAML Wrangling Lv 2*, *Claude Whispering Lv 3*. Skills track where your time goes, by file type, repo or kind of work.
+- **Quests.** Sometimes something you just did raises a timed challenge, like *Land the Plane: get that PR merged within two hours*. Accept it, beat the clock and build a chain multiplier.
+- **A character sheet.** A local web page with your level, stats, skills, achievement case, quest log and full event history.
+- **Make it yours.** Achievements, skills and quests are small TOML files that reload as you save them, and every banner can play your own sounds.
+
+<table>
+  <tr>
+    <td><img src="docs/images/character-sheet.png" alt="Character sheet: level, stats, skills and recent activity"></td>
+    <td><img src="docs/images/achievements.png" alt="Achievements tab: unlocked cards with flavor text, locked ones as ???"></td>
+  </tr>
+</table>
+
+## How it works
+
+rpg installs pass-through git hooks and two Claude Code hooks (`SessionStart` and `SessionEnd`), and it polls GitHub through your own `gh` CLI for PRs and reviews. Each hook records an event and exits right away, so git stays fast and a hook never fails a git command. The tray app turns events into exp, checks them against the rules, and shows the pop-ups and banners.
+
+Everything stays on your machine. The character sheet is served on `127.0.0.1` only, and the one optional outside call is the short flavor-text request to Claude, which never sends code or diffs (see [Privacy](#privacy)).
+
+Runs on Windows. macOS builds exist but are untested ([#4](../../issues/4)). To get going, see [Install and first run](#install-and-first-run).
+
+## Build
 
 Design: [`docs/superpowers/specs/2026-11-23-xp-achievements-design.md`](docs/superpowers/specs/2026-11-23-xp-achievements-design.md). On-screen checks to do by hand: [`docs/manual-checklist.md`](docs/manual-checklist.md).
 
-## Build
 
 Requirements: Rust, `cargo install tauri-cli`, and (Windows) WebView2. Optional: `gh` (GitHub events) and `claude` (flavor text).
 
@@ -23,7 +52,7 @@ Output: `target/release/rpg-app.exe` plus installers in `target/release/bundle/{
    - **macOS** (untested, [#4](../../issues/4)): `rpg_<version>_universal.dmg`, for Apple Silicon and Intel. Drag `rpg` into **Applications**. The app is not signed with an Apple Developer ID or notarized, so macOS blocks the first launch. Clear the download quarantine **before** launching it:
 
      ```
-     xattr -dr com.apple.quarantine /Applications/rpg.app
+     xattr -r -d com.apple.quarantine /Applications/rpg.app
      ```
 
      (Or try to open it once, then **System Settings → Privacy & Security → Open Anyway**.) Launch it from **Applications**, not from the disk image or Downloads: a quarantined app runs from a temporary copy at a random path, and hooks installed from there stop working once that copy is gone. The app lives in the menu bar, not the Dock. On a MacBook with a notch, a crowded menu bar hides icons behind it without telling you: if there's no rpg icon, quit some menu bar apps or use a menu bar manager to reveal it.
@@ -32,7 +61,7 @@ Output: `target/release/rpg-app.exe` plus installers in `target/release/bundle/{
    - `rpg install-hooks` (hooks then call `rpg.exe` instead of the app)
 
    This sets a global git `core.hooksPath` to rpg's shim folder and adds `SessionStart`/`SessionEnd` entries to `~/.claude/settings.json` (a backup is written next to it as `settings.json.rpg-backup`, and your other settings are kept). Every standard git hook except `reference-transaction` and `post-index-change` (see Known limitations) gets a pass-through shim, so a repo's own `.git/hooks/*` keep working.
-3. Commit something. A `+10 exp · commit` pop-up appears bottom-right; unlocks show a gold banner top-center. To write your own achievements, see the [rule format reference](docs/rules.md).
+3. Commit something. A `+10 exp · commit` pop-up appears bottom-right; unlocks show a banner top-center, colored by tier. To write your own achievements, see the [rule format reference](docs/rules.md).
 
 Tray menu: Open character sheet, Settings…, Mute sounds, Do not disturb, Quests, Start at login, Open rules folder, Install hooks, Uninstall hooks, Check for updates, Quit. **Start at login** (off by default) adds rpg to your login items (Windows: the `rpg` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, which Task Manager's Startup apps tab also shows); the check mark reads that setting back, so turning it off in Task Manager unchecks it. Only one app instance runs at a time. Hooks never fail a git command; errors go to `rpg.log`.
 
@@ -314,5 +343,5 @@ Debug builds add testing aids: an **Add test steps** button that writes a week o
 - Repo-local `reference-transaction` and `post-index-change` hooks do not run while rpg is installed (no shim for those two names, to keep git fast) ([#7](../../issues/7)).
 - A push is counted when `pre-push` runs, before the push is known to have succeeded.
 - Merge conflicts count only when a `git merge` (or a merging `git pull`) stops on them and you commit the result. Conflicts during a rebase, cherry-pick, revert or `git stash pop` don't count yet ([#44](../../issues/44)).
-- macOS builds are untested on a real Mac, and unsigned (ad-hoc signed, not notarized) ([#4](../../issues/4)). Clicking a banner there takes focus from the active app ([#64](../../issues/64)).
+- macOS builds are untested on a real Mac, and unsigned (ad-hoc signed, not notarized) ([#4](../../issues/4)).
 - The installed hooks point at the exact app (or `rpg` CLI) binary path they were installed from. If you move or reinstall the app somewhere else, run **Install hooks** again.

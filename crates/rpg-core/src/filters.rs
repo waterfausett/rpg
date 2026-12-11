@@ -90,6 +90,7 @@ pub struct RawFilter {
     pub move_minutes: Option<RawRange>,
     /// Ways of moving (`walking`, `running`, `cycling`, `driving`), globs.
     pub motion: Option<Vec<String>>,
+    pub resumed: Option<bool>,
     pub message_length: Option<RawRange>,
     pub open_sessions: Option<RawMin>,
     pub chain: Option<RawRange>,
@@ -125,6 +126,7 @@ pub struct Filter {
     /// Phone-day number fields (`screen_minutes`, `calls`, ...): `(data key, range)`.
     phone: Vec<(&'static str, RawRange)>,
     category_minutes: Option<BTreeMap<String, RawRange>>,
+    resumed: Option<bool>,
     message_length: Option<RawRange>,
     open_sessions: Option<u64>,
     chain: Option<RawRange>,
@@ -296,6 +298,7 @@ impl TryFrom<RawFilter> for Filter {
                 Some(m) if m.is_empty() => return Err("`category_minutes` is empty (leave it out to match everything)".into()),
                 m => m,
             },
+            resumed: r.resumed,
             message_length: r.message_length,
             open_sessions: r.open_sessions.map(|o| o.min),
             chain: r.chain,
@@ -355,6 +358,7 @@ impl Filter {
             steps,
             phone,
             category_minutes,
+            resumed,
             message_length,
             open_sessions,
             chain,
@@ -386,6 +390,7 @@ impl Filter {
             && steps.is_none()
             && phone.is_empty()
             && category_minutes.is_none()
+            && resumed.is_none()
             && message_length.is_none()
             && open_sessions.is_none()
             && chain.is_none()
@@ -428,6 +433,7 @@ impl Filter {
             && (self.steps.is_none() || num("steps"))
             && self.phone.iter().all(|(k, _)| num(k))
             && (self.category_minutes.is_none() || data["categories"].is_object())
+            && (self.resumed.is_none() || data["resumed"].is_boolean())
             && (self.chain.is_none() || num("chain"))
             && (self.quest.is_none() || text("quest_id"))
             && (self.workout.is_none() || text("workout"))
@@ -550,6 +556,11 @@ impl Filter {
                 return false;
             }
         }
+        if let Some(want) = self.resumed {
+            if data["resumed"].as_bool() != Some(want) {
+                return false;
+            }
+        }
         if let Some(r) = &self.chain {
             if !data["chain"].as_f64().is_some_and(|v| in_range(r, v)) {
                 return false;
@@ -634,12 +645,13 @@ impl Filter {
         let has = |k: &str| self.phone.iter().any(|(p, _)| *p == k);
         let screen = has("screen_minutes") || has("unlocks") || has("first_use") || has("data_mb") || has("mobile_mb") || self.category_minutes.is_some();
         let sleep = has("sleep_minutes") || has("bedtime") || has("wake");
-        let checks: [(&str, bool, &[EventKind]); 26] = [
+        let checks: [(&str, bool, &[EventKind]); 27] = [
             ("message/hash/message_length", commit_only, &[Commit]),
             ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
             ("pr_open_minutes", self.pr_open_minutes.is_some(), &[PrMerged]),
             ("session_minutes", self.session_minutes.is_some(), &[ClaudeSessionEnd]),
+            ("resumed", self.resumed.is_some(), &[ClaudeSessionEnd]),
             ("open_sessions", self.open_sessions.is_some(), &[ClaudeSessionStart]),
             ("steps", self.steps.is_some(), &[StepsDaily, StepsReached]),
             ("screen_minutes/unlocks/first_use/data_mb/mobile_mb/category_minutes", screen, &[ScreenDaily]),
@@ -765,6 +777,16 @@ mod tests {
         );
         assert!(filt("pr_open_minutes = {max = 10}").matches(&e, utc()));
         assert!(!filt("pr_open_minutes = {min = 10}").matches(&e, utc()));
+    }
+
+    #[test]
+    fn resumed_flag() {
+        let e = |v: Value| ev(EventKind::ClaudeSessionEnd, "2026-01-05T10:00:00Z", v);
+        assert!(filt("resumed = false").matches(&e(json!({"resumed": false})), utc()));
+        assert!(!filt("resumed = false").matches(&e(json!({"resumed": true})), utc()));
+        assert!(filt("resumed = true").matches(&e(json!({"resumed": true})), utc()));
+        assert!(!filt("resumed = false").matches(&e(json!({})), utc()));
+        assert!(filt("resumed = true").kinds_ok(&[EventKind::ClaudeSessionStart]).is_err());
     }
 
     #[test]

@@ -360,6 +360,18 @@ impl Store {
             .optional()?)
     }
 
+    /// Every session-start event whose `data.session_id` matches, oldest first. A session has
+    /// one start per launch: resuming or compacting it fires the hook again with the same id.
+    pub fn session_starts(&self, session_id: &str) -> Result<Vec<Event>> {
+        let sql = format!(
+            "SELECT {EVENT_COLS} FROM events e WHERE e.kind=?1 AND json_extract(e.data, '$.session_id')=?2 ORDER BY e.ts ASC, e.id ASC"
+        );
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![EventKind::ClaudeSessionStart.as_str(), session_id], event_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Events of the given kinds with `ts >= since`, oldest first (`ts ASC, id ASC`), backfill
     /// included. An empty `kinds` slice yields no events.
     pub fn events_of(&self, kinds: &[EventKind], since: Option<DateTime<Utc>>) -> Result<Vec<Event>> {

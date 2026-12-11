@@ -15,22 +15,38 @@ pub fn configure_app(app: &mut tauri::App) {
 /// or focusable change (dropping the tool-window bit and adding the app-window bit), so a
 /// subclass fixes up each such change as it happens.
 /// macOS: `focusable(false)` already stops it becoming key or main (tao), so showing it
-/// doesn't take focus; here it is also put on every Space and over full-screen apps, and
-/// kept out of Cmd-` window cycling. Clicking it still activates the app (#64).
+/// doesn't take focus. A click would still activate the app, so the window is marked to
+/// prevent activation, as a non-activating `NSPanel` is (#64): AppKit's private
+/// `_setPreventsActivation:`, which `NSPanel` calls for its non-activating style mask. This
+/// keeps tao's own window class (swapping it for an `NSPanel` subclass would break its
+/// instance variables). Explicit activation still works, so the quest card can take focus.
+/// The window is also put on every Space and over full-screen apps, and kept out of Cmd-`
+/// window cycling.
 #[allow(unused_variables)]
 pub fn make_non_activating(window: &tauri::WebviewWindow) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     {
+        use objc2::{sel, ClassType};
+        use objc2_app_kit::NSWindow;
+        let prevents = sel!(_setPreventsActivation:);
+        let can_prevent = NSWindow::class().responds_to(prevents);
         let win = window.clone();
         window.run_on_main_thread(move || {
-            use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior as B};
+            use objc2_app_kit::NSWindowCollectionBehavior as B;
             let Ok(ptr) = win.ns_window() else { return };
             // SAFETY: `ptr` is the live NSWindow behind `win`, used on the main thread.
             let ns: &NSWindow = unsafe { &*ptr.cast::<NSWindow>() };
             ns.setCollectionBehavior(
                 ns.collectionBehavior() | B::CanJoinAllSpaces | B::Stationary | B::FullScreenAuxiliary | B::IgnoresCycle,
             );
+            if can_prevent {
+                // SAFETY: NSWindow responds to this selector (checked above); it takes one BOOL.
+                unsafe { objc2::msg_send![ns, _setPreventsActivation: true] }
+            }
         })?;
+        if !can_prevent {
+            anyhow::bail!("this macOS has no _setPreventsActivation:, so clicking the window activates the app");
+        }
     }
     #[cfg(windows)]
     {
@@ -124,11 +140,23 @@ unsafe extern "system" fn keep_tool_window(
     _data: usize,
 ) -> windows_sys::Win32::Foundation::LRESULT {
     use windows_sys::Win32::UI::Shell::DefSubclassProc;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, STYLESTRUCT, WM_STYLECHANGING};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, STYLESTRUCT, WM_NCACTIVATE, WM_NCPAINT, WM_STYLECHANGING};
     if msg == WM_STYLECHANGING && wparam as i32 == GWL_EXSTYLE {
         // SAFETY: for WM_STYLECHANGING, lparam points to the STYLESTRUCT being applied.
         let s = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
         s.styleNew = tool_window_style(s.styleNew);
+    }
+    // An overlay has no frame: tao keeps WS_CAPTION on undecorated windows and gives the whole
+    // window to the client in WM_NCCALCSIZE. DWM draws nothing there, but once a window has a
+    // region (the pill, `clip_to_bottom_right`) DWM leaves the frame to the window, and
+    // DefWindowProc then paints a classic title bar over the page on every focus change.
+    if msg == WM_NCPAINT {
+        return 0;
+    }
+    if msg == WM_NCACTIVATE {
+        // lparam -1: DefWindowProc updates the active state without repainting the frame.
+        // SAFETY: passes the message on, with the documented no-repaint lparam.
+        return unsafe { DefSubclassProc(hwnd, msg, wparam, -1) };
     }
     // SAFETY: passes the message on unchanged to the next window proc.
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
@@ -140,8 +168,17 @@ unsafe extern "system" fn keep_tool_window(
 pub fn set_bounds(window: &tauri::WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> anyhow::Result<()> {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
         let hwnd = window.hwnd()?.0 as windows_sys::Win32::Foundation::HWND;
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: a plain read into a local out-param; a failed call leaves `r` zeroed.
+        let same = unsafe { GetWindowRect(hwnd, &mut r) } != 0
+            && (r.left, r.top, r.right - r.left, r.bottom - r.top) == (x, y, w as i32, h as i32);
+        if same {
+            // Already there: a no-op resize could still have the webview redraw.
+            return Ok(());
+        }
         // SAFETY: `hwnd` is the live handle Tauri gave us; SetWindowPos only reads its arguments.
         let ok = unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w as i32, h as i32, SWP_NOZORDER | SWP_NOACTIVATE) };
         if ok == 0 {
@@ -152,6 +189,38 @@ pub fn set_bounds(window: &tauri::WebviewWindow, x: i32, y: i32, w: u32, h: u32)
     {
         window.set_size(tauri::PhysicalSize::new(w, h))?;
         window.set_position(tauri::PhysicalPosition::new(x, y))?;
+    }
+    Ok(())
+}
+
+/// Clip `window` to a `w` x `h` (physical pixels) rectangle in its bottom-right corner: it
+/// neither draws nor catches the mouse outside it. Windows only: changing the region redraws
+/// nothing, where resizing a WebView2 window shows a stale frame. Elsewhere a no-op.
+#[allow(unused_variables)]
+pub fn clip_to_bottom_right(window: &tauri::WebviewWindow, w: u32, h: u32) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let hwnd = window.hwnd()?.0 as windows_sys::Win32::Foundation::HWND;
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: a plain read into a local out-param, checked.
+        if unsafe { GetWindowRect(hwnd, &mut r) } == 0 {
+            anyhow::bail!("GetWindowRect failed");
+        }
+        let (ww, wh) = (r.right - r.left, r.bottom - r.top);
+        // SAFETY: a new region we own until SetWindowRgn takes it; on failure we free it.
+        unsafe {
+            let rgn = CreateRectRgn((ww - w as i32).max(0), (wh - h as i32).max(0), ww, wh);
+            if rgn.is_null() {
+                anyhow::bail!("CreateRectRgn failed");
+            }
+            if SetWindowRgn(hwnd, rgn, 1) == 0 {
+                DeleteObject(rgn);
+                anyhow::bail!("SetWindowRgn failed");
+            }
+        }
     }
     Ok(())
 }

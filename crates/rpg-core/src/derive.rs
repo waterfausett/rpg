@@ -16,11 +16,25 @@ pub fn derive(store: &Store, ev: &mut Event) -> Result<()> {
     match ev.kind {
         EventKind::ClaudeSessionEnd => {
             let Some(sid) = session_id(ev).map(str::to_string) else { return Ok(()) };
-            if let Some(start) = store.find_session_start(&sid)? {
-                let minutes = (ev.ts - start.ts).num_milliseconds() as f64 / 60_000.0;
-                if let Some(obj) = ev.data.as_object_mut() {
-                    obj.insert("session_minutes".into(), serde_json::json!(minutes));
-                }
+            let starts: Vec<Event> = store.session_starts(&sid)?.into_iter().filter(|s| s.ts <= ev.ts).collect();
+            if starts.is_empty() {
+                return Ok(());
+            }
+            let source = |s: &Event| s.data.get("source").and_then(|v| v.as_str()).map(str::to_string);
+            // The clock runs from the latest launch: a resume restarts it, a compaction doesn't.
+            let clock = starts
+                .iter()
+                .rev()
+                .find(|s| source(s).as_deref() != Some("compact"))
+                .unwrap_or(&starts[0]);
+            let minutes = (ev.ts - clock.ts).num_milliseconds() as f64 / 60_000.0;
+            // Starts stored before `source` was recorded can't say why they fired; more than
+            // one of them is taken as a resume.
+            let resumed = starts.iter().any(|s| source(s).as_deref() == Some("resume"))
+                || starts.len() > 1 && starts.iter().any(|s| source(s).is_none());
+            if let Some(obj) = ev.data.as_object_mut() {
+                obj.insert("session_minutes".into(), serde_json::json!(minutes));
+                obj.insert("resumed".into(), serde_json::json!(resumed));
             }
         }
         EventKind::ClaudeSessionStart => {
@@ -34,10 +48,17 @@ pub fn derive(store: &Store, ev: &mut Event) -> Result<()> {
                 .filter(|e| e.kind == EventKind::ClaudeSessionEnd && e.id != ev.id)
                 .filter_map(session_id)
                 .collect();
+            // A resumed session has several starts under one id: count it once, and not at all
+            // when it is the session this event starts.
+            let this = session_id(ev);
+            let mut seen = std::collections::HashSet::new();
             let open = events
                 .iter()
                 .filter(|e| e.kind == EventKind::ClaudeSessionStart && e.id != ev.id && e.ts <= ev.ts)
-                .filter(|e| session_id(e).is_none_or(|s| !ended.contains(s)))
+                .filter(|e| match session_id(e) {
+                    None => true,
+                    Some(s) => Some(s) != this && !ended.contains(s) && seen.insert(s),
+                })
                 .count() as u64
                 + 1;
             if let Some(obj) = ev.data.as_object_mut() {
@@ -98,6 +119,65 @@ mod tests {
         let mut d = mk("d", Start, 9, 40, "d");
         derive(&s, &mut d).unwrap();
         assert_eq!(d.data["open_sessions"].as_u64(), Some(3));
+    }
+
+    fn with_source(mut e: Event, source: &str) -> Event {
+        e.data["source"] = serde_json::json!(source);
+        e
+    }
+
+    #[test]
+    fn fresh_session_is_not_resumed() {
+        let s = Store::open_in_memory().unwrap();
+        s.insert_event(&with_source(mk("a", Start, 10, 0, "x"), "startup")).unwrap();
+        s.insert_event(&with_source(mk("c", Start, 11, 0, "x"), "compact")).unwrap();
+        let mut e = mk("b", End, 12, 0, "x");
+        derive(&s, &mut e).unwrap();
+        assert_eq!(e.data["session_minutes"].as_f64(), Some(120.0), "compaction doesn't restart the clock");
+        assert_eq!(e.data["resumed"], false);
+    }
+
+    #[test]
+    fn resume_restarts_clock_and_marks_resumed() {
+        let s = Store::open_in_memory().unwrap();
+        s.insert_event(&with_source(mk("a", Start, 1, 0, "x"), "startup")).unwrap();
+        s.insert_event(&with_source(mk("r", Start, 13, 0, "x"), "resume")).unwrap();
+        s.insert_event(&with_source(mk("c", Start, 13, 20, "x"), "compact")).unwrap();
+        let mut e = mk("b", End, 13, 30, "x");
+        derive(&s, &mut e).unwrap();
+        assert_eq!(e.data["session_minutes"].as_f64(), Some(30.0));
+        assert_eq!(e.data["resumed"], true);
+    }
+
+    #[test]
+    fn legacy_repeated_starts_count_as_resumed() {
+        let s = Store::open_in_memory().unwrap();
+        s.insert_event(&mk("a", Start, 1, 0, "x")).unwrap();
+        s.insert_event(&mk("r", Start, 13, 0, "x")).unwrap();
+        let mut e = mk("b", End, 13, 0, "x");
+        derive(&s, &mut e).unwrap();
+        assert_eq!(e.data["session_minutes"].as_f64(), Some(0.0));
+        assert_eq!(e.data["resumed"], true);
+        // A single legacy start is a plain session.
+        let s = Store::open_in_memory().unwrap();
+        s.insert_event(&mk("a", Start, 13, 0, "x")).unwrap();
+        let mut e = mk("b", End, 13, 0, "x");
+        derive(&s, &mut e).unwrap();
+        assert_eq!(e.data["resumed"], false);
+    }
+
+    #[test]
+    fn resumed_session_counts_once_as_open() {
+        let s = Store::open_in_memory().unwrap();
+        s.insert_event(&mk("a1", Start, 9, 0, "a")).unwrap();
+        s.insert_event(&mk("a2", Start, 9, 10, "a")).unwrap();
+        let mut b = mk("b", Start, 9, 20, "b");
+        derive(&s, &mut b).unwrap();
+        assert_eq!(b.data["open_sessions"].as_u64(), Some(2));
+        // Resuming `a` again doesn't count `a`'s earlier starts as other sessions.
+        let mut a3 = mk("a3", Start, 9, 30, "a");
+        derive(&s, &mut a3).unwrap();
+        assert_eq!(a3.data["open_sessions"].as_u64(), Some(1));
     }
 
     #[test]
