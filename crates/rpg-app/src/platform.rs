@@ -52,11 +52,13 @@ pub fn make_non_activating(window: &tauri::WebviewWindow) -> anyhow::Result<()> 
     {
         use windows_sys::Win32::UI::Shell::SetWindowSubclass;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongPtrW, GetWindowThreadProcessId, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE,
+            GetWindowLongPtrW, GetWindowThreadProcessId, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_NOACTIVATE,
         };
         let hwnd = window.hwnd()?.0 as windows_sys::Win32::Foundation::HWND;
         // SAFETY: `hwnd` is live; a null out-param for the process id is allowed.
         refuse_overlay_activation(unsafe { GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) })?;
+        track_foreground()?;
         // SAFETY: `hwnd` is the live window handle Tauri just gave us, and this runs on the
         // thread that created it (app setup), as `SetWindowSubclass` requires. The subclass
         // proc only edits the style change it is handed, then defers to the next proc.
@@ -64,9 +66,13 @@ pub fn make_non_activating(window: &tauri::WebviewWindow) -> anyhow::Result<()> 
             if SetWindowSubclass(hwnd, Some(keep_tool_window), 1, 0) == 0 {
                 anyhow::bail!("SetWindowSubclass failed");
             }
-            // Goes through the subclass, which adds the tool-window bit.
+            // Both go through the subclass, which adds the tool-window bit and drops the caption.
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE as isize);
+            SetWindowLongPtrW(hwnd, GWL_STYLE, GetWindowLongPtrW(hwnd, GWL_STYLE));
+            // The frame is cached: make Windows recompute it for the new style.
+            let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, flags);
         }
     }
     Ok(())
@@ -79,6 +85,21 @@ fn tool_window_style(ex: u32) -> u32 {
     const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
     const WS_EX_APPWINDOW: u32 = 0x0004_0000;
     (ex | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW
+}
+
+/// The style an overlay window keeps whatever else changes: a bare popup with no title bar.
+/// tao gives undecorated windows a caption, system menu and min/max boxes, and hides them only
+/// by sizing the client area over them; Windows still paints that caption over the window now
+/// and then (a click, for one), flashing a classic title bar and border.
+#[cfg(any(windows, test))]
+fn popup_style(style: u32) -> u32 {
+    const WS_POPUP: u32 = 0x8000_0000;
+    const WS_CAPTION: u32 = 0x00C0_0000;
+    const WS_SYSMENU: u32 = 0x0008_0000;
+    const WS_THICKFRAME: u32 = 0x0004_0000;
+    const WS_MINIMIZEBOX: u32 = 0x0002_0000;
+    const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
+    (style | WS_POPUP) & !(WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)
 }
 
 /// Whether a window with extended style `ex` is kept from becoming the active window: a
@@ -130,6 +151,77 @@ unsafe extern "system" fn cbt_hook(
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
 
+/// The last window outside the overlays to have the foreground (an `HWND`; 0 if none yet).
+#[cfg(windows)]
+static LAST_FOREGROUND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Posted to an overlay that was activated, to hand the foreground back afterwards.
+#[cfg(windows)]
+fn refocus_message() -> u32 {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
+    static MSG: OnceLock<u32> = OnceLock::new();
+    *MSG.get_or_init(|| {
+        let name: Vec<u16> = "rpg-overlay-refocus\0".encode_utf16().collect();
+        // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call.
+        unsafe { RegisterWindowMessageW(name.as_ptr()) }
+    })
+}
+
+/// Remember the foreground window whenever it changes, overlays aside, so an overlay that gets
+/// activated can hand it back. The CBT hook can't stop every activation: clicking an overlay's
+/// page puts keyboard focus in WebView2's window, which belongs to another process, and the
+/// activation that brings comes from there, not from this app's UI thread.
+#[cfg(windows)]
+fn track_foreground() -> anyhow::Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::UI::Accessibility::SetWinEventHook;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT,
+    };
+    static INSTALLED: AtomicBool = AtomicBool::new(false);
+    if INSTALLED.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    // SAFETY: an out-of-context hook, called on this (the UI) thread's message loop.
+    let hook = unsafe {
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, std::ptr::null_mut(), Some(foreground_changed), 0, 0, WINEVENT_OUTOFCONTEXT)
+    };
+    if hook.is_null() {
+        INSTALLED.store(false, Ordering::SeqCst);
+        anyhow::bail!("SetWinEventHook failed");
+    }
+    // SAFETY: no arguments; a null result is handled by `remember_foreground`.
+    remember_foreground(unsafe { GetForegroundWindow() });
+    Ok(())
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn foreground_changed(
+    _hook: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK,
+    _event: u32,
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    remember_foreground(hwnd);
+}
+
+#[cfg(windows)]
+fn remember_foreground(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GWL_EXSTYLE};
+    if hwnd.is_null() {
+        return;
+    }
+    // SAFETY: a stale handle only makes this read 0, which counts as not an overlay.
+    let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+    if !refuses_activation(ex) {
+        LAST_FOREGROUND.store(hwnd as isize, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[cfg(windows)]
 unsafe extern "system" fn keep_tool_window(
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -140,16 +232,40 @@ unsafe extern "system" fn keep_tool_window(
     _data: usize,
 ) -> windows_sys::Win32::Foundation::LRESULT {
     use windows_sys::Win32::UI::Shell::DefSubclassProc;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, STYLESTRUCT, WM_NCACTIVATE, WM_NCPAINT, WM_STYLECHANGING};
-    if msg == WM_STYLECHANGING && wparam as i32 == GWL_EXSTYLE {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, PostMessageW, SetForegroundWindow, GWL_EXSTYLE, GWL_STYLE, STYLESTRUCT, WA_INACTIVE,
+        WM_ACTIVATE, WM_NCACTIVATE, WM_NCPAINT, WM_STYLECHANGING,
+    };
+    if msg == WM_ACTIVATE && (wparam & 0xFFFF) as u32 != WA_INACTIVE {
+        // SAFETY: reads the style of the live window this proc belongs to.
+        let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        if refuses_activation(ex) {
+            // Activated anyway (see `track_foreground`): give it back once this settles.
+            // SAFETY: posts to the window this proc belongs to.
+            unsafe { PostMessageW(hwnd, refocus_message(), 0, 0) };
+        }
+    } else if msg == refocus_message() {
+        let prev = LAST_FOREGROUND.load(std::sync::atomic::Ordering::Relaxed);
+        if prev != 0 {
+            // SAFETY: a stale handle only makes the call fail. This app has the foreground
+            // right now (the overlay was just activated), so it may hand it on.
+            unsafe { SetForegroundWindow(prev as windows_sys::Win32::Foundation::HWND) };
+        }
+        return 0;
+    }
+    if msg == WM_STYLECHANGING {
         // SAFETY: for WM_STYLECHANGING, lparam points to the STYLESTRUCT being applied.
         let s = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
-        s.styleNew = tool_window_style(s.styleNew);
+        match wparam as i32 {
+            GWL_EXSTYLE => s.styleNew = tool_window_style(s.styleNew),
+            GWL_STYLE => s.styleNew = popup_style(s.styleNew),
+            _ => {}
+        }
     }
-    // An overlay has no frame: tao keeps WS_CAPTION on undecorated windows and gives the whole
-    // window to the client in WM_NCCALCSIZE. DWM draws nothing there, but once a window has a
-    // region (the pill, `clip_to_bottom_right`) DWM leaves the frame to the window, and
-    // DefWindowProc then paints a classic title bar over the page on every focus change.
+    // An overlay has no frame: tao gives the whole window to the client in WM_NCCALCSIZE, and
+    // `popup_style` drops the caption tao keeps. Yet DefWindowProc still paints a classic title
+    // bar over the page on every focus change: on the pill once it has a region
+    // (`clip_to_bottom_right`), and on the banner when a click activates it.
     if msg == WM_NCPAINT {
         return 0;
     }
@@ -384,6 +500,14 @@ mod tests {
         // tao's rewrite: WS_EX_APPWINDOW on, no WS_EX_TOOLWINDOW; NOACTIVATE/LAYERED/TRANSPARENT kept.
         assert_eq!(tool_window_style(0x080C_0138), 0x0808_01B8);
         assert_eq!(tool_window_style(0x0000_0080), 0x0000_0080);
+    }
+
+    #[test]
+    fn overlays_have_no_title_bar() {
+        // tao's undecorated overlay: clip-siblings, caption, system menu, min/max boxes. Kept:
+        // clip-siblings (and visible when set); dropped: everything that draws a title bar.
+        assert_eq!(popup_style(0x04CB_0000), 0x8400_0000);
+        assert_eq!(popup_style(0x14CF_0000), 0x9400_0000);
     }
 
     #[test]

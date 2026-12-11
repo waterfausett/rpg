@@ -4042,7 +4042,7 @@ dependencies = [
 
 [[package]]
 name = "rpg-app"
-version = "0.18.5"
+version = "0.18.6"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -4073,7 +4073,7 @@ dependencies = [
 
 [[package]]
 name = "rpg-cli"
-version = "0.18.5"
+version = "0.18.6"
 dependencies = [
  "assert_cmd",
  "rpg-core",
@@ -4083,7 +4083,7 @@ dependencies = [
 
 [[package]]
 name = "rpg-core"
-version = "0.18.5"
+version = "0.18.6"
 dependencies = [
  "anyhow",
  "chrono",
