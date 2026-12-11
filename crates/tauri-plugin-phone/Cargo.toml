@@ -1,0 +1,15 @@
+[package]
+name = "tauri-plugin-phone"
+version.workspace = true
+edition = "2021"
+description = "The rpg mobile app's Android side: Health Connect steps, background sync, and unlock banners."
+publish = false
+links = "tauri-plugin-phone"
+
+[dependencies]
+tauri = "2"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

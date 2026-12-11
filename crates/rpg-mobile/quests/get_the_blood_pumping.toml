@@ -1,0 +1,12 @@
+id = "get_the_blood_pumping"
+name = "Get the Blood Pumping"
+tier = "silver"
+trigger = ["steps_daily"]
+filter = { steps = { max = 4000 } }
+chance = 0.3
+cooldown_hours = 72
+minutes = 1440
+xp = 200
+steps = [{ kind = "workout", filter = { workout_minutes = { min = 20 } }, label = "Work out for 20 minutes today" }]
+hint = "A quiet day yesterday. Twenty minutes of anything today."
+fallback = "Yesterday barely moved the needle. Today, twenty minutes of a real workout: a run, a ride, a class, anything Health Connect will log as one."

@@ -1,0 +1,12 @@
+id = "lights_out"
+name = "Lights Out"
+trigger = ["night"]
+filter = { late_minutes = { max = 0 } }
+counter = { type = "lifetime" }
+tiers = [
+  { tier = "bronze", at = 7 },
+  { tier = "silver", at = 30 },
+  { tier = "gold", at = 100 },
+]
+hint = "No apps between 11 pm and 4 am."
+fallback = "Not a single app after eleven. The campfire is out, the tavern is closed, and you actually went to bed."

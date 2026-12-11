@@ -43,13 +43,7 @@ pub enum BannerKind {
     TestAchievement,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SoundKey {
-    Achievement { rule_id: String, tier: Tier },
-    LevelUp,
-    Summary,
-    Silent,
-}
+pub use rpg_core::sound::SoundKey;
 
 /// What an achievement banner needs to resolve its flavor text right before it
 /// is shown (LLM text is rendered lazily, only for unlocks that get a banner).

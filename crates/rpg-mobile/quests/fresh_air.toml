@@ -1,0 +1,12 @@
+id = "fresh_air"
+name = "Fresh Air"
+tier = "bronze"
+trigger = ["screen_daily"]
+filter = { screen_minutes = { min = 300 } }
+chance = 0.3
+cooldown_hours = 72
+minutes = 1440
+xp = 150
+steps = [{ kind = "move", filter = { motion = ["walking"], move_minutes = { min = 20 } }, label = "Go for a 20-minute walk today" }]
+hint = "A lot of screen yesterday. Twenty minutes outside today."
+fallback = "Five hours or more on the screen yesterday. Today, a walk of 20 minutes or more: around the block, to the shop, anywhere the screen isn't."

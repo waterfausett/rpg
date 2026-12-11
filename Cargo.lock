@@ -4042,7 +4042,7 @@ dependencies = [
 
 [[package]]
 name = "rpg-app"
-version = "0.18.6"
+version = "0.19.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -4073,7 +4073,7 @@ dependencies = [
 
 [[package]]
 name = "rpg-cli"
-version = "0.18.6"
+version = "0.19.0"
 dependencies = [
  "assert_cmd",
  "rpg-core",
@@ -4083,12 +4083,13 @@ dependencies = [
 
 [[package]]
 name = "rpg-core"
-version = "0.18.6"
+version = "0.19.0"
 dependencies = [
  "anyhow",
  "chrono",
  "clap",
  "directories",
+ "fastrand",
  "globset",
  "include_dir",
  "regex",
@@ -4101,6 +4102,26 @@ dependencies = [
  "ulid",
  "wait-timeout",
  "which",
+]
+
+[[package]]
+name = "rpg-mobile"
+version = "0.19.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "fastrand",
+ "include_dir",
+ "jni 0.21.1",
+ "rpg-core",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-phone",
+ "tempfile",
+ "toml 0.8.2",
+ "toml_edit 0.25.20+spec-1.1.0",
 ]
 
 [[package]]
@@ -5264,6 +5285,16 @@ dependencies = [
  "url",
  "windows 0.62.2",
  "zbus",
+]
+
+[[package]]
+name = "tauri-plugin-phone"
+version = "0.19.0"
+dependencies = [
+ "serde",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

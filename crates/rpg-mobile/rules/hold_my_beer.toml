@@ -1,0 +1,10 @@
+id = "hold_my_beer"
+name = "Hold My Beer"
+tier = "bronze"
+trigger = ["quest_failed"]
+filter = { quest_minutes = { max = 59 } }
+counter = { type = "each" }
+repeatable = true
+cooldown_hours = 168
+hint = "Accept a quest, then fail it before the hour is out."
+fallback = "Quest accepted, quest failed, all inside an hour. Confidence was high. The plan was not."

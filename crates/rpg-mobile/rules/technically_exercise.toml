@@ -1,0 +1,8 @@
+id = "technically_exercise"
+name = "Technically Exercise"
+tier = "bronze"
+trigger = ["workout"]
+filter = { workout_minutes = { max = 4 } }
+counter = { type = "each" }
+hint = "It counts. Technically."
+fallback = "A workout of under five minutes, logged with full ceremony. Every journey begins with a single step, and this one ended shortly after."

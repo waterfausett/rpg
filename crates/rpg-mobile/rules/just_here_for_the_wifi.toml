@@ -1,0 +1,8 @@
+id = "just_here_for_the_wifi"
+name = "Just Here for the Wi-Fi"
+tier = "bronze"
+trigger = ["visit"]
+filter = { place = ["gym"], visit_minutes = { min = 1, max = 10 } }
+counter = { type = "each" }
+hint = "Some gym visits are shorter than others."
+fallback = "In and out of the gym in under ten minutes. Was there a workout, or just a very good shower?"

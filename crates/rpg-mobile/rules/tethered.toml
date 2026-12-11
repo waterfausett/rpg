@@ -1,0 +1,8 @@
+id = "tethered"
+name = "Tethered"
+tier = "bronze"
+trigger = ["battery_daily"]
+filter = { battery_min = { min = 90 } }
+counter = { type = "each" }
+hint = "Some phones never stray far from a charger."
+fallback = "The battery never dropped below 90% all day. That phone has separation anxiety, or you do."

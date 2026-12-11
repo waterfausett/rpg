@@ -5,7 +5,7 @@ use crate::config_store::ConfigStore;
 use crate::overlay::OverlaySink;
 use crate::runtime::log;
 use crate::sound::{collect_files, preview, resolve_sound};
-use crate::sound_slots::{copy_into, fallback, pin_exists, Slot};
+use rpg_core::sound_slots::{copy_into, fallback, pin_exists, Slot};
 use rpg_core::config::{escape_folder, raw_paths, Config};
 use rpg_core::config_edit::EditError;
 use rpg_core::paths::Paths;

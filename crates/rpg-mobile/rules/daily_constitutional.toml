@@ -1,0 +1,13 @@
+id = "daily_constitutional"
+name = "Daily Constitutional"
+trigger = ["move"]
+filter = { motion = ["walking"], move_minutes = { min = 20 } }
+counter = { type = "streak_days" }
+tiers = [
+  { tier = "bronze", at = 3 },
+  { tier = "silver", at = 7 },
+  { tier = "gold", at = 30 },
+  { tier = "platinum", at = 100 },
+]
+hint = "Days in a row with a walk of 20 minutes or more."
+fallback = "Day after day, out the door for a walk. The neighborhood is starting to recognize you."
