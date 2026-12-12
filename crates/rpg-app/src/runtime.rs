@@ -1,5 +1,5 @@
 //! Background runtime: drains the event inbox through the engine, polls GitHub,
-//! and hot-reloads rules. All `engine::process` calls happen on one thread.
+//! and hot-reloads rules, skills, quests and items. All `engine::process` calls happen on one thread.
 use anyhow::Result;
 use chrono::{DateTime, FixedOffset, Local, Offset, TimeZone, Utc};
 use notify::{RecursiveMode, Watcher};
@@ -349,19 +349,32 @@ pub fn spawn(state: AppState, sink: Arc<dyn OutcomeSink>) -> Runtime {
     let skills_watcher = watch(&state.paths, &state.paths.skills(), move || {
         let _ = stx.send(());
     });
-    let qtx = rtx2;
+    let qtx = rtx2.clone();
     let quests_watcher = watch(&state.paths, &state.paths.quests(), move || {
         let _ = qtx.send(());
+    });
+    let itx = rtx2;
+    let items_watcher = watch(&state.paths, &state.paths.items(), move || {
+        let _ = itx.send(());
     });
     std::thread::Builder::new()
         .name("rpg-rules".into())
         .spawn(move || {
-            let _keep = (rules_watcher, skills_watcher, quests_watcher);
+            let _keep = (rules_watcher, skills_watcher, quests_watcher, items_watcher);
             while rrx.recv().is_ok() {
                 std::thread::sleep(DEBOUNCE);
                 while rrx.try_recv().is_ok() {}
                 let rules = load_rules(&state.paths);
-                log(&state.paths, &format!("rules reloaded: {} achievements, {} skills, {} quests", rules.list.len(), rules.skills.len(), rules.quests.len()));
+                log(
+                    &state.paths,
+                    &format!(
+                        "rules reloaded: {} achievements, {} skills, {} quests, {} items",
+                        rules.list.len(),
+                        rules.skills.len(),
+                        rules.quests.len(),
+                        rules.items.len()
+                    ),
+                );
                 *state.rules.write().unwrap_or_else(|p| p.into_inner()) = rules;
             }
         })
