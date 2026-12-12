@@ -24,9 +24,11 @@ pub enum Target {
 }
 
 /// The moment an item is used in, as the app sees it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UseCtx {
     pub offer_showing: bool,
+    /// The quest id of the showing offer, if one is showing.
+    pub offer_quest: Option<String>,
     pub quests_on: bool,
     pub dnd: bool,
 }
@@ -63,6 +65,8 @@ const NOT_USED: &str = "Charms are equipped, not used.";
 const NO_QUEST: &str = "No active quest.";
 const NO_OFFER: &str = "No offer showing.";
 const NO_SUMMON: &str = "No quest can be summoned right now.";
+const ON_OFFER: &str = "A quest is already on offer.";
+const NO_REROLL: &str = "No other quest can be offered.";
 const NOTHING_TO_IDENTIFY: &str = "Nothing left to identify.";
 const PICK_BOX: &str = "Pick an unopened box.";
 const CELESTIAL: &str = "Already celestial.";
@@ -177,6 +181,9 @@ pub fn can_use(
                 if !ctx.offer_showing {
                     return refuse(NO_OFFER);
                 }
+                if summon_candidates(store, &rules.quests, cfg, now, tz, ctx.offer_quest.as_deref())?.is_empty() {
+                    return refuse(NO_REROLL);
+                }
             }
             Effect::SummonQuest | Effect::SummonChoice { .. } => {
                 if !ctx.quests_on {
@@ -184,6 +191,9 @@ pub fn can_use(
                 }
                 if ctx.dnd {
                     return refuse(DND);
+                }
+                if ctx.offer_showing {
+                    return refuse(ON_OFFER);
                 }
                 if summon_candidates(store, &rules.quests, cfg, now, tz, None)?.is_empty() {
                     return refuse(NO_SUMMON);
@@ -572,7 +582,7 @@ mod tests {
     }
 
     fn ctx() -> UseCtx {
-        UseCtx { offer_showing: false, quests_on: true, dnd: false }
+        UseCtx { offer_showing: false, offer_quest: None, quests_on: true, dnd: false }
     }
 
     fn bag(store: &Store, id: &str) -> i64 {
@@ -597,7 +607,7 @@ mod tests {
 
     /// `can_use` and `use_item` both refuse with `reason`.
     fn refusal(store: &Store, rules: &Rules, row: i64, target: Target, ctx: UseCtx, reason: &str) {
-        assert_eq!(check(store, rules, row, target, ctx), Err(reason.to_string()));
+        assert_eq!(check(store, rules, row, target, ctx.clone()), Err(reason.to_string()));
         let err = use_with(store, rules, row, target, ctx, 0.0).unwrap_err();
         assert_eq!(err.to_string(), reason);
     }
@@ -968,6 +978,40 @@ mod tests {
         let die = bag(&store, "reroll_die");
         refused(&store, &rules, die, Target::None, ctx(), "No offer showing.");
         let r = use_with(&store, &rules, die, Target::None, UseCtx { offer_showing: true, ..ctx() }, 0.0).unwrap();
+        assert_eq!(r.side, [Side::Reroll]);
+    }
+
+    #[test]
+    fn summon_refused_while_offer_showing() {
+        let store = Store::open_in_memory().unwrap();
+        let mut rules = rules_with(&[HORN, CROSSROADS]);
+        rules.quests = vec![quest("[{ kind = \"push\" }]")];
+        commit(&store, &rules, mins(-10));
+        let showing = UseCtx { offer_showing: true, offer_quest: Some("other".into()), ..ctx() };
+        for id in ["summoning_horn", "crossroads_horn"] {
+            let row = bag(&store, id);
+            refused(&store, &rules, row, Target::None, showing.clone(), "A quest is already on offer.");
+            // Quests off and do not disturb still come first.
+            refused(&store, &rules, row, Target::None, UseCtx { quests_on: false, ..showing.clone() }, "Quests are off.");
+            refused(&store, &rules, row, Target::None, UseCtx { dnd: true, ..showing.clone() }, "Do not disturb is on.");
+        }
+        assert!(events(&store, EventKind::ItemUsed).is_empty());
+    }
+
+    #[test]
+    fn reroll_refused_when_no_other_quest() {
+        let store = Store::open_in_memory().unwrap();
+        let mut rules = rules_with(&[REROLL]);
+        rules.quests = vec![quest("[{ kind = \"push\" }]")];
+        commit(&store, &rules, mins(-10));
+        let die = bag(&store, "reroll_die");
+        let on_offer = |id: &str| UseCtx { offer_showing: true, offer_quest: Some(id.into()), ..ctx() };
+        // The only candidate is the one showing.
+        refused(&store, &rules, die, Target::None, on_offer("easy"), "No other quest can be offered.");
+        refused(&store, &rules, die, Target::None, UseCtx { offer_showing: false, ..on_offer("easy") }, "No offer showing.");
+        assert!(events(&store, EventKind::ItemUsed).is_empty());
+        // Another quest showing leaves `easy` to reroll into.
+        let r = use_with(&store, &rules, die, Target::None, on_offer("other"), 0.0).unwrap();
         assert_eq!(r.side, [Side::Reroll]);
     }
 
