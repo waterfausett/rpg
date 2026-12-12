@@ -309,6 +309,8 @@ fn stamp_offered<'a>(store: &Store, ids: impl IntoIterator<Item = &'a str>, now:
     Ok(())
 }
 
+/// The offer `ev` raises, if any. Its writes (the `quest_chance` tick, the gap and cooldown
+/// stamps) are one transaction, so the caller must not hold one.
 #[allow(clippy::too_many_arguments)]
 pub fn offer_for(
     store: &Store,
@@ -341,6 +343,21 @@ pub fn offer_for(
     if candidates.is_empty() {
         return Ok(None);
     }
+    // The tick, the stamps and the offer commit or roll back together.
+    in_tx(store, || roll_offer(store, items, cfg, candidates, ev, now, roll))
+}
+
+/// Roll `candidates` for trigger `ev`, ticking running `quest_chance` effects, and make the
+/// offer that hits. The caller holds the transaction.
+fn roll_offer(
+    store: &Store,
+    items: &[ItemDef],
+    cfg: &Config,
+    candidates: Vec<&QuestDef>,
+    ev: &Event,
+    now: DateTime<Utc>,
+    roll: &mut dyn FnMut() -> f64,
+) -> Result<Option<Offer>> {
     // Equipped `quest_chance` charms, plus running ones (which count this event, once).
     let charms: f64 = effects::equipped_effects(store, items)?
         .iter()
@@ -395,7 +412,8 @@ pub fn summon_candidates<'a>(
 }
 
 /// Offers for up to `n` different [`summon_candidates`], picked at random, stamping the global
-/// gap and each offered quest's cooldown.
+/// gap and each offered quest's cooldown: the writes are one transaction, so the caller must not
+/// hold one.
 #[allow(clippy::too_many_arguments)]
 pub fn summon_offers(
     store: &Store,
@@ -417,8 +435,11 @@ pub fn summon_offers(
     if picked.is_empty() {
         return Ok(vec![]);
     }
-    stamp_offered(store, picked.iter().map(|(d, _)| d.id.as_str()), now)?;
-    picked.iter().map(|(def, ev)| make_offer(store, items, cfg, def, ev)).collect()
+    // The stamps and the offers commit or roll back together.
+    in_tx(store, || {
+        stamp_offered(store, picked.iter().map(|(d, _)| d.id.as_str()), now)?;
+        picked.iter().map(|(def, ev)| make_offer(store, items, cfg, def, ev)).collect()
+    })
 }
 
 /// Start `offer`'s quest now: passes reset to 0 and the deadline is `minutes` from `now`. An
@@ -1425,5 +1446,38 @@ enabled = false
         run(&store, &Rules::default(), &e);
         let summoned = summon_offers(&store, &[easy(1.0)], std::slice::from_ref(&patient), &cfg, mins(1), tz(), 1, None, &mut zero()).unwrap();
         assert_eq!(summoned[0].offer_seconds, 75, "summoned offers too");
+    }
+
+    /// Make writing meta key `key` fail.
+    fn fail_meta(store: &Store, key: &str) {
+        store
+            .exec_raw(&format!(
+                "CREATE TRIGGER fail_meta BEFORE INSERT ON meta WHEN NEW.key = '{key}' BEGIN SELECT RAISE(ABORT, 'boom'); END;"
+            ))
+            .unwrap();
+    }
+
+    #[test]
+    fn failed_offer_rolls_back_its_writes() {
+        let store = Store::open_in_memory().unwrap();
+        arm(&store, Effect::QuestChance { add: 0.02, len: Some(Length::Events(1)) }, false);
+        fail_meta(&store, &last_offer_key("easy"));
+        let e = ev(EventKind::Commit, "r", t0(), json!({}));
+        assert!(offer_for(&store, &[easy(1.0)], &[], &no_gap(), &e, t0(), tz(), &mut zero()).is_err());
+        assert!(!store.in_tx(), "the transaction was closed");
+        assert_eq!(effects::running(&store, t0()).unwrap().len(), 1, "the quest_chance tick was rolled back");
+        assert_eq!(store.meta_get(QUEST_LAST_OFFER).unwrap(), None, "the gap stamp was rolled back");
+    }
+
+    #[test]
+    fn failed_summon_rolls_back_its_writes() {
+        let store = Store::open_in_memory().unwrap();
+        run(&store, &Rules::default(), &ev(EventKind::Commit, "r", mins(-10), json!({})));
+        let quests = [named("a"), named("b")];
+        fail_meta(&store, &last_offer_key("b"));
+        assert!(summon_offers(&store, &quests, &[], &Config::default(), t0(), tz(), 2, None, &mut zero()).is_err());
+        assert!(!store.in_tx(), "the transaction was closed");
+        assert_eq!(store.meta_get(QUEST_LAST_OFFER).unwrap(), None, "the gap stamp was rolled back");
+        assert_eq!(store.meta_get(&last_offer_key("a")).unwrap(), None, "a's cooldown stamp was rolled back");
     }
 }
