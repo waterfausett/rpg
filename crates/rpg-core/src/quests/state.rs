@@ -9,6 +9,7 @@ use crate::engine::{apply_rules, in_tx, DropFrom, DropSource, Outcome, XpGain};
 use crate::event::{Event, EventKind, Source};
 use crate::filters::{Filter, RawFilter};
 use crate::github;
+use crate::loot::{drops, effects, Effect, ItemDef};
 use crate::records;
 use crate::rules::{Flavor, Rules, Tier};
 use crate::store::{NewQuest, QuestRow, Store};
@@ -179,6 +180,11 @@ pub struct Offer {
     pub trigger: Event,
     pub binding: Binding,
     pub steps: Vec<QuestStep>,
+    /// False while a `no_pass` curse is armed: the offer can't be Passed (letting it run out
+    /// still counts as a pass).
+    pub can_pass: bool,
+    /// The chance completing this quest drops a box (0 when loot is off).
+    pub drop_chance: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,71 +227,52 @@ pub fn is_fresh(ev: &Event, cfg: &Config, now: DateTime<Utc>) -> bool {
     now - ev.ts <= Duration::minutes(fresh)
 }
 
-pub fn offer_for(
-    store: &Store,
-    quests: &[QuestDef],
-    cfg: &Config,
-    ev: &Event,
-    now: DateTime<Utc>,
-    tz: FixedOffset,
-    roll: &mut dyn FnMut() -> f64,
-) -> Result<Option<Offer>> {
-    if !cfg.quests.enabled || !cfg.paths.allows(ev.repo.as_deref()) || ev.kind.is_internal() || ev.backfill {
-        return Ok(None);
-    }
-    if !is_fresh(ev, cfg, now) || store.active_quest()?.is_some() {
-        return Ok(None);
-    }
-    if let Some(last) = meta_time(store, QUEST_LAST_OFFER)? {
-        if now < last + Duration::minutes(cfg.quests.min_gap_minutes as i64) {
-            return Ok(None);
+/// The latest poll's open PRs for `unless_open_pr`, read at most once per call.
+struct OpenPrs(Option<Vec<github::OpenHead>>);
+
+impl OpenPrs {
+    /// Whether `ev`'s GitHub repo and branch already have an open PR, as the latest poll saw
+    /// it. A trigger without both, or no poll yet, has none.
+    fn on(&mut self, store: &Store, ev: &Event) -> Result<bool> {
+        let (Some(repo), Some(branch)) = (ev.data["github_repo"].as_str().filter(|g| !g.is_empty()), ev.data["branch"].as_str()) else {
+            return Ok(false);
+        };
+        if self.0.is_none() {
+            self.0 = Some(github::parse_open_heads(store.meta_get(github::OPEN_PRS_KEY)?.as_deref()));
         }
+        Ok(self.0.iter().flatten().any(|h| h.is(repo, branch)))
+    }
+}
+
+/// Whether `def` may be offered for `ev` at `now`, apart from `chance`, `min_gap_minutes` and
+/// the event's freshness: it is enabled, `ev` matches its `trigger` and `filter`, it can be
+/// completed (see below), its cooldown has passed and `unless_open_pr` doesn't hold it back.
+fn eligible(store: &Store, cfg: &Config, def: &QuestDef, ev: &Event, now: DateTime<Utc>, tz: FixedOffset, prs: &mut OpenPrs) -> Result<bool> {
+    if !def.enabled || !def.trigger.contains(&ev.kind) || !def.filter.matches(ev, tz) {
+        return Ok(false);
     }
     // A GitHub step needs GitHub on, and when it is bound to the trigger's repo or branch, a
     // trigger that knows its GitHub repo (a GitHub event's own repo is one).
     let knows_github_repo = ev.source == Source::Github || ev.data["github_repo"].as_str().is_some_and(|g| !g.is_empty());
-    let completable = |q: &QuestDef| {
-        !q.has_github_step() || (cfg.github.enabled && (!matches!(q.same, Some(Same::Repo | Same::Branch)) || knows_github_repo))
-    };
-    // `unless_open_pr`: the trigger's GitHub repo and branch already have an open PR, as the
-    // latest poll saw it. A trigger without both, or no poll yet, blocks nothing.
-    let mut open_heads = None;
-    let mut has_open_pr = || -> Result<bool> {
-        let (Some(repo), Some(branch)) = (ev.data["github_repo"].as_str().filter(|g| !g.is_empty()), ev.data["branch"].as_str()) else {
+    let completable =
+        !def.has_github_step() || (cfg.github.enabled && (!matches!(def.same, Some(Same::Repo | Same::Branch)) || knows_github_repo));
+    if !completable {
+        return Ok(false);
+    }
+    if let Some(last) = meta_time(store, &last_offer_key(&def.id))? {
+        if now < last + Duration::hours(def.cooldown_hours as i64) {
             return Ok(false);
-        };
-        if open_heads.is_none() {
-            open_heads = Some(github::parse_open_heads(store.meta_get(github::OPEN_PRS_KEY)?.as_deref()));
-        }
-        Ok(open_heads.iter().flatten().any(|h| h.is(repo, branch)))
-    };
-    // Every candidate rolls its own `chance`, so file order doesn't matter; when several hit,
-    // one more roll picks among them.
-    let mut hits = Vec::new();
-    for def in quests.iter().filter(|q| q.enabled && q.trigger.contains(&ev.kind) && q.filter.matches(ev, tz) && completable(q)) {
-        if let Some(last) = meta_time(store, &last_offer_key(&def.id))? {
-            if now < last + Duration::hours(def.cooldown_hours as i64) {
-                continue;
-            }
-        }
-        if def.unless_open_pr && has_open_pr()? {
-            continue;
-        }
-        if roll() < def.chance {
-            hits.push(def);
         }
     }
-    let def = match hits.len() {
-        0 => return Ok(None),
-        1 => hits[0],
-        n => hits[((roll() * n as f64) as usize).min(n - 1)],
-    };
-    let stamp = now.to_rfc3339();
-    store.meta_set(QUEST_LAST_OFFER, &stamp)?;
-    store.meta_set(&last_offer_key(&def.id), &stamp)?;
+    Ok(!(def.unless_open_pr && prs.on(store, ev)?))
+}
+
+/// The offer of `def` for trigger `ev`, at the current chain.
+fn make_offer(store: &Store, items: &[ItemDef], cfg: &Config, def: &QuestDef, ev: &Event) -> Result<Offer> {
     let ch = chain(store)?;
     let mult = multiplier(ch.n, &cfg.quests);
-    Ok(Some(Offer {
+    let drop_chance = if cfg.loot.enabled { drops::chance_with(store, items, cfg, DropFrom::Quest, def.tier)? } else { 0.0 };
+    Ok(Offer {
         quest_id: def.id.clone(),
         name: def.name.clone(),
         tier: def.tier,
@@ -303,13 +290,146 @@ pub fn offer_for(
         trigger: ev.clone(),
         binding: bind(def.same, ev),
         steps: def.steps.clone(),
-    }))
+        can_pass: effects::armed(store, "no_pass", true)?.is_none(),
+        drop_chance,
+    })
 }
 
-/// Start `offer`'s quest now: passes reset to 0 and the deadline is `minutes` from `now`.
+/// Record that `ids` were offered at `now` (the global gap and each quest's cooldown).
+fn stamp_offered<'a>(store: &Store, ids: impl IntoIterator<Item = &'a str>, now: DateTime<Utc>) -> Result<()> {
+    let stamp = now.to_rfc3339();
+    store.meta_set(QUEST_LAST_OFFER, &stamp)?;
+    for id in ids {
+        store.meta_set(&last_offer_key(id), &stamp)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn offer_for(
+    store: &Store,
+    quests: &[QuestDef],
+    items: &[ItemDef],
+    cfg: &Config,
+    ev: &Event,
+    now: DateTime<Utc>,
+    tz: FixedOffset,
+    roll: &mut dyn FnMut() -> f64,
+) -> Result<Option<Offer>> {
+    if !cfg.quests.enabled || !cfg.paths.allows(ev.repo.as_deref()) || ev.kind.is_internal() || ev.backfill {
+        return Ok(None);
+    }
+    if !is_fresh(ev, cfg, now) || store.active_quest()?.is_some() {
+        return Ok(None);
+    }
+    if let Some(last) = meta_time(store, QUEST_LAST_OFFER)? {
+        if now < last + Duration::minutes(cfg.quests.min_gap_minutes as i64) {
+            return Ok(None);
+        }
+    }
+    let mut prs = OpenPrs(None);
+    let mut candidates = Vec::new();
+    for def in quests {
+        if eligible(store, cfg, def, ev, now, tz, &mut prs)? {
+            candidates.push(def);
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    // Equipped `quest_chance` charms, plus running ones (which count this event, once).
+    let charms: f64 = effects::equipped_effects(store, items)?
+        .iter()
+        .map(|e| match e {
+            Effect::QuestChance { add, len: None } => *add,
+            _ => 0.0,
+        })
+        .sum();
+    let bonus = charms + effects::tick_quest_chance(store, now)?;
+    // Every candidate rolls its own `chance`, so file order doesn't matter; when several hit,
+    // one more roll picks among them.
+    let hits: Vec<&QuestDef> = candidates.into_iter().filter(|def| roll() < (def.chance + bonus).clamp(0.0, 1.0)).collect();
+    let def = match hits.len() {
+        0 => return Ok(None),
+        1 => hits[0],
+        n => hits[((roll() * n as f64) as usize).min(n - 1)],
+    };
+    stamp_offered(store, [def.id.as_str()], now)?;
+    make_offer(store, items, cfg, def, ev).map(Some)
+}
+
+/// The quests a summon could offer at `now`, each with its trigger: the most recent event in
+/// the 24 hours before `now` (live or not) that it is [`eligible`] for. Ignores `chance`,
+/// `min_gap_minutes` and freshness. Nothing while quests are off or a quest is active.
+/// `exclude` leaves out one quest id (a reroll's current offer).
+pub fn summon_candidates<'a>(
+    store: &Store,
+    quests: &'a [QuestDef],
+    cfg: &Config,
+    now: DateTime<Utc>,
+    tz: FixedOffset,
+    exclude: Option<&str>,
+) -> Result<Vec<(&'a QuestDef, Event)>> {
+    if !cfg.quests.enabled || store.active_quest()?.is_some() {
+        return Ok(vec![]);
+    }
+    let mut prs = OpenPrs(None);
+    let mut out = Vec::new();
+    for def in quests.iter().filter(|q| q.enabled && Some(q.id.as_str()) != exclude) {
+        let recent = store.events_between(&def.trigger, now - Duration::hours(24), now)?;
+        for ev in recent.into_iter().rev() {
+            if !cfg.paths.allows(ev.repo.as_deref()) || ev.kind.is_internal() {
+                continue;
+            }
+            if eligible(store, cfg, def, &ev, now, tz, &mut prs)? {
+                out.push((def, ev));
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Offers for up to `n` different [`summon_candidates`], picked at random, stamping the global
+/// gap and each offered quest's cooldown.
+#[allow(clippy::too_many_arguments)]
+pub fn summon_offers(
+    store: &Store,
+    quests: &[QuestDef],
+    items: &[ItemDef],
+    cfg: &Config,
+    now: DateTime<Utc>,
+    tz: FixedOffset,
+    n: usize,
+    exclude: Option<&str>,
+    roll: &mut dyn FnMut() -> f64,
+) -> Result<Vec<Offer>> {
+    let mut left = summon_candidates(store, quests, cfg, now, tz, exclude)?;
+    let mut picked = Vec::new();
+    while picked.len() < n && !left.is_empty() {
+        let i = ((roll() * left.len() as f64) as usize).min(left.len() - 1);
+        picked.push(left.swap_remove(i));
+    }
+    if picked.is_empty() {
+        return Ok(vec![]);
+    }
+    stamp_offered(store, picked.iter().map(|(d, _)| d.id.as_str()), now)?;
+    picked.iter().map(|(def, ev)| make_offer(store, items, cfg, def, ev)).collect()
+}
+
+/// Start `offer`'s quest now: passes reset to 0 and the deadline is `minutes` from `now`. An
+/// armed curse `quest_time` takes its minutes off (never below 1 minute) and is used up, and
+/// answering the offer uses up one armed `no_pass`.
 pub fn accept(store: &Store, offer: &Offer, now: DateTime<Utc>) -> Result<QuestView> {
     in_tx(store, || {
         set_meta_u32(store, QUEST_PASSES, 0)?;
+        effects::consume_armed(store, "no_pass", true)?;
+        let mut deadline = now + Duration::minutes(offer.minutes as i64);
+        if let Some(curse) = effects::consume_armed(store, "quest_time", true)? {
+            if let Effect::QuestTime { minutes } = curse.effect {
+                deadline = (deadline + Duration::minutes(i64::from(minutes))).max(now + Duration::minutes(1));
+            }
+        }
         let id = store.insert_quest(&NewQuest {
             quest_id: offer.quest_id.clone(),
             name: offer.name.clone(),
@@ -318,7 +438,7 @@ pub fn accept(store: &Store, offer: &Offer, now: DateTime<Utc>) -> Result<QuestV
             binding: serde_json::to_value(&offer.binding)?,
             steps: snapshot(&offer.steps),
             accepted_at: now,
-            deadline: now + Duration::minutes(offer.minutes as i64),
+            deadline,
             chain_at_start: chain(store)?.n,
             multiplier: offer.multiplier,
             xp: offer.xp,
@@ -329,8 +449,13 @@ pub fn accept(store: &Store, offer: &Offer, now: DateTime<Utc>) -> Result<QuestV
 }
 
 /// An offer passed or ignored. Returns whether that broke the chain (`max_passes` in a row).
-pub fn pass(store: &Store, cfg: &QuestsConfig) -> Result<bool> {
+/// With a `pass_forgiveness` charm equipped the pass isn't counted. Uses up one armed `no_pass`.
+pub fn pass(store: &Store, cfg: &QuestsConfig, items: &[ItemDef]) -> Result<bool> {
     in_tx(store, || {
+        effects::consume_armed(store, "no_pass", true)?;
+        if effects::equipped_effects(store, items)?.contains(&Effect::PassForgiveness) {
+            return Ok(false);
+        }
         let passes = meta_u32(store, QUEST_PASSES)? + 1;
         if passes >= cfg.max_passes {
             set_meta_u32(store, QUEST_CHAIN, 0)?;
@@ -397,19 +522,45 @@ pub(crate) fn advance(store: &Store, rules: &Rules, cfg: &Config, ev: &Event, tz
         out.quest = Some(view(&row, QuestStatus::Active));
         return Ok(());
     }
+    complete(store, rules, cfg, &mut row, ev.ts, tz, out)
+}
 
-    // Completed: pay the reward and raise the chain, then let rules see the quest_completed event.
+/// Complete `row` (the active quest) at `at`: its steps are filled, the reward paid (times an
+/// armed `quest_reward`, which is used up) and the chain raised, then rules see the
+/// `quest_completed` event. The caller holds the transaction.
+pub(crate) fn complete(
+    store: &Store,
+    rules: &Rules,
+    cfg: &Config,
+    row: &mut QuestRow,
+    at: DateTime<Utc>,
+    tz: FixedOffset,
+    out: &mut Outcome,
+) -> Result<()> {
+    let steps = snap_steps(&row.steps);
+    row.progress.resize(steps.len(), 0);
+    if row.progress.iter().zip(&steps).any(|(have, s)| *have < s.need) {
+        for (have, s) in row.progress.iter_mut().zip(&steps) {
+            *have = (*have).max(s.need);
+        }
+        store.set_quest_progress(row.id, &row.progress)?;
+    }
     let ch = chain(store)?;
     let n = ch.n + 1;
     set_meta_u32(store, QUEST_CHAIN, n)?;
     set_meta_u32(store, QUEST_BEST_CHAIN, ch.best.max(n))?;
-    let xp = reward(row.xp, row.multiplier);
+    let mut xp = reward(row.xp, row.multiplier);
+    if let Some(bonus) = effects::consume_armed(store, "quest_reward", false)? {
+        if let Effect::QuestReward { mult } = bonus.effect {
+            xp = reward(xp, mult);
+        }
+    }
     let data = json!({ "quest_id": row.quest_id, "tier": row.tier, "chain": n, "multiplier": row.multiplier, "xp": xp });
     let mut qev = Event::new(EventKind::QuestCompleted, Source::Quest, None, data);
-    qev.ts = ev.ts;
+    qev.ts = at;
     store.insert_event(&qev)?;
     let broken = records::update(store, &qev, tz)?;
-    store.resolve_quest(row.id, "completed", Some(&qev.id), ev.ts)?;
+    store.resolve_quest(row.id, "completed", Some(&qev.id), at)?;
     if xp > 0 {
         let label = format!("Quest: {}", row.name);
         store.add_xp(&qev.id, xp, &label, None, qev.ts)?;
@@ -417,16 +568,21 @@ pub(crate) fn advance(store: &Store, rules: &Rules, cfg: &Config, ev: &Event, tz
     }
     apply_rules(store, rules, cfg, &qev, &[], tz, &broken, out)?;
     out.drop_sources.push(DropSource { from: DropFrom::Quest, id: row.quest_id.clone(), tier: parse_tier(&row.tier) });
-    out.quest = Some(view(&row, QuestStatus::Completed));
+    out.quest = Some(view(row, QuestStatus::Completed));
     Ok(())
 }
 
-/// Fail `row` (the active quest, past its deadline): reset the chain, record `quest_failed` at the
-/// deadline and run its rules into `out`. The caller holds the transaction.
+/// Fail `row` (the active quest, past its deadline): reset the chain (unless an armed
+/// `chain_ward` is used up instead), record `quest_failed` at the deadline and run its rules
+/// into `out`. The caller holds the transaction.
 pub(crate) fn fail(store: &Store, rules: &Rules, cfg: &Config, row: &QuestRow, tz: FixedOffset, out: &mut Outcome) -> Result<(Event, QuestView)> {
-    let lost = chain(store)?.n;
-    set_meta_u32(store, QUEST_CHAIN, 0)?;
-    let data = json!({ "quest_id": row.quest_id, "tier": row.tier, "chain_lost": lost });
+    let data = if effects::consume_armed(store, "chain_ward", false)?.is_some() {
+        json!({ "quest_id": row.quest_id, "tier": row.tier, "chain_lost": 0, "warded": true })
+    } else {
+        let lost = chain(store)?.n;
+        set_meta_u32(store, QUEST_CHAIN, 0)?;
+        json!({ "quest_id": row.quest_id, "tier": row.tier, "chain_lost": lost })
+    };
     let mut qev = Event::new(EventKind::QuestFailed, Source::Quest, None, data);
     qev.ts = row.deadline;
     store.insert_event(&qev)?;
@@ -445,6 +601,7 @@ mod tests {
     use crate::rules::parse_rule;
     use chrono::Duration;
     use serde_json::{json, Value};
+    use crate::loot::{effects, Effect, ItemDef, ItemState, Length};
 
     const SHIP_IT: &str = include_str!("../../assets/quests/ship_it_speedrun.toml");
     const HOT_STREAK: &str = include_str!("../../assets/quests/hot_streak.toml");
@@ -499,7 +656,7 @@ mod tests {
     /// Process `trigger`, offer `def` for it and accept at T (`t0`).
     fn start(store: &Store, def: &QuestDef, trigger: &Event) -> QuestView {
         run(store, &Rules::default(), trigger);
-        let offer = offer_for(store, std::slice::from_ref(def), &Config::default(), trigger, t0(), tz(), &mut zero())
+        let offer = offer_for(store, std::slice::from_ref(def), &[], &Config::default(), trigger, t0(), tz(), &mut zero())
             .unwrap()
             .expect("offer");
         accept(store, &offer, t0()).unwrap()
@@ -525,7 +682,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let cfg = Config::default();
         let quests = [easy(1.0)];
-        let offer = |e: &Event, roll: f64| offer_for(&store, &quests, &cfg, e, t0(), tz(), &mut || roll).unwrap();
+        let offer = |e: &Event, roll: f64| offer_for(&store, &quests, &[], &cfg, e, t0(), tz(), &mut || roll).unwrap();
         let mut old = ev(EventKind::Commit, "r", mins(-1), json!({}));
         old.backfill = true;
         assert!(offer(&old, 0.0).is_none(), "backfill");
@@ -538,8 +695,8 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let half = [easy(0.5)];
         let e = ev(EventKind::Commit, "r", mins(0), json!({}));
-        assert!(offer_for(&store, &half, &cfg, &e, t0(), tz(), &mut || 0.7).unwrap().is_none(), "roll misses");
-        assert!(offer_for(&store, &half, &cfg, &e, t0(), tz(), &mut || 0.3).unwrap().is_some(), "a miss starts no gap");
+        assert!(offer_for(&store, &half, &[], &cfg, &e, t0(), tz(), &mut || 0.7).unwrap().is_none(), "roll misses");
+        assert!(offer_for(&store, &half, &[], &cfg, &e, t0(), tz(), &mut || 0.3).unwrap().is_some(), "a miss starts no gap");
     }
 
     /// Each candidate rolls its own `chance`; when several hit, one more roll picks among them.
@@ -556,7 +713,7 @@ mod tests {
         let pick = |rolls: &[f64]| {
             let store = Store::open_in_memory().unwrap();
             let mut it = rolls.iter().copied();
-            offer_for(&store, &quests, &cfg, &e, t0(), tz(), &mut || it.next().expect("one roll too many")).unwrap().map(|o| o.quest_id)
+            offer_for(&store, &quests, &[], &cfg, &e, t0(), tz(), &mut || it.next().expect("one roll too many")).unwrap().map(|o| o.quest_id)
         };
         // A sure thing earlier in the order does not stop a later quest from rolling.
         assert_eq!(pick(&[0.0, 0.2, 0.75]).as_deref(), Some("second"), "both hit; the pick roll chooses the second");
@@ -565,7 +722,7 @@ mod tests {
         let halves = [named("a", 0.5), named("b", 0.5)];
         let store = Store::open_in_memory().unwrap();
         let mut it = [0.6, 0.7].into_iter();
-        assert!(offer_for(&store, &halves, &cfg, &e, t0(), tz(), &mut || it.next().unwrap()).unwrap().is_none(), "every roll misses");
+        assert!(offer_for(&store, &halves, &[], &cfg, &e, t0(), tz(), &mut || it.next().unwrap()).unwrap().is_none(), "every roll misses");
     }
 
     #[test]
@@ -575,7 +732,7 @@ mod tests {
         let cfg = no_gap();
         let at = |m: i64| {
             let e = ev(EventKind::Commit, "r", mins(m), json!({"github_repo": "r"}));
-            offer_for(&store, &quests, &cfg, &e, mins(m), tz(), &mut zero()).unwrap()
+            offer_for(&store, &quests, &[], &cfg, &e, mins(m), tz(), &mut zero()).unwrap()
         };
         assert!(at(0).is_some());
         assert!(at(60).is_none(), "24 h cooldown");
@@ -588,11 +745,11 @@ mod tests {
         let cfg = no_gap();
         let quests = [easy(1.0)];
         let e = ev(EventKind::Commit, "r", mins(0), json!({}));
-        let o = offer_for(&store, &quests, &cfg, &e, t0(), tz(), &mut zero()).unwrap().unwrap();
+        let o = offer_for(&store, &quests, &[], &cfg, &e, t0(), tz(), &mut zero()).unwrap().unwrap();
         accept(&store, &o, t0()).unwrap();
-        assert!(offer_for(&store, &quests, &cfg, &e, t0(), tz(), &mut zero()).unwrap().is_none());
+        assert!(offer_for(&store, &quests, &[], &cfg, &e, t0(), tz(), &mut zero()).unwrap().is_none());
         cancel(&store, t0()).unwrap();
-        assert!(offer_for(&store, &quests, &cfg, &e, t0(), tz(), &mut zero()).unwrap().is_some());
+        assert!(offer_for(&store, &quests, &[], &cfg, &e, t0(), tz(), &mut zero()).unwrap().is_some());
     }
 
     #[test]
@@ -602,7 +759,7 @@ mod tests {
         def.trigger.push(EventKind::QuestCompleted);
         let mut e = Event::new(EventKind::QuestCompleted, Source::Quest, None, json!({}));
         e.ts = t0();
-        assert!(offer_for(&store, &[def], &Config::default(), &e, t0(), tz(), &mut zero()).unwrap().is_none());
+        assert!(offer_for(&store, &[def], &[], &Config::default(), &e, t0(), tz(), &mut zero()).unwrap().is_none());
     }
 
     #[test]
@@ -610,9 +767,9 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let cfg: Config = toml::from_str("[paths]\nexclude = ['C:/Temp']\n").unwrap();
         let e = ev(EventKind::Commit, "C:/Temp/scratch", t0(), json!({}));
-        assert!(offer_for(&store, &[easy(1.0)], &cfg, &e, t0(), tz(), &mut zero()).unwrap().is_none());
+        assert!(offer_for(&store, &[easy(1.0)], &[], &cfg, &e, t0(), tz(), &mut zero()).unwrap().is_none());
         let e = ev(EventKind::Commit, "C:/work/app", t0(), json!({}));
-        assert!(offer_for(&store, &[easy(1.0)], &cfg, &e, t0(), tz(), &mut zero()).unwrap().is_some());
+        assert!(offer_for(&store, &[easy(1.0)], &[], &cfg, &e, t0(), tz(), &mut zero()).unwrap().is_some());
     }
 
     #[test]
@@ -620,10 +777,10 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let cfg: Config = toml::from_str("[quests]\nenabled = false\n").unwrap();
         let e = ev(EventKind::Commit, "r", t0(), json!({}));
-        assert!(offer_for(&store, &[easy(1.0)], &cfg, &e, t0(), tz(), &mut zero()).unwrap().is_none());
+        assert!(offer_for(&store, &[easy(1.0)], &[], &cfg, &e, t0(), tz(), &mut zero()).unwrap().is_none());
         let mut off = easy(1.0);
         off.enabled = false;
-        assert!(offer_for(&store, &[off], &Config::default(), &e, t0(), tz(), &mut zero()).unwrap().is_none());
+        assert!(offer_for(&store, &[off], &[], &Config::default(), &e, t0(), tz(), &mut zero()).unwrap().is_none());
     }
 
     #[test]
@@ -634,15 +791,15 @@ mod tests {
 enabled = false
 ").unwrap();
         let store = Store::open_in_memory().unwrap();
-        assert!(offer_for(&store, &quests, &off, &linked, t0(), tz(), &mut zero()).unwrap().is_none(), "github off");
+        assert!(offer_for(&store, &quests, &[], &off, &linked, t0(), tz(), &mut zero()).unwrap().is_none(), "github off");
         let store = Store::open_in_memory().unwrap();
         let local = ev(EventKind::Commit, "C:/w", mins(0), json!({}));
-        assert!(offer_for(&store, &quests, &Config::default(), &local, t0(), tz(), &mut zero()).unwrap().is_none(), "no github remote");
+        assert!(offer_for(&store, &quests, &[], &Config::default(), &local, t0(), tz(), &mut zero()).unwrap().is_none(), "no github remote");
         let store = Store::open_in_memory().unwrap();
-        assert!(offer_for(&store, &quests, &Config::default(), &linked, t0(), tz(), &mut zero()).unwrap().is_some());
+        assert!(offer_for(&store, &quests, &[], &Config::default(), &linked, t0(), tz(), &mut zero()).unwrap().is_some());
         // Quests without a GitHub step still offer with GitHub off.
         let store = Store::open_in_memory().unwrap();
-        assert!(offer_for(&store, &[q(HOT_STREAK)], &off, &local, t0(), tz(), &mut zero()).unwrap().is_some());
+        assert!(offer_for(&store, &[q(HOT_STREAK)], &[], &off, &local, t0(), tz(), &mut zero()).unwrap().is_some());
     }
 
     /// A store whose latest poll saw open PRs with these heads (`[]` writes an empty list).
@@ -657,7 +814,7 @@ enabled = false
     }
 
     fn offers(store: &Store, def: &QuestDef, e: &Event) -> bool {
-        offer_for(store, std::slice::from_ref(def), &Config::default(), e, t0(), tz(), &mut zero()).unwrap().is_some()
+        offer_for(store, std::slice::from_ref(def), &[], &Config::default(), e, t0(), tz(), &mut zero()).unwrap().is_some()
     }
 
     #[test]
@@ -722,13 +879,13 @@ enabled = false
         assert_eq!(cfg.github.poll_minutes, 10);
         let store = Store::open_in_memory().unwrap();
         let pr = ev(EventKind::PrOpened, "o/w", mins(-12), json!({"url": "u"}));
-        assert!(offer_for(&store, &quests, &cfg, &pr, t0(), tz(), &mut zero()).unwrap().is_some(), "12 min old PR");
+        assert!(offer_for(&store, &quests, &[], &cfg, &pr, t0(), tz(), &mut zero()).unwrap().is_some(), "12 min old PR");
         let store = Store::open_in_memory().unwrap();
         let late = ev(EventKind::PrOpened, "o/w", mins(-16), json!({"url": "u"}));
-        assert!(offer_for(&store, &quests, &cfg, &late, t0(), tz(), &mut zero()).unwrap().is_none(), "past poll + 5");
+        assert!(offer_for(&store, &quests, &[], &cfg, &late, t0(), tz(), &mut zero()).unwrap().is_none(), "past poll + 5");
         let store = Store::open_in_memory().unwrap();
         let commit = ev(EventKind::Commit, "r", mins(-6), json!({}));
-        assert!(offer_for(&store, &[easy(1.0)], &cfg, &commit, t0(), tz(), &mut zero()).unwrap().is_none(), "6 min old commit");
+        assert!(offer_for(&store, &[easy(1.0)], &[], &cfg, &commit, t0(), tz(), &mut zero()).unwrap().is_none(), "6 min old commit");
     }
 
     #[test]
@@ -916,12 +1073,12 @@ enabled = false
         let store = Store::open_in_memory().unwrap();
         let cfg = QuestsConfig::default();
         store.meta_set(QUEST_CHAIN, "2").unwrap();
-        assert!(!pass(&store, &cfg).unwrap());
-        assert!(!pass(&store, &cfg).unwrap());
+        assert!(!pass(&store, &cfg, &[]).unwrap());
+        assert!(!pass(&store, &cfg, &[]).unwrap());
         assert_eq!(chain(&store).unwrap().passes, 2);
-        assert!(pass(&store, &cfg).unwrap());
+        assert!(pass(&store, &cfg, &[]).unwrap());
         assert_eq!((chain(&store).unwrap().n, chain(&store).unwrap().passes), (0, 0));
-        pass(&store, &cfg).unwrap();
+        pass(&store, &cfg, &[]).unwrap();
         assert_eq!(chain(&store).unwrap().passes, 1);
         start(&store, &q(HOT_STREAK), &ev(EventKind::Commit, "r", mins(-1), json!({})));
         assert_eq!(chain(&store).unwrap().passes, 0, "accept resets passes");
@@ -950,7 +1107,7 @@ enabled = false
         let rules = Rules { list: vec![fumble], ..Default::default() };
         let trigger = ev(EventKind::Commit, "r", mins(-1), json!({}));
         run(&store, &rules, &trigger);
-        let offer = offer_for(&store, &[q(HOT_STREAK)], &Config::default(), &trigger, t0(), tz(), &mut zero()).unwrap().unwrap();
+        let offer = offer_for(&store, &[q(HOT_STREAK)], &[], &Config::default(), &trigger, t0(), tz(), &mut zero()).unwrap().unwrap();
         let mut unlocked = vec![];
         for i in 0..3 {
             accept(&store, &offer, mins(i * 120)).unwrap();
@@ -991,5 +1148,256 @@ enabled = false
         let o = run(&store, &rules, &ev(EventKind::PrOpened, "r", mins(2), json!({})));
         assert_eq!(o.unlocks.len(), 1, "the quest_completed rule unlocked");
         assert_eq!(o.drop_sources, vec![DropSource { from: DropFrom::Quest, id: def.id.clone(), tier: def.tier }]);
+    }
+
+    const MOP: &str = include_str!("../../assets/quests/mop_up_duty.toml");
+
+    fn item(text: &str) -> ItemDef {
+        crate::loot::parse_item(text).unwrap()
+    }
+
+    /// Put a bag copy of `id` in charm slot `slot`.
+    fn equip(store: &Store, id: &str, slot: u32) {
+        let row = store.insert_item(id, t0()).unwrap();
+        store.set_item_state(row, ItemState::Equipped, Some(slot), t0()).unwrap();
+    }
+
+    /// Start (or arm) `e` from a fresh bag item.
+    fn arm(store: &Store, e: Effect, curse: bool) {
+        let row = store.insert_item("thing", t0()).unwrap();
+        effects::start(store, row, "thing", &e, curse, t0()).unwrap();
+    }
+
+    fn named(id: &str) -> QuestDef {
+        let mut d = easy(1.0);
+        d.id = id.into();
+        d
+    }
+
+    #[test]
+    fn quest_chance_charm_raises_roll() {
+        let quests = [easy(0.04)];
+        let items = [item(include_str!("../../assets/items/rabbits_foot.toml"))];
+        let cfg = no_gap();
+        let e = ev(EventKind::Commit, "r", t0(), json!({}));
+        let store = Store::open_in_memory().unwrap();
+        assert!(offer_for(&store, &quests, &items, &cfg, &e, t0(), tz(), &mut || 0.05).unwrap().is_none(), "0.05 misses 0.04");
+        equip(&store, "rabbits_foot", 1);
+        assert!(offer_for(&store, &quests, &items, &cfg, &e, t0(), tz(), &mut || 0.05).unwrap().is_some(), "0.04 + 0.02 charm");
+
+        // A running quest_chance ticks once per event that has a candidate.
+        let store = Store::open_in_memory().unwrap();
+        arm(&store, Effect::QuestChance { add: 0.02, len: Some(Length::Events(1)) }, false);
+        let push = ev(EventKind::Push, "r", t0(), json!({}));
+        assert!(offer_for(&store, &quests, &[], &cfg, &push, t0(), tz(), &mut || 0.05).unwrap().is_none());
+        assert_eq!(effects::running(&store, t0()).unwrap().len(), 1, "no candidate, no tick");
+        assert!(offer_for(&store, &quests, &[], &cfg, &e, t0(), tz(), &mut || 0.05).unwrap().is_some(), "0.04 + 0.02 tonic");
+        assert!(effects::running(&store, t0()).unwrap().is_empty(), "the one event was counted");
+    }
+
+    #[test]
+    fn pass_forgiveness_keeps_pass_count() {
+        let store = Store::open_in_memory().unwrap();
+        let cfg = QuestsConfig::default();
+        let items = [item(include_str!("../../assets/items/forgiving_pendant.toml"))];
+        store.meta_set(QUEST_CHAIN, "2").unwrap();
+        assert!(!pass(&store, &cfg, &items).unwrap());
+        assert_eq!(chain(&store).unwrap().passes, 1);
+        equip(&store, "forgiving_pendant", 1);
+        for _ in 0..5 {
+            assert!(!pass(&store, &cfg, &items).unwrap());
+        }
+        assert_eq!(chain(&store).unwrap(), Chain { n: 2, best: 0, passes: 1 });
+    }
+
+    #[test]
+    fn ward_saves_chain_once() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = Rules::default();
+        let cfg = Config::default();
+        store.meta_set(QUEST_CHAIN, "3").unwrap();
+        arm(&store, Effect::ChainWard, false);
+        let trigger = ev(EventKind::Commit, "r", mins(-1), json!({}));
+        run(&store, &rules, &trigger);
+        let offer = offer_for(&store, &[q(HOT_STREAK)], &[], &cfg, &trigger, t0(), tz(), &mut zero()).unwrap().unwrap();
+        accept(&store, &offer, t0()).unwrap();
+        let (e, _, _) = expire_quest(&store, &rules, &cfg, mins(31), tz()).unwrap().unwrap();
+        assert_eq!((e.data["warded"].as_bool(), e.data["chain_lost"].as_u64()), (Some(true), Some(0)));
+        assert_eq!(chain(&store).unwrap().n, 3, "the ward kept the chain");
+        assert!(effects::armed(&store, "chain_ward", false).unwrap().is_none(), "used up");
+
+        accept(&store, &offer, mins(120)).unwrap();
+        let (e, _, _) = expire_quest(&store, &rules, &cfg, mins(151), tz()).unwrap().unwrap();
+        assert_eq!((e.data.get("warded"), e.data["chain_lost"].as_u64()), (None, Some(3)));
+        assert_eq!(chain(&store).unwrap().n, 0);
+    }
+
+    #[test]
+    fn quest_reward_multiplies_completion_once() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = Rules::default();
+        arm(&store, Effect::QuestReward { mult: 2.0 }, false);
+        let trigger = ev(EventKind::Commit, "r", mins(-1), json!({}));
+        run(&store, &rules, &trigger);
+        let offer = offer_for(&store, &[q(HOT_STREAK)], &[], &Config::default(), &trigger, t0(), tz(), &mut zero()).unwrap().unwrap();
+        let quest_gain = |o: &Outcome| o.xp_gains.iter().find(|g| g.label == "Quest: Hot Streak").map(|g| g.amount);
+        let finish = |at: i64| {
+            accept(&store, &offer, mins(at)).unwrap();
+            let mut last = Outcome::default();
+            for m in 1..=4 {
+                last = run(&store, &rules, &ev(EventKind::Commit, "r", mins(at + m), json!({})));
+            }
+            assert_eq!(last.quest.as_ref().map(|v| v.status), Some(QuestStatus::Completed));
+            last
+        };
+        let o = finish(0);
+        assert_eq!(quest_gain(&o), Some(250), "125 x 1.0 x 2");
+        let done = store.events_of(&[EventKind::QuestCompleted], None).unwrap();
+        assert_eq!(done[0].data["xp"].as_u64(), Some(250));
+        assert!(effects::armed(&store, "quest_reward", false).unwrap().is_none(), "used up");
+        let o = finish(120);
+        assert_eq!(quest_gain(&o), Some(125), "the same offer again, no bonus");
+    }
+
+    #[test]
+    fn curse_quest_time_shortens_next_accept_floor_one_minute() {
+        let store = Store::open_in_memory().unwrap();
+        let offer = offer_for(&store, &[easy(1.0)], &[], &no_gap(), &ev(EventKind::Commit, "r", t0(), json!({})), t0(), tz(), &mut zero())
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.minutes, 30);
+        arm(&store, Effect::QuestTime { minutes: -20 }, true);
+        assert_eq!(accept(&store, &offer, t0()).unwrap().deadline, mins(10));
+        assert!(effects::armed(&store, "quest_time", true).unwrap().is_none(), "used up");
+        cancel(&store, t0()).unwrap();
+        arm(&store, Effect::QuestTime { minutes: -30 }, true);
+        assert_eq!(accept(&store, &offer, mins(60)).unwrap().deadline, mins(61), "never below a minute");
+        cancel(&store, mins(60)).unwrap();
+        assert_eq!(accept(&store, &offer, mins(120)).unwrap().deadline, mins(150), "only the next accept");
+    }
+
+    #[test]
+    fn no_pass_offer_flag_and_consumption() {
+        let store = Store::open_in_memory().unwrap();
+        let cfg = no_gap();
+        let quests = [easy(1.0)];
+        let e = ev(EventKind::Commit, "r", t0(), json!({}));
+        let offer = |store: &Store| offer_for(store, &quests, &[], &cfg, &e, t0(), tz(), &mut zero()).unwrap().unwrap();
+        assert!(offer(&store).can_pass);
+        arm(&store, Effect::NoPass { offers: 2 }, true);
+        assert!(!offer(&store).can_pass);
+        pass(&store, &cfg.quests, &[]).unwrap();
+        assert_eq!(effects::armed(&store, "no_pass", true).unwrap().unwrap().left, Some(1), "a pass answers one");
+        let o = offer(&store);
+        assert!(!o.can_pass);
+        accept(&store, &o, t0()).unwrap();
+        assert!(effects::armed(&store, "no_pass", true).unwrap().is_none(), "an accept answers one");
+        cancel(&store, t0()).unwrap();
+        assert!(offer(&store).can_pass);
+    }
+
+    #[test]
+    fn summon_uses_recent_matching_event_and_respects_cooldown() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = Rules::default();
+        let big = json!({"lines_added": 400, "lines_removed": 0});
+        run(&store, &rules, &ev(EventKind::Commit, "old", mins(-25 * 60), big.clone()));
+        run(&store, &rules, &ev(EventKind::Commit, "a", mins(-120), big.clone()));
+        run(&store, &rules, &ev(EventKind::Commit, "b", mins(-60), big.clone()));
+        run(&store, &rules, &ev(EventKind::Commit, "small", mins(-30), json!({"lines_added": 10, "lines_removed": 0})));
+        // min_gap_minutes is ignored: an offer was just shown.
+        store.meta_set(QUEST_LAST_OFFER, &t0().to_rfc3339()).unwrap();
+        let quests = [q(MOP)];
+        let cfg = Config::default();
+        let found = summon_candidates(&store, &quests, &cfg, t0(), tz(), None).unwrap();
+        let picked: Vec<(&str, Option<&str>)> = found.iter().map(|(d, e)| (d.id.as_str(), e.repo.as_deref())).collect();
+        assert_eq!(picked, [("mop_up_duty", Some("b"))], "the most recent matching event in 24 h");
+
+        let later = mins(5);
+        let offers = summon_offers(&store, &quests, &[], &cfg, later, tz(), 1, None, &mut zero()).unwrap();
+        assert_eq!(offers.len(), 1);
+        assert_eq!((offers[0].trigger.repo.as_deref(), offers[0].binding.repo.as_deref()), (Some("b"), Some("b")));
+        let stamp = later.to_rfc3339();
+        assert_eq!(store.meta_get(QUEST_LAST_OFFER).unwrap(), Some(stamp.clone()));
+        assert_eq!(store.meta_get(&last_offer_key("mop_up_duty")).unwrap(), Some(stamp));
+        assert!(summon_candidates(&store, &quests, &cfg, mins(60), tz(), None).unwrap().is_empty(), "24 h cooldown");
+    }
+
+    #[test]
+    fn summon_none_when_active_quest() {
+        let store = Store::open_in_memory().unwrap();
+        let trigger = ev(EventKind::Commit, "r", mins(-10), json!({}));
+        run(&store, &Rules::default(), &trigger);
+        let quests = [easy(1.0)];
+        let cfg = Config::default();
+        assert_eq!(summon_candidates(&store, &quests, &cfg, t0(), tz(), None).unwrap().len(), 1);
+        let off: Config = toml::from_str("[quests]\nenabled = false\n").unwrap();
+        assert!(summon_candidates(&store, &quests, &off, t0(), tz(), None).unwrap().is_empty(), "quests off");
+        let offer = summon_offers(&store, &quests, &[], &cfg, t0(), tz(), 1, None, &mut zero()).unwrap().remove(0);
+        accept(&store, &offer, t0()).unwrap();
+        assert!(summon_candidates(&store, &quests, &cfg, t0(), tz(), None).unwrap().is_empty());
+        assert!(summon_offers(&store, &quests, &[], &cfg, t0(), tz(), 1, None, &mut zero()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn summon_choice_distinct() {
+        let quests = [named("a"), named("b"), named("c")];
+        let cfg = Config::default();
+        let ids = |n: usize, roll: f64| {
+            let store = Store::open_in_memory().unwrap();
+            run(&store, &Rules::default(), &ev(EventKind::Commit, "r", mins(-10), json!({})));
+            let mut ids: Vec<String> =
+                summon_offers(&store, &quests, &[], &cfg, t0(), tz(), n, None, &mut || roll).unwrap().into_iter().map(|o| o.quest_id).collect();
+            ids.sort();
+            ids
+        };
+        for roll in [0.0, 0.5, 0.99] {
+            let two = ids(2, roll);
+            assert_eq!(two.len(), 2, "roll {roll}");
+            assert_ne!(two[0], two[1]);
+        }
+        assert_eq!(ids(5, 0.0), ["a", "b", "c"], "no more than there are candidates");
+    }
+
+    #[test]
+    fn reroll_excludes_current() {
+        let quests = [named("a"), named("b")];
+        let cfg = Config::default();
+        let store = Store::open_in_memory().unwrap();
+        run(&store, &Rules::default(), &ev(EventKind::Commit, "r", mins(-10), json!({})));
+        let found = summon_candidates(&store, &quests, &cfg, t0(), tz(), Some("a")).unwrap();
+        assert_eq!(found.iter().map(|(d, _)| d.id.as_str()).collect::<Vec<_>>(), ["b"]);
+        for roll in [0.0, 0.99] {
+            let o = summon_offers(&store, &quests, &[], &cfg, t0(), tz(), 1, Some("a"), &mut || roll).unwrap();
+            assert_eq!(o.iter().map(|o| o.quest_id.as_str()).collect::<Vec<_>>(), ["b"]);
+        }
+    }
+
+    #[test]
+    fn offer_shows_drop_chance() {
+        let e = ev(EventKind::Commit, "r", t0(), json!({}));
+        let store = Store::open_in_memory().unwrap();
+        let o = offer_for(&store, &[easy(1.0)], &[], &no_gap(), &e, t0(), tz(), &mut zero()).unwrap().unwrap();
+        assert!((o.drop_chance - 0.40).abs() < 1e-9, "bronze quest default");
+        // Equipped loot_luck counts.
+        let magpie = item(include_str!("../../assets/items/magpie_charm.toml"));
+        let luck = match magpie.effects[0] {
+            Effect::LootLuck { add } => add,
+            ref other => panic!("magpie is {other:?}"),
+        };
+        equip(&store, &magpie.id, 1);
+        let o = offer_for(&store, &[easy(1.0)], std::slice::from_ref(&magpie), &no_gap(), &e, t0(), tz(), &mut zero()).unwrap().unwrap();
+        assert!((o.drop_chance - (0.40 + luck)).abs() < 1e-9);
+        let summoned = summon_offers(&store, &[easy(1.0)], std::slice::from_ref(&magpie), &Config::default(), t0(), tz(), 1, None, &mut zero())
+            .unwrap();
+        assert!(summoned.is_empty(), "the trigger was never stored");
+        run(&store, &Rules::default(), &e);
+        let summoned = summon_offers(&store, &[easy(1.0)], std::slice::from_ref(&magpie), &Config::default(), mins(1), tz(), 1, None, &mut zero())
+            .unwrap();
+        assert!((summoned[0].drop_chance - (0.40 + luck)).abs() < 1e-9);
+        let mut off: Config = toml::from_str("[loot]\nenabled = false\n[quests]\nmin_gap_minutes = 0\n").unwrap();
+        off.quests.min_gap_minutes = 0;
+        let o = offer_for(&Store::open_in_memory().unwrap(), &[easy(1.0)], &[], &off, &e, t0(), tz(), &mut zero()).unwrap().unwrap();
+        assert_eq!(o.drop_chance, 0.0, "loot off");
     }
 }

@@ -1,5 +1,5 @@
 //! Loot box drops from achievements and quest completions.
-use super::def::Effect;
+use super::def::{Effect, ItemDef};
 use super::effects::equipped_effects;
 use super::record::record;
 use crate::config::Config;
@@ -14,11 +14,16 @@ use serde_json::json;
 /// The chance a `tier` source drops a box: the configured chance plus equipped `loot_luck`,
 /// clamped to 0..=1.
 pub fn chance(store: &Store, rules: &Rules, cfg: &Config, from: DropFrom, tier: Tier) -> Result<f64> {
+    chance_with(store, &rules.items, cfg, from, tier)
+}
+
+/// [`chance`], with the item definitions given directly.
+pub fn chance_with(store: &Store, items: &[ItemDef], cfg: &Config, from: DropFrom, tier: Tier) -> Result<f64> {
     let base = match from {
         DropFrom::Achievement => cfg.loot.achievement_drop.get(tier),
         DropFrom::Quest => cfg.loot.quest_drop.get(tier),
     };
-    let luck: f64 = equipped_effects(store, &rules.items)?
+    let luck: f64 = equipped_effects(store, items)?
         .iter()
         .map(|e| if let Effect::LootLuck { add } = e { *add } else { 0.0 })
         .sum();

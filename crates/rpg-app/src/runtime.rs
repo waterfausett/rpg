@@ -477,7 +477,7 @@ fn maybe_offer(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntim
     cfg.quests.enabled = true;
     let tz = local_offset(now);
     for ev in events {
-        match store_call(state, || quests::state::offer_for(&state.store, &rules.quests, &cfg, ev, now, tz, &mut || fastrand::f64())) {
+        match store_call(state, || quests::state::offer_for(&state.store, &rules.quests, &rules.items, &cfg, ev, now, tz, &mut || fastrand::f64())) {
             Ok(Some(offer)) => {
                 quest.next_id += 1;
                 let id = quest.next_id;
@@ -529,7 +529,8 @@ fn answer(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, id
     };
     let cfg = read(&state.cfg);
     if !yes {
-        match store_call(state, || quests::state::pass(&state.store, &cfg.quests)) {
+        let rules = state.rules.read().unwrap_or_else(|p| p.into_inner());
+        match store_call(state, || quests::state::pass(&state.store, &cfg.quests, &rules.items)) {
             Ok(true) => log(&state.paths, &format!("quest {} passed; chain broken", offer.quest_id)),
             Ok(false) => {}
             Err(e) => log(&state.paths, &format!("quest pass failed: {e:#}")),
@@ -583,8 +584,15 @@ fn github_step_left(view: &QuestView) -> bool {
     view.has_github_step && view.steps.iter().any(|s| s.have < s.need)
 }
 
-fn offer_ttl(cfg: &Config) -> chrono::Duration {
-    chrono::Duration::seconds(cfg.quests.offer_seconds as i64 + OFFER_GRACE_SECS)
+/// How long a pending offer may wait for an answer: `offer_seconds`, plus the equipped
+/// `offer_time` charms, plus a grace period.
+fn offer_ttl(state: &AppState, cfg: &Config) -> chrono::Duration {
+    let rules = state.rules.read().unwrap_or_else(|p| p.into_inner());
+    let bonus = loot::effects::offer_bonus_seconds(&state.store, &rules.items).unwrap_or_else(|e| {
+        log(&state.paths, &format!("reading offer_time charms failed: {e:#}"));
+        0
+    });
+    chrono::Duration::seconds(cfg.quests.offer_seconds as i64 + bonus as i64 + OFFER_GRACE_SECS)
 }
 
 /// Drop a stale pending offer, and resolve the active quest once its deadline has passed:
@@ -598,7 +606,7 @@ type ExpireFn<'a> = &'a dyn Fn(&Store, &Rules, &Config, DateTime<Utc>, FixedOffs
 fn deadline_check_with(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, now: DateTime<Utc>, expire: ExpireFn) {
     let cfg = read(&state.cfg);
     if let Some((id, _, at)) = &quest.pending {
-        if now - *at > offer_ttl(&cfg) {
+        if now - *at > offer_ttl(state, &cfg) {
             let id = *id;
             quest.pending = None;
             log(&state.paths, &format!("quest offer {id} went stale; dropped"));
@@ -661,7 +669,7 @@ fn deadline_check_with(state: &AppState, sink: &dyn OutcomeSink, quest: &mut Que
 fn next_wait(state: &AppState, quest: &QuestRuntime, now: DateTime<Utc>) -> Duration {
     let mut wait = chrono::Duration::from_std(TICK).expect("TICK fits");
     if let Some((_, _, at)) = &quest.pending {
-        wait = wait.min(*at + offer_ttl(&read(&state.cfg)) - now);
+        wait = wait.min(*at + offer_ttl(state, &read(&state.cfg)) - now);
     }
     if let Some(since) = quest.checking_since {
         wait = wait.min(since + CHECK_CAP - now);

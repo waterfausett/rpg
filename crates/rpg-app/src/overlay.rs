@@ -1056,6 +1056,8 @@ fallback = "LADDER"
             trigger: ev,
             binding: Default::default(),
             steps: vec![],
+            can_pass: true,
+            drop_chance: 0.6,
         };
         let mut p = Presenter::new();
         p.offer(9, offer);

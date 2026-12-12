@@ -199,6 +199,14 @@ pub fn equipped_effects(store: &Store, items: &[ItemDef]) -> Result<Vec<Effect>>
     Ok(out)
 }
 
+/// Extra seconds an offer stays up: the sum of the equipped `offer_time` charms.
+pub fn offer_bonus_seconds(store: &Store, items: &[ItemDef]) -> Result<u64> {
+    Ok(equipped_effects(store, items)?
+        .iter()
+        .map(|e| if let Effect::OfferTime { seconds } = e { u64::from(*seconds) } else { 0 })
+        .sum())
+}
+
 /// The active effects at `at`, after ending those whose `ends_at` is not after `at` and
 /// starting what queued behind them (from the moment the one ahead ended).
 pub fn running(store: &Store, at: DateTime<Utc>) -> Result<Vec<EffectRow>> {
@@ -459,6 +467,17 @@ mod tests {
         let ghost = store.insert_item("gone", t0()).unwrap();
         store.set_item_state(ghost, ItemState::Equipped, Some(2), t0()).unwrap();
         assert_eq!(equipped_effects(&store, &items).unwrap(), [Effect::FirstOfDay { kind: EventKind::Commit, bonus: 25 }]);
+    }
+
+    #[test]
+    fn offer_bonus_sums_equipped_offer_time() {
+        let store = Store::open_in_memory().unwrap();
+        let items = vec![parse_item(include_str!("../../assets/items/patient_hourglass_charm.toml")).unwrap()];
+        assert_eq!(offer_bonus_seconds(&store, &items).unwrap(), 0);
+        let bag = store.insert_item("patient_hourglass_charm", t0()).unwrap();
+        assert_eq!(offer_bonus_seconds(&store, &items).unwrap(), 0, "in the bag");
+        store.set_item_state(bag, ItemState::Equipped, Some(1), t0()).unwrap();
+        assert_eq!(offer_bonus_seconds(&store, &items).unwrap(), 30);
     }
 
     #[test]
