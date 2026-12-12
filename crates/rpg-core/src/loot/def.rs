@@ -485,6 +485,9 @@ fn dangling_ref(item: &ItemDef, items: &[ItemDef], skills: &[Skill]) -> Option<S
             Some(o) if o.category != item.category => {
                 return Some(format!("`looks_like` names `{target}`, which is not in the same category"))
             }
+            Some(o) if item.is_cursed() && o.name == item.name => {
+                return Some(format!("`name` must differ from `{target}`'s, so revealing the curse shows its true name"))
+            }
             Some(_) => {}
         }
     }
@@ -506,7 +509,7 @@ fn dangling_ref(item: &ItemDef, items: &[ItemDef], skills: &[Skill]) -> Option<S
 /// Load every `*.toml` in `dir` (sorted by filename). A missing dir means no items. Bad files are
 /// skipped and reported; on duplicate ids the first wins. An item that refers to nothing loaded
 /// (`looks_like`, `upgrades_to`, `skill_boost.skill`) is dropped too, and so is anything that
-/// pointed at it.
+/// pointed at it. So is a cursed item named the same as the item it looks like.
 pub fn load_dir(dir: &Path, skills: &[Skill]) -> (Vec<ItemDef>, Vec<RuleError>) {
     let mut items: Vec<ItemDef> = Vec::new();
     let mut files_of: Vec<PathBuf> = Vec::new();
@@ -879,6 +882,23 @@ curse_fallback = "Twice the exp. The next quest isn't optional. You drank it, ch
         for f in ["nope_look", "cursed_look", "up_nope", "wrong_cat", "boost_nope"] {
             assert!(errors.iter().any(|e| e.file.ends_with(format!("{f}.toml"))), "{f}: {errors:?}");
         }
+    }
+
+    #[test]
+    fn cursed_name_must_differ_from_disguise() {
+        let dir = tempfile::tempdir().unwrap();
+        let curse = "curse = [ { type = \"forced_summon\" } ]\ncurse_fallback = \"f\"\n";
+        write(dir.path(), "base.toml", &plain("base", ""));
+        // `plain` names an item after its id: this one takes the name of what it looks like.
+        let same = plain("same", &format!("looks_like = \"base\"\n{curse}")).replace("name = \"same\"", "name = \"base\"");
+        write(dir.path(), "same.toml", &same);
+        write(dir.path(), "own.toml", &plain("own", &format!("looks_like = \"base\"\n{curse}")));
+        let (items, errors) = load_dir(dir.path(), &skills());
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["base", "own"]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].file.ends_with("same.toml"));
+        assert!(errors[0].message.contains("name"), "{}", errors[0].message);
     }
 
     #[test]

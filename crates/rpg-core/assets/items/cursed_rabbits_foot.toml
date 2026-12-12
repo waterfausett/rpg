@@ -1,5 +1,5 @@
 id = "cursed_rabbits_foot"
-name = "Rabbit's Foot"
+name = "Cursed Rabbit's Foot"
 category = "charm"
 tier = "bronze"
 flavor = "Lucky for you. The rabbit seems oddly smug about it."
@@ -7,4 +7,4 @@ drops = [ { box = "bronze", weight = 1 }, { box = "silver", weight = 2 } ]
 effects = [ { type = "quest_chance", add = 0.05 } ]
 looks_like = "rabbits_foot"
 curse = [ { type = "xp_boost", mult = 0.5, events = 20 } ]
-curse_fallback = "More quests, sure. Also every commit is worth half for the next twenty. The foot was a trap. So was the rabbit."
+curse_fallback = "More quests, sure. Also all your exp is halved for the next twenty events. The foot was a trap. So was the rabbit."
