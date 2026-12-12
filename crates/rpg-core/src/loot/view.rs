@@ -208,10 +208,11 @@ fn stack(env: &Env, item_id: &str, copies: &[&ItemRow], bag: &[ItemRow], boxes: 
         return Ok(StackView { key, rows, count, face, target: TargetKind::None, blocked: Some(UNKNOWN_RELIC.into()), can_combine: false });
     };
     let face = face_of(env.store, &env.rules.items, item_id, def.category)?;
-    // What the item really takes: `can_use` checks the true definition.
-    let target = if def.effects.contains(&Effect::Identify) {
+    // What `can_use` checks it as: the disguise while it is unknown, so nothing gives it away.
+    let checked = shown_as(env.store, &env.rules.items, item_id)?.unwrap_or(def);
+    let target = if checked.effects.contains(&Effect::Identify) {
         TargetKind::Identify
-    } else if def.effects.contains(&Effect::Transmute) {
+    } else if checked.effects.contains(&Effect::Transmute) {
         TargetKind::Box
     } else {
         TargetKind::None
@@ -310,7 +311,7 @@ pub fn effect_summary(e: &Effect, left: Option<u32>, ends_at: Option<DateTime<Ut
 mod tests {
     use super::*;
     use crate::event::EventKind;
-    use crate::loot::actions::{equip, use_item, NOTHING_TO_IDENTIFY, NO_QUEST};
+    use crate::loot::actions::{equip, use_item, NOTHING_TO_IDENTIFY, NO_QUEST, NO_SUMMON};
     use crate::loot::{effects, parse_item};
     use crate::rules::parse_rule;
     use crate::skills::parse_skill;
@@ -325,6 +326,8 @@ mod tests {
     const GOLDEN: &str = include_str!("../../assets/items/golden_rabbits_foot.toml");
     const CURSED_FOOT: &str = include_str!("../../assets/items/cursed_rabbits_foot.toml");
     const TITLE: &str = include_str!("../../assets/items/title_merger_of_branches.toml");
+    const HORN: &str = include_str!("../../assets/items/summoning_horn.toml");
+    const JINXED: &str = include_str!("../../assets/items/jinxed_horn.toml");
 
     fn tz() -> FixedOffset {
         FixedOffset::east_opt(0).unwrap()
@@ -428,6 +431,33 @@ mod tests {
         assert_eq!(v.consumables[1].blocked.as_deref(), Some(NO_QUEST));
         assert_eq!(NO_QUEST, "No active quest.");
         assert!(v.consumables.iter().all(|s| s.target == TargetKind::None));
+    }
+
+    #[test]
+    fn unknown_cursed_is_blocked_like_its_disguise() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = rules_with(&[HORN, JINXED]);
+        let quest = crate::store::NewQuest {
+            quest_id: "q".into(),
+            name: "Q".into(),
+            tier: "bronze".into(),
+            trigger_event_id: "e".into(),
+            binding: serde_json::json!({}),
+            steps: serde_json::json!([]),
+            accepted_at: t0(),
+            deadline: mins(30),
+            chain_at_start: 0,
+            multiplier: 1.0,
+            xp: 10,
+        };
+        store.insert_quest(&quest).unwrap();
+        bag(&store, "jinxed_horn");
+        bag(&store, "summoning_horn");
+        let v = inv(&store, &rules);
+        assert_eq!(names(&v.consumables), ["Summoning Horn", "Summoning Horn"]);
+        assert_eq!(v.consumables[0].face, v.consumables[1].face);
+        let got: Vec<_> = v.consumables.iter().map(|s| (s.target, s.blocked.as_deref())).collect();
+        assert_eq!(got, [(TargetKind::None, Some(NO_SUMMON)), (TargetKind::None, Some(NO_SUMMON))], "no tell at a glance");
     }
 
     #[test]

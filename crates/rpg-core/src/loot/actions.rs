@@ -146,8 +146,9 @@ fn target_fits(def: &ItemDef, target: &Target) -> bool {
 }
 
 /// Whether bag row `row` can be used on `target` now. The inner `Err` is the reason shown on
-/// the sheet; the outer one a store failure or a target of the wrong kind. A cursed item is
-/// checked for its visible effects only, never its curse.
+/// the sheet; the outer one a store failure or a target of the wrong kind. An unknown cursed
+/// item is checked as its disguise, so it is refused exactly when the real item would be; a
+/// known one for its own effects. A curse is never checked.
 #[allow(clippy::too_many_arguments)]
 pub fn can_use(
     store: &Store,
@@ -161,14 +162,14 @@ pub fn can_use(
 ) -> Result<Result<(), String>> {
     let refuse = |reason: &str| Ok(Err(reason.to_string()));
     let Some(item) = in_bag(store, row)? else { return refuse(NOT_IN_BAG) };
-    let Some(def) = def_of(&rules.items, &item.item_id) else { return refuse(UNKNOWN_RELIC) };
-    if matches!(def.category, Category::Charm | Category::Title) {
+    let Some(shown) = shown_as(store, &rules.items, &item.item_id)? else { return refuse(UNKNOWN_RELIC) };
+    if matches!(shown.category, Category::Charm | Category::Title) {
         return refuse(NOT_USED);
     }
-    if !target_fits(def, target) {
-        bail!("{} can't be used on {target:?}", def.id);
+    if !target_fits(shown, target) {
+        bail!("{} can't be used on {target:?}", shown.id);
     }
-    for e in &def.effects {
+    for e in &shown.effects {
         match e {
             Effect::QuestTime { minutes } if *minutes > 0 => {
                 if live_quest(store, now)?.is_none() {
@@ -231,7 +232,8 @@ pub fn can_use(
 }
 
 /// Use bag row `row` on `target`: one transaction. Refused (an error with the reason, nothing
-/// consumed) unless [`can_use`] allows it. Runs the item's effects, and its curse too when it
+/// consumed) unless [`can_use`] allows it, which checks an unknown curse as its disguise. Runs
+/// the item's true effects, and its curse too when it
 /// is cursed, marks the row used and records `item_used`; a cursed item whose id wasn't known
 /// yet becomes known and records `curse_revealed` (`how = "used"`). Effects the runtime must
 /// carry out are in `side`; for [`Side::ForcedSummon`] the runtime consumes the armed
@@ -595,6 +597,7 @@ mod tests {
     const IDENTIFY: &str = include_str!("../../assets/items/scroll_of_identify.toml");
     const TRANSMUTER: &str = include_str!("../../assets/items/transmuter.toml");
     const HORN: &str = include_str!("../../assets/items/summoning_horn.toml");
+    const JINXED: &str = include_str!("../../assets/items/jinxed_horn.toml");
     const CROSSROADS: &str = include_str!("../../assets/items/crossroads_horn.toml");
     const REROLL: &str = include_str!("../../assets/items/reroll_die.toml");
     const RABBIT: &str = include_str!("../../assets/items/rabbits_foot.toml");
@@ -752,11 +755,12 @@ mod tests {
     }
 
     #[test]
-    fn cursed_checks_only_its_upside() {
+    fn known_cursed_checks_its_true_upside() {
         let store = Store::open_in_memory().unwrap();
-        let rules = rules_with(&[HORN, include_str!("../../assets/items/jinxed_horn.toml")]);
-        // Looks like a Summoning Horn, but its upside is quest_reward: no summon needed, and
+        let rules = rules_with(&[HORN, JINXED]);
+        // Known, so its true def is checked: the upside is quest_reward, no summon needed, and
         // the forced_summon curse isn't checked (no quest could be summoned now).
+        store.mark_known("item", "jinxed_horn", t0()).unwrap();
         let row = bag(&store, "jinxed_horn");
         assert_eq!(check(&store, &rules, row, Target::None, UseCtx { quests_on: false, dnd: true, ..ctx() }), Ok(()));
         let r = use_on(&store, &rules, row, Target::None).unwrap();
@@ -765,6 +769,40 @@ mod tests {
         assert!(effects::armed(&store, "quest_reward", false).unwrap().is_some());
         let forced = effects::armed(&store, "forced_summon", true).unwrap().expect("forced summon armed");
         assert_eq!((forced.item_row, forced.left), (row, Some(1)));
+        assert!(store.is_known("item", "jinxed_horn").unwrap());
+    }
+
+    #[test]
+    fn unknown_cursed_is_checked_as_its_disguise() {
+        let mut rules = rules_with(&[HORN, JINXED]);
+        rules.quests = vec![quest("[{ kind = \"push\" }]")];
+
+        // During an active quest a real horn can't summon, so neither can the disguised one,
+        // and nothing is consumed or revealed.
+        let store = Store::open_in_memory().unwrap();
+        start_quest(&store, &rules.quests[0]);
+        let real = bag(&store, "summoning_horn");
+        let jinxed = bag(&store, "jinxed_horn");
+        refused(&store, &rules, real, Target::None, ctx(), NO_SUMMON);
+        refused(&store, &rules, jinxed, Target::None, ctx(), NO_SUMMON);
+        assert!(!store.is_known("item", "jinxed_horn").unwrap());
+        assert!(events(&store, EventKind::ItemUsed).is_empty());
+        // The disguise's reasons come in its order.
+        for (c, reason) in [
+            (UseCtx { quests_on: false, dnd: true, ..ctx() }, QUESTS_OFF),
+            (UseCtx { dnd: true, offer_showing: true, ..ctx() }, DND),
+            (UseCtx { offer_showing: true, ..ctx() }, ON_OFFER),
+        ] {
+            refused(&store, &rules, jinxed, Target::None, c, reason);
+        }
+
+        // When a real horn could summon, the disguised one runs its true effects and curse.
+        let store = Store::open_in_memory().unwrap();
+        commit(&store, &rules, mins(-10));
+        let jinxed = bag(&store, "jinxed_horn");
+        let r = use_on(&store, &rules, jinxed, Target::None).unwrap();
+        assert_eq!(r.side, [Side::ForcedSummon], "no summon of its own");
+        assert!(effects::armed(&store, "quest_reward", false).unwrap().is_some());
         assert!(store.is_known("item", "jinxed_horn").unwrap());
     }
 

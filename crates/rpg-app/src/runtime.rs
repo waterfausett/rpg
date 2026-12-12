@@ -1356,6 +1356,9 @@ fallback = "Commit more."
         let sink = RecSink::default();
         let mut q = quiet();
         start_quest(&f, &sink, &mut q);
+        // Known, so it's checked as itself: an unknown one would be refused like a real horn
+        // during a quest.
+        f.state.store.mark_known("item", "jinxed_horn", Utc::now()).unwrap();
         let row = f.state.store.insert_item("jinxed_horn", Utc::now()).unwrap();
         let LootReply::Ok(v) = use_row(&f, &sink, &mut q, row) else { panic!("jinxed horn refused") };
         assert_eq!(v["curse"]["name"], "Jinxed Horn");
