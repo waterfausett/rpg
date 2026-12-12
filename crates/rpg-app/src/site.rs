@@ -357,15 +357,16 @@ async fn skill_detail(State(st): State<SiteState>, Path(id): Path<String>) -> Re
         None => Value::Null,
     };
     let unlocks = st.store.list_unlocks().map_err(internal)?;
-    v["ladders"] = Value::Array(
-        rules
-            .list
-            .iter()
-            .filter(|r| matches!(r.counter, Counter::SkillLevel))
-            .filter(|r| !r.hidden || unlocks.iter().any(|u| owns(r, &u.rule_id)))
-            .map(|r| skill_ladder_json(r, &v, &unlocks, false))
-            .collect(),
-    );
+    let mut ladders = Vec::new();
+    for r in rules.list.iter().filter(|r| matches!(r.counter, Counter::SkillLevel)) {
+        // As in `/api/achievements`: a hidden rule stays out until unlocked or identified.
+        let locked_hidden = r.hidden && !unlocks.iter().any(|u| owns(r, &u.rule_id));
+        let identified = locked_hidden && st.store.is_known("rule", &r.id).map_err(internal)?;
+        if !locked_hidden || identified {
+            ladders.push(skill_ladder_json(r, &v, &unlocks, identified));
+        }
+    }
+    v["ladders"] = Value::Array(ladders);
     Ok(Json(v))
 }
 
@@ -1310,6 +1311,27 @@ fallback = "A skill, levelled."
         let a = &v["achievements"][0];
         assert_eq!((a["name"].clone(), a["hint"].clone()), (json!("Merge Maestro"), json!("Merge something.")));
         assert_eq!((a["unlocked"].clone(), a["identified"].clone(), a["count"].clone()), (json!(false), json!(true), json!(0)));
+    }
+
+    #[tokio::test]
+    async fn skill_detail_unmasks_identified_hidden_ladder() {
+        let ladder = |id: &str| {
+            parse_rule(&format!(
+                "id = \"{id}\"\nname = \"Ladder {id}\"\nhint = \"Level up.\"\nhidden = true\ntrigger = [\"commit\"]\n\
+                 counter = {{ type = \"skill_level\" }}\ntiers = [{{ tier = \"bronze\", at = 2 }}]\nfallback = \"x\"\n"
+            ))
+            .unwrap()
+        };
+        let skill = rpg_core::skills::parse_skill("id = \"rust\"\nname = \"Rust\"\nglobs = [\"*.rs\"]\n").unwrap();
+        let st = state_with(Rules { list: vec![ladder("known"), ladder("secret")], skills: vec![skill], ..Default::default() });
+        st.store.add_skill_xp("e", "rust", "Rust", 5, Utc::now()).unwrap();
+        st.store.mark_known("rule", "known", Utc::now()).unwrap();
+        let v = get_json(&st, "/api/skills/rust").await;
+        let ladders = v["ladders"].as_array().unwrap();
+        assert_eq!(ladders.len(), 1, "the unidentified one stays out: {v}");
+        let l = &ladders[0];
+        assert_eq!((l["id"].clone(), l["name"].clone(), l["hint"].clone()), (json!("known.rust"), json!("Ladder known: Rust"), json!("Level up.")));
+        assert_eq!((l["unlocked"].clone(), l["identified"].clone()), (json!(false), json!(true)));
     }
 
     #[tokio::test]
