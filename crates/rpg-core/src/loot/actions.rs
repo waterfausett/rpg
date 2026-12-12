@@ -8,7 +8,7 @@ use crate::engine::{finish, in_tx, Outcome};
 use crate::event::EventKind;
 use crate::quests::state::{active_view, complete, summon_candidates, view, QuestStatus, QuestView};
 use crate::rules::{Rule, Rules, Tier};
-use crate::store::Store;
+use crate::store::{QuestRow, Store};
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use serde_json::json;
@@ -108,11 +108,16 @@ pub fn shown_as<'a>(store: &Store, items: &'a [ItemDef], item_id: &str) -> Resul
     Ok(Some(def))
 }
 
-/// Hidden rules never unlocked and not yet identified: what an Identify on an achievement
-/// can reveal.
+/// The active quest, unless its deadline has passed (it fails at the next expiry check).
+fn live_quest(store: &Store, now: DateTime<Utc>) -> Result<Option<QuestRow>> {
+    Ok(store.active_quest()?.filter(|q| q.deadline >= now))
+}
+
+/// Enabled hidden rules never unlocked and not yet identified: what an Identify on an
+/// achievement can reveal.
 fn unidentified<'a>(store: &Store, rules: &'a Rules) -> Result<Vec<&'a Rule>> {
     let mut out = Vec::new();
-    for r in rules.list.iter().filter(|r| r.hidden) {
+    for r in rules.list.iter().filter(|r| r.hidden && r.enabled) {
         if !store.rule_ever_unlocked(&r.id)? && !store.is_known("rule", &r.id)? {
             out.push(r);
         }
@@ -158,12 +163,12 @@ pub fn can_use(
     for e in &def.effects {
         match e {
             Effect::QuestTime { minutes } if *minutes > 0 => {
-                if store.active_quest()?.is_none() {
+                if live_quest(store, now)?.is_none() {
                     return refuse(NO_QUEST);
                 }
             }
             Effect::Shortcut => {
-                if store.active_quest()?.is_none() {
+                if live_quest(store, now)?.is_none() {
                     return refuse(NO_QUEST);
                 }
             }
@@ -281,12 +286,12 @@ fn apply(
 ) -> Result<()> {
     match e {
         Effect::QuestTime { minutes } if *minutes > 0 => {
-            let q = store.active_quest()?.ok_or_else(|| anyhow!("no active quest"))?;
+            let q = live_quest(store, now)?.ok_or_else(|| anyhow!("no active quest"))?;
             store.set_quest_deadline(q.id, q.deadline + Duration::minutes(i64::from(*minutes)))?;
             res.quest = active_view(store)?;
         }
         Effect::Shortcut => {
-            let mut q = store.active_quest()?.ok_or_else(|| anyhow!("no active quest"))?;
+            let mut q = live_quest(store, now)?.ok_or_else(|| anyhow!("no active quest"))?;
             let needs: Vec<u32> = view(&q, QuestStatus::Active).steps.iter().map(|s| s.need).collect();
             q.progress.resize(needs.len(), 0);
             if let Some(i) = (0..needs.len()).find(|&i| q.progress[i] < needs[i]) {
@@ -310,7 +315,11 @@ fn apply(
         Effect::SummonQuest => res.side.push(Side::Summon { n: 1 }),
         Effect::SummonChoice { n } => res.side.push(Side::Summon { n: *n }),
         Effect::Reroll => res.side.push(Side::Reroll),
-        Effect::ForcedSummon => res.side.push(Side::ForcedSummon),
+        Effect::ForcedSummon => {
+            // Armed too, so a forced summon survives a restart until the runtime fires it.
+            effects::start(store, row, &def.id, e, curse, now)?;
+            res.side.push(Side::ForcedSummon);
+        }
         other => effects::start(store, row, &def.id, other, curse, now)?,
     }
     Ok(())
@@ -536,6 +545,8 @@ mod tests {
         assert!(r.cursed);
         assert_eq!(r.side, [Side::ForcedSummon]);
         assert!(effects::armed(&store, "quest_reward", false).unwrap().is_some());
+        let forced = effects::armed(&store, "forced_summon", true).unwrap().expect("forced summon armed");
+        assert_eq!((forced.item_row, forced.left), (row, Some(1)));
         assert!(store.is_known("item", "jinxed_horn").unwrap());
     }
 
@@ -640,6 +651,23 @@ mod tests {
     }
 
     #[test]
+    fn identify_skips_disabled_rules() {
+        let store = Store::open_in_memory().unwrap();
+        let mut rules = rules_with(&[IDENTIFY]);
+        let mut off = hidden_rule("off", "pr_merged");
+        off.enabled = false;
+        rules.list = vec![off, hidden_rule("on", "pr_merged")];
+        let first = bag(&store, "scroll_of_identify");
+        assert_eq!(check(&store, &rules, first, Target::Achievement, ctx()), Ok(()));
+        // Roll 0.0 would pick the first rule, `off`, if disabled rules counted.
+        let r = use_with(&store, &rules, first, Target::Achievement, ctx(), 0.0).unwrap();
+        assert_eq!(r.identified, Some(Identified::Rule("on".into())));
+        assert!(!store.is_known("rule", "off").unwrap());
+        let second = bag(&store, "scroll_of_identify");
+        refused(&store, &rules, second, Target::Achievement, ctx(), "Nothing left to identify.");
+    }
+
+    #[test]
     fn nothing_left_to_identify() {
         let store = Store::open_in_memory().unwrap();
         let mut rules = rules_with(&[IDENTIFY]);
@@ -692,6 +720,29 @@ mod tests {
     }
 
     #[test]
+    fn expired_quest_is_not_active() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = rules_with(&[HOURGLASS, SHORTCUT]);
+        start_quest(&store, &quest("[{ kind = \"push\" }]"));
+        let glass = bag(&store, "hourglass");
+        let scroll = bag(&store, "shortcut_scroll");
+        let late = mins(31);
+        for row in [glass, scroll] {
+            let cfg = Config::default();
+            let reason = can_use(&store, &rules, &cfg, row, &Target::None, &ctx(), late, tz()).unwrap();
+            assert_eq!(reason, Err("No active quest.".to_string()));
+            let err = use_item(&store, &rules, &cfg, row, &Target::None, &ctx(), late, tz(), &mut || 0.0).unwrap_err();
+            assert_eq!(err.to_string(), "No active quest.");
+            assert_eq!(state(&store, row), ItemState::Bag, "nothing consumed");
+        }
+        let q = store.active_quest().unwrap().unwrap();
+        assert_eq!((q.deadline, q.progress.clone()), (mins(30), vec![0]), "the quest is untouched");
+        // At the deadline itself the quest is still live.
+        let at = mins(30);
+        assert_eq!(can_use(&store, &rules, &Config::default(), glass, &Target::None, &ctx(), at, tz()).unwrap(), Ok(()));
+    }
+
+    #[test]
     fn hourglass_extends_deadline() {
         let store = Store::open_in_memory().unwrap();
         let rules = rules_with(&[HOURGLASS]);
@@ -737,6 +788,10 @@ mod tests {
         rules.quests = vec![quest("[{ kind = \"push\" }]")];
         let horn = bag(&store, "summoning_horn");
         refused(&store, &rules, horn, Target::None, ctx(), "No quest can be summoned right now.");
+        // With no candidates too, quests being off is the reason given.
+        refused(&store, &rules, horn, Target::None, UseCtx { quests_on: false, ..ctx() }, "Quests are off.");
+        refused(&store, &rules, horn, Target::None, UseCtx { quests_on: false, dnd: true, ..ctx() }, "Quests are off.");
+        refused(&store, &rules, horn, Target::None, UseCtx { dnd: true, ..ctx() }, "Do not disturb is on.");
         commit(&store, &rules, mins(-10));
         refused(&store, &rules, horn, Target::None, UseCtx { quests_on: false, ..ctx() }, "Quests are off.");
         refused(&store, &rules, horn, Target::None, UseCtx { dnd: true, ..ctx() }, "Do not disturb is on.");
