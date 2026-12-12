@@ -2,10 +2,10 @@
 //! which events count and its `counter` what to do with them; `steps` are its tiers.
 use crate::event::EventKind;
 use crate::filters::{Filter, RawFilter};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
     Bronze,

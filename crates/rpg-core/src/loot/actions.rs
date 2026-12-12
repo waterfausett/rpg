@@ -1,5 +1,5 @@
 //! Using items: consumables' effects, curses revealing themselves, Identify and Transmute.
-use super::db::{EffectStatus, ItemRow, ItemState};
+use super::db::{EffectRow, EffectStatus, ItemRow, ItemState};
 use super::def::{Category, Effect, ItemDef};
 use super::effects;
 use super::record::record;
@@ -95,7 +95,7 @@ fn tier_above(t: Tier) -> Option<Tier> {
     })
 }
 
-fn def_of<'a>(items: &'a [ItemDef], item_id: &str) -> Option<&'a ItemDef> {
+pub(super) fn def_of<'a>(items: &'a [ItemDef], item_id: &str) -> Option<&'a ItemDef> {
     items.iter().find(|d| d.id == item_id)
 }
 
@@ -406,7 +406,16 @@ fn stuck(store: &Store, row: i64, now: DateTime<Utc>) -> Result<bool> {
     // Ends any curse whose minutes ran out first.
     effects::running(store, now)?;
     let open = store.effects_with(&[EffectStatus::Queued, EffectStatus::Active])?;
-    Ok(open.iter().any(|e| e.item_row == row && e.curse))
+    Ok(curse_holds(&open, row, now))
+}
+
+/// Whether `effects` hold a curse on item row `row` that hasn't run out at `now`: one not
+/// `Done`, and not an active one whose `ends_at` is at or before `now`. Reads nothing.
+pub(super) fn curse_holds(effects: &[EffectRow], row: i64, now: DateTime<Utc>) -> bool {
+    effects.iter().any(|e| {
+        let ran_out = e.status == EffectStatus::Active && e.ends_at.is_some_and(|end| end <= now);
+        e.item_row == row && e.curse && e.status != EffectStatus::Done && !ran_out
+    })
 }
 
 /// Unequip the most recently equipped charms beyond the slot count, skipping stuck cursed ones,
@@ -541,13 +550,18 @@ pub fn wear_title(store: &Store, rules: &Rules, row: Option<i64>) -> Result<()> 
 /// The worn title's text, or `None` if none is worn, its row has left the bag, or its
 /// definition is gone.
 pub fn worn_title(store: &Store, rules: &Rules) -> Result<Option<String>> {
-    let Some(row) = store.meta_get(TITLE_KEY)?.and_then(|v| v.parse::<i64>().ok()) else { return Ok(None) };
-    let Some(item) = in_bag(store, row)? else { return Ok(None) };
+    let Some(item) = worn_title_row(store)? else { return Ok(None) };
     let Some(def) = def_of(&rules.items, &item.item_id) else { return Ok(None) };
     Ok(def.effects.iter().find_map(|e| match e {
         Effect::Title { text } => Some(text.clone()),
         _ => None,
     }))
+}
+
+/// The bag row the worn-title meta key names, if it is still in the bag.
+pub(super) fn worn_title_row(store: &Store) -> Result<Option<ItemRow>> {
+    let Some(row) = store.meta_get(TITLE_KEY)?.and_then(|v| v.parse::<i64>().ok()) else { return Ok(None) };
+    in_bag(store, row)
 }
 
 #[cfg(test)]
