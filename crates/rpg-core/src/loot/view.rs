@@ -300,8 +300,9 @@ pub fn effect_summary(e: &Effect, left: Option<u32>, ends_at: Option<DateTime<Ut
     match (len, left, ends_at) {
         (Some(Length::Events(_)), Some(n), _) => format!("{text} · {n} left"),
         (Some(Length::Minutes(_)), _, Some(end)) => {
-            let secs = (end - now).num_seconds().max(0);
-            format!("{text} · {} min left", (secs + 59) / 60)
+            // Rounded up from the milliseconds left, so anything left reads at least 1 min.
+            let ms = (end - now).num_milliseconds().max(0);
+            format!("{text} · {} min left", (ms + 59_999) / 60_000)
         }
         _ => text,
     }
@@ -602,6 +603,10 @@ mod tests {
         let timed = Effect::QuestChance { add: 0.05, len: Some(Length::Minutes(10)) };
         let ends = now + Duration::seconds(61);
         assert_eq!(effect_summary(&timed, None, Some(ends), now, &skills), "+5% quest chance · 2 min left", "rounded up");
+        let left = |ms: i64| effect_summary(&timed, None, Some(now + Duration::milliseconds(ms)), now, &skills);
+        assert_eq!(left(60_500), "+5% quest chance · 2 min left", "sub-second part counts");
+        assert_eq!(left(60_000), "+5% quest chance · 1 min left");
+        assert_eq!(left(500), "+5% quest chance · 1 min left", "at least 1 while any remains");
     }
 
     #[test]
