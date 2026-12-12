@@ -27,5 +27,26 @@ pub(crate) fn record(
     store.insert_event(&ev)?;
     let broken = records::update(store, &ev, tz)?;
     apply_rules(store, rules, cfg, &ev, &[], tz, &broken, out)?;
+    out.loot_events.push(ev.clone());
     Ok(ev)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn record_appends_loot_events() {
+        let store = Store::open_in_memory().unwrap();
+        let tz = FixedOffset::east_opt(0).unwrap();
+        let at = Utc::now();
+        let mut out = Outcome::default();
+        let rules = Rules::default();
+        let cfg = Config::default();
+        let a = record(&store, &rules, &cfg, EventKind::ItemUsed, json!({ "item_id": "x" }), at, tz, &mut out).unwrap();
+        let b = record(&store, &rules, &cfg, EventKind::CurseRevealed, json!({ "item_id": "x" }), at, tz, &mut out).unwrap();
+        let ids: Vec<_> = out.loot_events.iter().map(|e| e.id.clone()).collect();
+        assert_eq!(ids, [a.id, b.id]);
+    }
 }

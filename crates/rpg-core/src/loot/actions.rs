@@ -62,19 +62,19 @@ pub struct UseResult {
     pub outcome: Outcome,
 }
 
-const NOT_IN_BAG: &str = "Not in your bag.";
-const UNKNOWN_RELIC: &str = "Unknown relic.";
-const NOT_USED: &str = "Charms are equipped, not used.";
-const NO_QUEST: &str = "No active quest.";
-const NO_OFFER: &str = "No offer showing.";
-const NO_SUMMON: &str = "No quest can be summoned right now.";
-const ON_OFFER: &str = "A quest is already on offer.";
-const NO_REROLL: &str = "No other quest can be offered.";
-const NOTHING_TO_IDENTIFY: &str = "Nothing left to identify.";
-const PICK_BOX: &str = "Pick an unopened box.";
-const CELESTIAL: &str = "Already celestial.";
-const QUESTS_OFF: &str = "Quests are off.";
-const DND: &str = "Do not disturb is on.";
+pub const NOT_IN_BAG: &str = "Not in your bag.";
+pub const UNKNOWN_RELIC: &str = "Unknown relic.";
+pub const NOT_USED: &str = "Charms are equipped, not used.";
+pub const NO_QUEST: &str = "No active quest.";
+pub const NO_OFFER: &str = "No offer showing.";
+pub const NO_SUMMON: &str = "No quest can be summoned right now.";
+pub const ON_OFFER: &str = "A quest is already on offer.";
+pub const NO_REROLL: &str = "No other quest can be offered.";
+pub const NOTHING_TO_IDENTIFY: &str = "Nothing left to identify.";
+pub const PICK_BOX: &str = "Pick an unopened box.";
+pub const CELESTIAL: &str = "Already celestial.";
+pub const QUESTS_OFF: &str = "Quests are off.";
+pub const DND: &str = "Do not disturb is on.";
 
 fn category_name(c: Category) -> &'static str {
     match c {
@@ -389,15 +389,15 @@ fn identify(
     }
 }
 
-const NOT_A_CHARM: &str = "Not a charm.";
-const NO_FREE_SLOT: &str = "No free slot.";
-const ALREADY_WEARING: &str = "Already wearing one.";
-const NOT_EQUIPPED: &str = "Not equipped.";
-const STUCK: &str = "Cursed. It won't come off.";
-const NEEDS_THREE: &str = "Combining needs 3 copies.";
-const NEEDS_CLEAN: &str = "Combining needs 3 clean copies.";
-const NO_UPGRADE: &str = "This doesn't combine.";
-const NOT_A_TITLE: &str = "Not a title.";
+pub const NOT_A_CHARM: &str = "Not a charm.";
+pub const NO_FREE_SLOT: &str = "No free slot.";
+pub const ALREADY_WEARING: &str = "Already wearing one.";
+pub const NOT_EQUIPPED: &str = "Not equipped.";
+pub const STUCK: &str = "Cursed. It won't come off.";
+pub const NEEDS_THREE: &str = "Combining needs 3 copies.";
+pub const NEEDS_CLEAN: &str = "Combining needs 3 clean copies.";
+pub const NO_UPGRADE: &str = "This doesn't combine.";
+pub const NOT_A_TITLE: &str = "Not a title.";
 /// Meta key naming the bag row of the worn title.
 const TITLE_KEY: &str = "loot_title";
 
@@ -712,6 +712,17 @@ mod tests {
         assert_eq!(revealed.len(), 1);
         assert_eq!(revealed[0].data, json!({ "item_id": "hex_of_the_hasty_hand", "how": "used" }));
         assert_eq!(commit(&store, &rules, mins(1)), 20, "the upside runs: 10 x 2");
+    }
+
+    #[test]
+    fn use_item_outcome_lists_its_events() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = rules_with(&[TONIC, HEX]);
+        let row = bag(&store, "hex_of_the_hasty_hand");
+        let r = use_on(&store, &rules, row, Target::None).unwrap();
+        let kinds: Vec<EventKind> = r.outcome.loot_events.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, [EventKind::ItemUsed, EventKind::CurseRevealed]);
+        assert_eq!(r.outcome.loot_events[0].id, events(&store, EventKind::ItemUsed)[0].id);
     }
 
     #[test]

@@ -88,6 +88,8 @@ pub struct Outcome {
     pub quest: Option<QuestView>,
     /// Unlocks and quest completions that may drop a box (never from loot or quest events).
     pub drop_sources: Vec<DropSource>,
+    /// Loot events recorded while producing this outcome, in recording order.
+    pub loot_events: Vec<Event>,
 }
 
 /// Process one event: record it, update records, award XP, evaluate rules.
