@@ -81,7 +81,7 @@ fn token_matches(given: &[u8], want: &[u8]) -> bool {
 }
 
 /// Rejects requests whose `Host` is not our own loopback address (DNS-rebinding defense),
-/// requires a matching `Origin` and `X-Rpg-Token` on `POST`, refuses `OPTIONS` (no CORS),
+/// requires a matching `Origin` and `X-Rpg-Token` on every method but GET/HEAD, refuses `OPTIONS` (no CORS),
 /// and marks every response `nosniff`.
 async fn guard(State(st): State<SiteState>, req: Request, next: Next) -> Response {
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
@@ -89,11 +89,12 @@ async fn guard(State(st): State<SiteState>, req: Request, next: Next) -> Respons
     let ok = ok
         && match *req.method() {
             Method::OPTIONS => false,
-            Method::POST => write_allowed(&st, req.headers()),
-            _ => true,
+            Method::GET | Method::HEAD => true,
+            _ => write_allowed(&st, req.headers()),
         };
     let mut res = if ok { next.run(req).await } else { StatusCode::FORBIDDEN.into_response() };
     res.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    res.headers_mut().insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     res
 }
 
@@ -424,17 +425,14 @@ async fn static_asset(State(st): State<SiteState>, uri: Uri) -> Response {
     let path = if path.is_empty() { "index.html" } else { path };
     let Some(f) = Assets::get(path) else { return StatusCode::NOT_FOUND.into_response() };
     let mime = f.metadata.mimetype().to_string();
-    let mut res = if path == "index.html" {
-        let html = String::from_utf8_lossy(&f.data).replace("__RPG_TOKEN__", &st.token);
-        ([(header::CONTENT_TYPE, mime.clone())], html).into_response()
-    } else {
-        ([(header::CONTENT_TYPE, mime.clone())], f.data.into_owned()).into_response()
-    };
-    if path == "index.html" {
+    let is_index = path == "index.html";
+    let body = if is_index { String::from_utf8_lossy(&f.data).replace("__RPG_TOKEN__", &st.token).into_bytes() } else { f.data.into_owned() };
+    let mut res = ([(header::CONTENT_TYPE, mime.as_str())], body).into_response();
+    if is_index {
         res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     if mime.starts_with("text/html") {
-        res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'"));
+        res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'"));
     }
     res
 }
@@ -988,7 +986,28 @@ fallback = "A skill, levelled."
         let (_, h) = status_with_host(&st, Some("evil.example:47474")).await;
         assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "also on 403");
         let res = router(st).oneshot(Request::get("/").header(header::HOST, TEST_HOST).body(Body::empty()).unwrap()).await.unwrap();
-        assert_eq!(res.headers()[header::CONTENT_SECURITY_POLICY], "default-src 'self'");
+        assert_eq!(res.headers()[header::CONTENT_SECURITY_POLICY], CSP);
+    }
+
+    const CSP: &str = "default-src 'self'; frame-ancestors 'none'";
+
+    #[tokio::test]
+    async fn responses_forbid_framing() {
+        let st = state_with(Rules::default());
+        let res = router(st.clone()).oneshot(Request::get("/").header(header::HOST, TEST_HOST).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.headers()[header::CONTENT_SECURITY_POLICY], CSP);
+        assert_eq!(res.headers()[header::X_FRAME_OPTIONS], "DENY");
+        let (_, h) = status_with_host(&st, Some(TEST_HOST)).await;
+        assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
+    }
+
+    #[tokio::test]
+    async fn put_and_delete_need_token() {
+        let st = state_with(Rules::default());
+        for m in [Method::PUT, Method::DELETE, Method::PATCH] {
+            let req = Request::builder().method(m.clone()).uri("/api/test/write").header(header::HOST, TEST_HOST).body(Body::empty()).unwrap();
+            assert_eq!(write_router(&st).oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "{m}");
+        }
     }
 
     #[tokio::test]
