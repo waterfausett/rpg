@@ -253,6 +253,9 @@ fn int_range(name: &str, v: i64, lo: i64, hi: i64) -> Result<(), String> {
     }
 }
 
+/// Builds a boost effect once its `mult` and `len` have been parsed and checked.
+type BoostCtor = Box<dyn FnOnce(f64, Length) -> Effect>;
+
 fn parse_effect(source: &toml::Value, place: Place) -> Result<Effect, String> {
     let mut table = source.as_table().ok_or("must be a table with a `type`")?.clone();
     let ty = match table.remove("type") {
@@ -270,7 +273,7 @@ fn parse_effect(source: &toml::Value, place: Place) -> Result<Effect, String> {
             if !matches!(place, Place::Consumable | Place::Curse) {
                 return Err(not_allowed());
             }
-            let (mult, len, effect): (f64, Option<Length>, Box<dyn FnOnce(f64, Length) -> Effect>) = if ty == "xp_boost" {
+            let (mult, len, effect): (f64, Option<Length>, BoostCtor) = if ty == "xp_boost" {
                 let r: RawXpBoost = de(rest)?;
                 let kinds = r.kinds;
                 if let Some(k) = kinds.iter().find(|k| k.is_internal()) {

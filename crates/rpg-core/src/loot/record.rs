@@ -11,6 +11,7 @@ use serde_json::Value;
 
 /// Insert a loot event at `at`, update records and run its rules into `out`. Its unlocks add no
 /// drop sources (loot events are internal). The caller holds the transaction.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn record(
     store: &Store,
     rules: &Rules,
