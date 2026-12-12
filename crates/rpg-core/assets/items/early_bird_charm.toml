@@ -1,0 +1,7 @@
+id = "early_bird_charm"
+name = "Early Bird Charm"
+category = "charm"
+tier = "silver"
+flavor = "Whispers about worms. You will pretend you did not hear it."
+drops = [ { box = "silver", weight = 4 }, { box = "gold", weight = 3 } ]
+effects = [ { type = "first_of_day", kind = "commit", bonus = 25 } ]

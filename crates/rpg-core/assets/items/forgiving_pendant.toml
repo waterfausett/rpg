@@ -1,0 +1,7 @@
+id = "forgiving_pendant"
+name = "Forgiving Pendant"
+category = "charm"
+tier = "platinum"
+flavor = "Pass on a quest and it looks the other way. It has seen worse."
+drops = [ { box = "platinum", weight = 3 }, { box = "legendary", weight = 3 } ]
+effects = [ { type = "pass_forgiveness" } ]

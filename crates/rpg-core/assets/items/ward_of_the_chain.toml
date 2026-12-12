@@ -1,0 +1,7 @@
+id = "ward_of_the_chain"
+name = "Ward of the Chain"
+category = "consumable"
+tier = "silver"
+flavor = "A small rune that says no to your streak breaking. Streaks are fragile. So are you."
+drops = [ { box = "silver", weight = 4 }, { box = "gold", weight = 4 } ]
+effects = [ { type = "chain_ward" } ]

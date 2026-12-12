@@ -1,0 +1,7 @@
+id = "elixir_of_momentum"
+name = "Elixir of Momentum"
+category = "consumable"
+tier = "silver"
+flavor = "Keeps you moving. The tab count agrees, if you ask the tabs."
+drops = [ { box = "silver", weight = 6 }, { box = "gold", weight = 4 } ]
+effects = [ { type = "xp_boost", mult = 1.25, minutes = 30 } ]

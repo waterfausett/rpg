@@ -1,0 +1,7 @@
+id = "patient_hourglass_charm"
+name = "Patient Hourglass"
+category = "charm"
+tier = "gold"
+flavor = "Offers hang around a little longer. So does the guilt."
+drops = [ { box = "gold", weight = 3 }, { box = "platinum", weight = 3 } ]
+effects = [ { type = "offer_time", seconds = 30 } ]

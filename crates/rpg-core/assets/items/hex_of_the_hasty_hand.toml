@@ -1,0 +1,10 @@
+id = "hex_of_the_hasty_hand"
+name = "Hex of the Hasty Hand"
+category = "consumable"
+tier = "silver"
+flavor = "Smells like cold brew, ambition, and a decision you'll regret."
+drops = [ { box = "silver", weight = 2 }, { box = "gold", weight = 2 } ]
+effects = [ { type = "xp_boost", kinds = ["commit"], mult = 2, events = 10 } ]
+looks_like = "tonic_of_focus"
+curse = [ { type = "no_pass", offers = 1 } ]
+curse_fallback = "Twice the exp. The next quest isn't optional. You drank it, champ."

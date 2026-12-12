@@ -1,6 +1,8 @@
 //! Item files as data: TOML files describing a consumable, charm or title.
 use crate::event::EventKind;
-use crate::rules::{Flavor, Tier};
+use crate::rules::{Flavor, RuleError, Tier};
+use crate::skills::Skill;
+use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -436,6 +438,12 @@ pub fn parse_item(text: &str) -> Result<ItemDef, String> {
     }
     let curse = parse_effects("curse", &r.curse, Place::Curse)?;
     if !curse.is_empty() {
+        if r.category == Category::Title {
+            return Err("a title can't have a `curse`".into());
+        }
+        if r.looks_like.is_none() {
+            return Err("`looks_like` is required when `curse` is set".into());
+        }
         if r.curse_fallback.is_none() {
             return Err("`curse_fallback` is required when `curse` is set".into());
         }
@@ -465,9 +473,78 @@ pub fn parse_item(text: &str) -> Result<ItemDef, String> {
     })
 }
 
+/// Why an item's references don't resolve against the other loaded items and skills, if they don't.
+fn dangling_ref(item: &ItemDef, items: &[ItemDef], skills: &[Skill]) -> Option<String> {
+    if let Some(target) = &item.looks_like {
+        match items.iter().find(|o| &o.id == target) {
+            None => return Some(format!("`looks_like` names unknown item `{target}`")),
+            Some(o) if o.is_cursed() => return Some(format!("`looks_like` names cursed item `{target}`")),
+            Some(o) if o.category != item.category => {
+                return Some(format!("`looks_like` names `{target}`, which is not in the same category"))
+            }
+            Some(_) => {}
+        }
+    }
+    if let Some(target) = &item.upgrades_to {
+        if !items.iter().any(|o| &o.id == target) {
+            return Some(format!("`upgrades_to` names unknown item `{target}`"));
+        }
+    }
+    for e in item.effects.iter().chain(&item.curse) {
+        if let Effect::SkillBoost { skill, .. } = e {
+            if !skills.iter().any(|s| &s.id == skill) {
+                return Some(format!("`skill_boost` names unknown skill `{skill}`"));
+            }
+        }
+    }
+    None
+}
+
+/// Load every `*.toml` in `dir` (sorted by filename). A missing dir means no items. Bad files are
+/// skipped and reported; on duplicate ids the first wins. An item that refers to nothing loaded
+/// (`looks_like`, `upgrades_to`, `skill_boost.skill`) is dropped too, and so is anything that
+/// pointed at it.
+pub fn load_dir(dir: &Path, skills: &[Skill]) -> (Vec<ItemDef>, Vec<RuleError>) {
+    let mut items: Vec<ItemDef> = Vec::new();
+    let mut files_of: Vec<PathBuf> = Vec::new();
+    let mut errors = Vec::new();
+    let mut files: Vec<PathBuf> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "toml"))
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (items, errors),
+        Err(e) => {
+            errors.push(RuleError { file: dir.to_path_buf(), message: e.to_string() });
+            return (items, errors);
+        }
+    };
+    files.sort();
+    for file in files {
+        let parsed = std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|t| parse_item(&t));
+        match parsed {
+            Ok(i) if items.iter().any(|x| x.id == i.id) => {
+                errors.push(RuleError { message: format!("duplicate id `{}`", i.id), file })
+            }
+            Ok(i) => {
+                items.push(i);
+                files_of.push(file);
+            }
+            Err(message) => errors.push(RuleError { file, message }),
+        }
+    }
+    while let Some(n) = (0..items.len()).find(|&n| dangling_ref(&items[n], &items, skills).is_some()) {
+        let message = dangling_ref(&items[n], &items, skills).expect("just found");
+        items.remove(n);
+        errors.push(RuleError { file: files_of.remove(n), message });
+    }
+    (items, errors)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::skills::Skill;
 
     const TONIC: &str = r#"
 id = "tonic_of_focus"
@@ -506,7 +583,7 @@ curse_fallback = "Twice the exp. The next quest isn't optional. You drank it, ch
     }
     fn cursed(effect: &str, curse: &str) -> String {
         format!(
-            "{}effects = [ {effect} ]\ncurse = [ {curse} ]\ncurse_fallback = \"oops\"\n",
+            "{}effects = [ {effect} ]\nlooks_like = \"y\"\ncurse = [ {curse} ]\ncurse_fallback = \"oops\"\n",
             head("consumable")
         )
     }
@@ -622,7 +699,7 @@ curse_fallback = "Twice the exp. The next quest isn't optional. You drank it, ch
         assert!(parse_item(&HEX.replace("curse_fallback = \"Twice the exp. The next quest isn't optional. You drank it, champ.\"\n", "")).is_err());
         // charm curse: lasting only
         let charm_curse = |c: &str| {
-            format!("{}effects = [ {{ type = \"loot_luck\", add = 0.05 }} ]\ncurse = [ {c} ]\ncurse_fallback = \"f\"\n", head("charm"))
+            format!("{}effects = [ {{ type = \"loot_luck\", add = 0.05 }} ]\nlooks_like = \"y\"\ncurse = [ {c} ]\ncurse_fallback = \"f\"\n", head("charm"))
         };
         assert!(parse_item(&charm_curse("{ type = \"xp_boost\", mult = 0.5, events = 5 }")).is_ok());
         assert!(parse_item(&charm_curse("{ type = \"no_pass\", offers = 1 }")).is_err());
@@ -730,5 +807,86 @@ curse_fallback = "Twice the exp. The next quest isn't optional. You drank it, ch
             let r = parse_item(&toml);
             assert_eq!(r.is_ok(), ok, "{label}: {r:?}\n{toml}");
         }
+    }
+
+    fn write(dir: &std::path::Path, name: &str, text: &str) {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+
+    fn skills() -> Vec<Skill> {
+        let (skills, errors) = crate::skills::load_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/skills"));
+        assert!(errors.is_empty());
+        skills
+    }
+
+    fn plain(id: &str, extra: &str) -> String {
+        format!(
+            "id = \"{id}\"\nname = \"{id}\"\ncategory = \"consumable\"\ntier = \"bronze\"\nflavor = \"f\"\n{extra}\neffects = [ {{ type = \"reroll\" }} ]\n"
+        )
+    }
+
+    #[test]
+    fn load_dir_skips_bad_and_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.toml", &plain("a", ""));
+        write(dir.path(), "b_bad.toml", "id = ");
+        write(dir.path(), "c_dup.toml", &plain("a", ""));
+        write(dir.path(), "d.toml", &plain("d", ""));
+        write(dir.path(), "notes.txt", "ignored");
+        let (items, errors) = load_dir(dir.path(), &skills());
+        assert_eq!(items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["a", "d"]);
+        assert_eq!(errors.len(), 2);
+        assert!(errors.iter().any(|e| e.file.ends_with("b_bad.toml")));
+        assert!(errors.iter().any(|e| e.file.ends_with("c_dup.toml") && e.message.contains("duplicate")));
+        let (none, errs) = load_dir(&dir.path().join("missing"), &skills());
+        assert!(none.is_empty() && errs.is_empty());
+    }
+
+    #[test]
+    fn dangling_refs_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = "curse = [ { type = \"forced_summon\" } ]\ncurse_fallback = \"f\"\n";
+        write(dir.path(), "base.toml", &plain("base", ""));
+        write(dir.path(), "fake.toml", &plain("fake", &format!("looks_like = \"base\"\n{fake}")));
+        write(dir.path(), "good.toml", &plain("good", ""));
+        write(dir.path(), "nope_look.toml", &plain("nope_look", &format!("looks_like = \"nope\"\n{fake}")));
+        write(dir.path(), "cursed_look.toml", &plain("cursed_look", &format!("looks_like = \"fake\"\n{fake}")));
+        let charm = |id: &str, extra: &str| {
+            format!("id = \"{id}\"\nname = \"n\"\ncategory = \"charm\"\ntier = \"bronze\"\nflavor = \"f\"\n{extra}\neffects = [ {{ type = \"loot_luck\", add = 0.05 }} ]\n")
+        };
+        write(dir.path(), "up_nope.toml", &charm("up_nope", "upgrades_to = \"nope\""));
+        write(dir.path(), "up_ok.toml", &charm("up_ok", "upgrades_to = \"up_target\""));
+        write(dir.path(), "up_target.toml", &charm("up_target", ""));
+        // looks_like must stay in the same category
+        write(dir.path(), "wrong_cat.toml", &charm("wrong_cat", &format!("looks_like = \"base\"\ncurse = [ {{ type = \"xp_boost\", mult = 0.5, events = 5 }} ]\ncurse_fallback = \"f\"\n")));
+        write(
+            dir.path(),
+            "boost_nope.toml",
+            &plain("boost_nope", "").replace("{ type = \"reroll\" }", "{ type = \"skill_boost\", skill = \"nope\", mult = 2, events = 5 }"),
+        );
+        write(
+            dir.path(),
+            "boost_ok.toml",
+            &plain("boost_ok", "").replace("{ type = \"reroll\" }", "{ type = \"skill_boost\", skill = \"rust\", mult = 2, events = 5 }"),
+        );
+        let (items, errors) = load_dir(dir.path(), &skills());
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["base", "boost_ok", "fake", "good", "up_ok", "up_target"]);
+        assert_eq!(errors.len(), 5, "{errors:?}");
+        for f in ["nope_look", "cursed_look", "up_nope", "wrong_cat", "boost_nope"] {
+            assert!(errors.iter().any(|e| e.file.ends_with(format!("{f}.toml"))), "{f}: {errors:?}");
+        }
+    }
+
+    #[test]
+    fn title_cannot_be_cursed_and_curse_needs_looks_like() {
+        let titled = format!(
+            "{}looks_like = \"y\"\neffects = [ {{ type = \"title\", text = \"T\" }} ]\ncurse = [ {{ type = \"forced_summon\" }} ]\ncurse_fallback = \"f\"\n",
+            head("title")
+        );
+        assert!(parse_item(&titled).unwrap_err().contains("title"));
+        let no_look = format!("{}curse = [ {{ type = \"forced_summon\" }} ]\ncurse_fallback = \"f\"\n", plain("x", ""));
+        assert!(parse_item(&no_look).unwrap_err().contains("looks_like"));
+        assert!(parse_item(&format!("{no_look}looks_like = \"y\"\n")).is_ok());
     }
 }

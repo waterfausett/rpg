@@ -1,0 +1,6 @@
+id = "golden_rabbits_foot"
+name = "Golden Rabbit's Foot"
+category = "charm"
+tier = "gold"
+flavor = "The same foot, now gold-plated. The rabbit would like a word."
+effects = [ { type = "quest_chance", add = 0.04 } ]

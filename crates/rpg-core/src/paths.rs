@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 static STARTER_RULES: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/rules");
 static STARTER_SKILLS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/skills");
 static STARTER_QUESTS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/quests");
+static STARTER_ITEMS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/items");
 const DEFAULT_CONFIG: &str = include_str!("../assets/config.default.toml");
 
 #[derive(Debug, Clone)]
@@ -66,6 +67,10 @@ impl Paths {
     pub fn quests(&self) -> PathBuf {
         self.rules().join("quests")
     }
+    /// Item files live in a subfolder of `rules/`, like quests.
+    pub fn items(&self) -> PathBuf {
+        self.rules().join("items")
+    }
     /// Starter rule file names already seeded (or deliberately skipped), one per line.
     pub fn seeded_manifest(&self) -> PathBuf {
         self.data.join("seeded-rules.txt")
@@ -78,12 +83,16 @@ impl Paths {
     pub fn seeded_quests_manifest(&self) -> PathBuf {
         self.data.join("seeded-quests.txt")
     }
+    /// Starter item file names already seeded, one per line (like `seeded_manifest`).
+    pub fn seeded_items_manifest(&self) -> PathBuf {
+        self.data.join("seeded-items.txt")
+    }
     pub fn sounds(&self) -> PathBuf {
         self.config.join("sounds")
     }
 
-    /// Create dirs, write the default config if missing, and seed the starter rules, skills and
-    /// quests not yet seeded (see `seed_starters`).
+    /// Create dirs, write the default config if missing, and seed the starter rules, skills, quests and
+    /// items not yet seeded (see `seed_starters`).
     pub fn ensure(&self) -> Result<()> {
         let dirs = [
             self.data.clone(),
@@ -93,6 +102,7 @@ impl Paths {
             self.rules(),
             self.skills(),
             self.quests(),
+            self.items(),
             self.sounds(),
         ];
         for d in dirs {
@@ -104,6 +114,7 @@ impl Paths {
         seed_starters(&STARTER_RULES, &self.rules(), &self.seeded_manifest(), &[], "rule")?;
         seed_starters(&STARTER_SKILLS, &self.skills(), &self.seeded_skills_manifest(), SKILLS_BEFORE_MANIFEST, "skill")?;
         seed_starters(&STARTER_QUESTS, &self.quests(), &self.seeded_quests_manifest(), QUESTS_BEFORE_MANIFEST, "quest")?;
+        seed_starters(&STARTER_ITEMS, &self.items(), &self.seeded_items_manifest(), &[], "item")?;
         Ok(())
     }
 }
@@ -262,6 +273,21 @@ mod tests {
         std::fs::remove_file(p.quests().join("hot_streak.toml")).unwrap();
         p.ensure().unwrap();
         assert!(!p.quests().join("hot_streak.toml").exists());
+    }
+
+    #[test]
+    fn ensure_seeds_starter_items_once() {
+        let (_t, p) = setup();
+        p.ensure().unwrap();
+        assert_eq!(p.items(), p.rules().join("items"));
+        assert!(STARTER_ITEMS.files().count() >= 26);
+        for f in STARTER_ITEMS.files() {
+            assert!(p.items().join(f.path().file_name().unwrap()).is_file());
+        }
+        assert!(p.seeded_items_manifest().is_file());
+        std::fs::remove_file(p.items().join("hourglass.toml")).unwrap();
+        p.ensure().unwrap();
+        assert!(!p.items().join("hourglass.toml").exists());
     }
 
     fn starter_names() -> Vec<String> {

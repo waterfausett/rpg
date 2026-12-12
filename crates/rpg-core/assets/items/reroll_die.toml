@@ -1,0 +1,7 @@
+id = "reroll_die"
+name = "Reroll Die"
+category = "consumable"
+tier = "bronze"
+flavor = "Rolls a six exactly when you needed a four. Throw it again anyway."
+drops = [ { box = "bronze", weight = 8 }, { box = "silver", weight = 5 } ]
+effects = [ { type = "reroll" } ]

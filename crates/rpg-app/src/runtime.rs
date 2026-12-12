@@ -104,6 +104,11 @@ pub fn load_rules(paths: &Paths) -> Rules {
         log(paths, &format!("quest {} skipped: {}", e.file.display(), e.message));
     }
     rules.quests = quests;
+    let (items, errors) = rpg_core::loot::load_dir(&paths.items(), &rules.skills);
+    for e in &errors {
+        log(paths, &format!("item {} skipped: {}", e.file.display(), e.message));
+    }
+    rules.items = items;
     rules
 }
 

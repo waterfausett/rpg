@@ -359,6 +359,7 @@ pub struct Rules {
     pub list: Vec<Rule>,
     pub skills: Vec<crate::skills::Skill>,
     pub quests: Vec<crate::quests::QuestDef>,
+    pub items: Vec<crate::loot::ItemDef>,
 }
 
 impl Rules {

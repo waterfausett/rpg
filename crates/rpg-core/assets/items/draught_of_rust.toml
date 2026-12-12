@@ -1,0 +1,7 @@
+id = "draught_of_rust"
+name = "Draught of Rust"
+category = "consumable"
+tier = "silver"
+flavor = "Tastes of iron and borrow-checker tears. Memory safe, mostly."
+drops = [ { box = "bronze", weight = 6 }, { box = "silver", weight = 6 } ]
+effects = [ { type = "skill_boost", skill = "rust", mult = 2, events = 5 } ]
