@@ -424,13 +424,14 @@ fn reconcile(store: &Store, cfg: &Config, now: DateTime<Utc>) -> Result<Vec<i64>
 }
 
 /// Fit the equipped charms to the slots the current level has (only fewer when `slot_levels`
-/// was edited): one transaction. Returns the rows unequipped.
+/// or the `[levels]` curve was edited): one transaction. Returns the rows unequipped.
 pub fn reconcile_slots(store: &Store, cfg: &Config, now: DateTime<Utc>) -> Result<Vec<i64>> {
     in_tx(store, || reconcile(store, cfg, now))
 }
 
 /// Equip bag charm `row` in the lowest free slot: one transaction. A cursed copy that isn't
-/// clean starts its curse, becomes known and records `curse_revealed` (`how = "equipped"`).
+/// clean starts its curse; if its id wasn't known yet it becomes known and records
+/// `curse_revealed` (`how = "equipped"`).
 pub fn equip(store: &Store, rules: &Rules, cfg: &Config, row: i64, now: DateTime<Utc>, tz: FixedOffset) -> Result<Outcome> {
     in_tx(store, || {
         reconcile(store, cfg, now)?;
@@ -453,9 +454,11 @@ pub fn equip(store: &Store, rules: &Rules, cfg: &Config, row: i64, now: DateTime
             for e in &def.curse {
                 effects::start(store, row, &def.id, e, true, now)?;
             }
-            store.mark_known("item", &def.id, now)?;
-            let data = json!({ "item_id": def.id, "how": "equipped" });
-            record(store, rules, cfg, EventKind::CurseRevealed, data, now, tz, &mut out)?;
+            if !store.is_known("item", &def.id)? {
+                store.mark_known("item", &def.id, now)?;
+                let data = json!({ "item_id": def.id, "how": "equipped" });
+                record(store, rules, cfg, EventKind::CurseRevealed, data, now, tz, &mut out)?;
+            }
         }
         finish(store, cfg, before, &mut out)?;
         Ok(out)
@@ -1115,6 +1118,47 @@ mod tests {
         assert_eq!(events(&store, EventKind::CurseRevealed).len(), 1);
         assert_eq!(commit(&store, &rules, mins(23)), 10);
         unequip(&store, row, mins(24)).unwrap();
+    }
+
+    #[test]
+    fn identified_cursed_charm_equips_without_second_reveal() {
+        let store = Store::open_in_memory().unwrap();
+        let mut rules = charms();
+        rules.items.push(parse_item(IDENTIFY).unwrap());
+        let row = bag(&store, "cursed_rabbits_foot");
+        let scroll = bag(&store, "scroll_of_identify");
+        use_on(&store, &rules, scroll, Target::Item(row)).unwrap();
+        assert_eq!(events(&store, EventKind::CurseRevealed).len(), 1);
+        put_on(&store, &rules, row, t0()).unwrap();
+        assert_eq!(open_curses(&store, row), 1, "the curse still starts");
+        let revealed = events(&store, EventKind::CurseRevealed);
+        assert_eq!(revealed.len(), 1, "no second reveal");
+        assert_eq!(revealed[0].data["how"], "identified");
+        assert_eq!(err(unequip(&store, row, mins(1))), "Cursed. It won't come off.");
+    }
+
+    #[test]
+    fn minutes_curse_runs_out_then_unequip_ok_and_clean() {
+        let store = Store::open_in_memory().unwrap();
+        let mut rules = charms();
+        rules.items.push(
+            parse_item(
+                &CURSED_FOOT
+                    .replace("id = \"cursed_rabbits_foot\"", "id = \"timed_foot\"")
+                    .replace("mult = 0.5, events = 20", "mult = 0.5, minutes = 30"),
+            )
+            .unwrap(),
+        );
+        let row = bag(&store, "timed_foot");
+        put_on(&store, &rules, row, t0()).unwrap();
+        assert_eq!(open_curses(&store, row), 1);
+        assert_eq!(err(unequip(&store, row, mins(29))), "Cursed. It won't come off.");
+        assert!(!store.item_row(row).unwrap().unwrap().clean);
+        unequip(&store, row, mins(31)).unwrap();
+        let after = store.item_row(row).unwrap().unwrap();
+        assert_eq!((after.state, after.slot, after.clean), (ItemState::Bag, None, true));
+        put_on(&store, &rules, row, mins(32)).unwrap();
+        assert_eq!(open_curses(&store, row), 0, "a clean copy starts no curse");
     }
 
     #[test]

@@ -220,7 +220,8 @@ enum Msg {
     DropOffer(u64),
     /// Tray "Quests" toggle.
     SetQuests(bool),
-    /// The config was reloaded: fit the equipped charms to the slots it allows.
+    /// At startup and after every config reload: fit the equipped charms to the slots the
+    /// config allows (`[loot] slot_levels` and the `[levels]` curve).
     ReconcileSlots,
 }
 
@@ -252,7 +253,8 @@ impl Runtime {
         let _ = self.tx.send(Msg::SetQuests(on));
     }
 
-    /// After a config reload: unequip charms beyond the slots `[loot] slot_levels` now allows.
+    /// At startup and after every config reload: unequip charms beyond the slots the config now
+    /// allows (`[loot] slot_levels` and the `[levels]` curve set the count).
     pub fn reconcile_slots(&self) {
         let _ = self.tx.send(Msg::ReconcileSlots);
     }
@@ -1134,6 +1136,24 @@ fallback = "Commit more."
         assert_eq!(worn, [a], "the newest one came off");
         let log = std::fs::read_to_string(f.state.paths.log()).unwrap();
         assert!(log.contains("charm slots shrank"), "{log}");
+    }
+
+    #[test]
+    fn level_curve_edit_reconciles_charm_slots() {
+        let f = fixture(Rules::default(), None);
+        f.state.store.add_xp("e", 8000, "test", None, Utc::now()).unwrap();
+        let t = Utc::now();
+        let a = f.state.store.insert_item("a", t).unwrap();
+        let b = f.state.store.insert_item("b", t).unwrap();
+        f.state.store.set_item_state(a, loot::ItemState::Equipped, Some(1), t).unwrap();
+        f.state.store.set_item_state(b, loot::ItemState::Equipped, Some(2), t + chrono::Duration::seconds(1)).unwrap();
+        let sink = RecSink::default();
+        let mut q = quiet();
+        // A steeper curve: 8000 exp is now below level 5, so one slot.
+        f.state.cfg.write().unwrap().levels.base = 2000.0;
+        handle(&f.state, &sink, &mut q, Msg::ReconcileSlots, Utc::now());
+        let worn: Vec<i64> = f.state.store.items_in(loot::ItemState::Equipped).unwrap().iter().map(|r| r.id).collect();
+        assert_eq!(worn, [a], "the newest one came off");
     }
 
     #[test]
