@@ -58,6 +58,22 @@ pub struct SkillLevelUp {
     pub level: u32,
 }
 
+/// What a loot box can drop from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropFrom {
+    Achievement,
+    Quest,
+}
+
+/// An achievement unlock or quest completion that may drop a loot box.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DropSource {
+    pub from: DropFrom,
+    /// The unlock's rule key, or the quest id.
+    pub id: String,
+    pub tier: Tier,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Outcome {
     pub xp_gains: Vec<XpGain>,
@@ -69,6 +85,8 @@ pub struct Outcome {
     pub skill_level_ups: Vec<SkillLevelUp>,
     /// Set when this event advanced or completed the active quest.
     pub quest: Option<QuestView>,
+    /// Unlocks and quest completions that may drop a box (never from loot or quest events).
+    pub drop_sources: Vec<DropSource>,
 }
 
 /// Process one event: record it, update records, award XP, evaluate rules.
@@ -219,7 +237,7 @@ pub fn expire_quest(
 }
 
 /// Fill in the totals and the level-ups since `before` (total exp before the event).
-fn finish(store: &Store, cfg: &Config, before: u64, out: &mut Outcome) -> Result<()> {
+pub(crate) fn finish(store: &Store, cfg: &Config, before: u64, out: &mut Outcome) -> Result<()> {
     out.total_xp = store.total_xp()?;
     out.level = level_for(out.total_xp, &cfg.levels);
     out.level_ups = (level_for(before, &cfg.levels) + 1..=out.level).collect();
@@ -279,6 +297,9 @@ pub(crate) fn apply_rules(
             if f.step.xp > 0 {
                 store.add_xp(&ev.id, f.step.xp, &f.name, Some(unlock_id), ev.ts)?;
                 out.xp_gains.push(XpGain { amount: f.step.xp, label: f.title.clone(), achievement: Some((f.step.tier, announce)) });
+            }
+            if !ev.kind.is_internal() {
+                out.drop_sources.push(DropSource { from: DropFrom::Achievement, id: f.unlock_key.clone(), tier: f.step.tier });
             }
             out.unlocks.push(Unlock {
                 unlock_id,

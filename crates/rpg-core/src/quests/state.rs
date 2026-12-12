@@ -5,7 +5,7 @@
 //! written), so editing or deleting the quest file never changes a quest in progress.
 use super::def::{QuestDef, QuestStep, Same};
 use crate::config::{Config, QuestsConfig};
-use crate::engine::{apply_rules, in_tx, Outcome, XpGain};
+use crate::engine::{apply_rules, in_tx, DropFrom, DropSource, Outcome, XpGain};
 use crate::event::{Event, EventKind, Source};
 use crate::filters::{Filter, RawFilter};
 use crate::github;
@@ -211,6 +211,16 @@ pub struct QuestView {
     pub has_github_step: bool,
 }
 
+/// Whether `ev` is recent enough to count as live: within 5 minutes of `now`, and GitHub events
+/// also get the poll interval, since they arrive up to `poll_minutes` late.
+pub fn is_fresh(ev: &Event, cfg: &Config, now: DateTime<Utc>) -> bool {
+    let fresh = match ev.source {
+        Source::Github => FRESH_MINUTES + cfg.github.poll_minutes as i64,
+        _ => FRESH_MINUTES,
+    };
+    now - ev.ts <= Duration::minutes(fresh)
+}
+
 pub fn offer_for(
     store: &Store,
     quests: &[QuestDef],
@@ -223,11 +233,7 @@ pub fn offer_for(
     if !cfg.quests.enabled || !cfg.paths.allows(ev.repo.as_deref()) || ev.kind.is_internal() || ev.backfill {
         return Ok(None);
     }
-    let fresh = match ev.source {
-        Source::Github => FRESH_MINUTES + cfg.github.poll_minutes as i64,
-        _ => FRESH_MINUTES,
-    };
-    if now - ev.ts > Duration::minutes(fresh) || store.active_quest()?.is_some() {
+    if !is_fresh(ev, cfg, now) || store.active_quest()?.is_some() {
         return Ok(None);
     }
     if let Some(last) = meta_time(store, QUEST_LAST_OFFER)? {
@@ -410,6 +416,7 @@ pub(crate) fn advance(store: &Store, rules: &Rules, cfg: &Config, ev: &Event, tz
         out.xp_gains.push(XpGain { amount: xp, label, achievement: None });
     }
     apply_rules(store, rules, cfg, &qev, &[], tz, &broken, out)?;
+    out.drop_sources.push(DropSource { from: DropFrom::Quest, id: row.quest_id.clone(), tier: parse_tier(&row.tier) });
     out.quest = Some(view(&row, QuestStatus::Completed));
     Ok(())
 }
@@ -968,5 +975,21 @@ enabled = false
         let o = run(&store, &rules, &ev(EventKind::PrOpened, "r", mins(2), json!({})));
         assert_eq!(o.unlocks.iter().map(|u| u.rule_id.as_str()).collect::<Vec<_>>(), vec!["gang"]);
         assert!(o.xp_gains.iter().any(|g| g.label == "Quest: Ship It (Speedrun)" && g.amount == 750));
+    }
+
+    #[test]
+    fn quest_completion_reports_source() {
+        let store = Store::open_in_memory().unwrap();
+        let gang = parse_rule(
+            "id = \"gang\"\nname = \"Gang\"\ntier = \"gold\"\nxp = 7\nfallback = \"f\"\ntrigger = [\"quest_completed\"]\n",
+        )
+        .unwrap();
+        let rules = Rules { list: vec![gang], ..Default::default() };
+        let def = q(SHIP_IT);
+        start(&store, &def, &ev(EventKind::Commit, "r", mins(-1), json!({"github_repo": "r"})));
+        run(&store, &rules, &ev(EventKind::Push, "r", mins(1), json!({})));
+        let o = run(&store, &rules, &ev(EventKind::PrOpened, "r", mins(2), json!({})));
+        assert_eq!(o.unlocks.len(), 1, "the quest_completed rule unlocked");
+        assert_eq!(o.drop_sources, vec![DropSource { from: DropFrom::Quest, id: def.id.clone(), tier: def.tier }]);
     }
 }

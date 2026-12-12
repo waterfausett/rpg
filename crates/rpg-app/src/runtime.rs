@@ -4,14 +4,14 @@ use anyhow::Result;
 use chrono::{DateTime, FixedOffset, Local, Offset, TimeZone, Utc};
 use notify::{RecursiveMode, Watcher};
 use rpg_core::config::Config;
-use rpg_core::engine::{self, Outcome};
+use rpg_core::engine::{self, DropSource, Outcome};
 use rpg_core::enrich::{self, FileAge};
 use rpg_core::event::{Event, EventKind};
 use rpg_core::config::LlmConfig;
 use rpg_core::flavor::{ClaudeCli, TextGen};
 use rpg_core::paths::Paths;
 use rpg_core::rules::{self, Rules};
-use rpg_core::quests;
+use rpg_core::{loot, quests};
 use rpg_core::quests::state::{Offer, QuestStatus, QuestView};
 use rpg_core::skills;
 use rpg_core::store::Store;
@@ -428,17 +428,41 @@ fn run_once(state: &AppState, sink: &dyn OutcomeSink, away: bool, quest: &mut Qu
         Ok(batch) if !batch.is_empty() => {
             let updates: Vec<QuestView> = batch.iter().filter_map(|(_, o)| o.quest.clone()).collect();
             let events: Vec<Event> = if away { vec![] } else { batch.iter().map(|(e, _)| e.clone()).collect() };
+            // Only live events drop loot: not the startup batch, nor anything older than the freshness window.
+            let now = Utc::now();
+            let sources: Vec<DropSource> = if away {
+                vec![]
+            } else {
+                let cfg = read(&state.cfg);
+                batch.iter().filter(|(e, _)| quests::state::is_fresh(e, &cfg, now)).flat_map(|(_, o)| o.drop_sources.clone()).collect()
+            };
             guarded(state, "presenting a batch", || sink.present(batch, away));
             for view in updates {
                 guarded(state, "quest update", || sink.quest_update(view));
             }
             // Never from the startup batch: those events happened while the app was closed.
             if !away {
-                maybe_offer(state, sink, quest, &events, Utc::now());
+                maybe_offer(state, sink, quest, &events, now);
+                drop_loot(state, sink, &sources, now);
             }
         }
         Ok(_) => {}
         Err(e) => log(&state.paths, &format!("inbox drain failed: {e:#}")),
+    }
+}
+
+/// Roll loot box drops for `sources` and present any that drop.
+fn drop_loot(state: &AppState, sink: &dyn OutcomeSink, sources: &[DropSource], now: DateTime<Utc>) {
+    if sources.is_empty() {
+        return;
+    }
+    let rules = state.rules.read().unwrap_or_else(|p| p.into_inner());
+    let cfg = read(&state.cfg);
+    let tz = local_offset(now);
+    match store_call(state, || loot::drops::roll_drops(&state.store, &rules, &cfg, sources, now, tz, &mut || fastrand::f64())) {
+        Ok(drops) if !drops.is_empty() => guarded(state, "presenting drops", || sink.present(drops, false)),
+        Ok(_) => {}
+        Err(e) => log(&state.paths, &format!("loot drop failed: {e:#}")),
     }
 }
 
@@ -1008,6 +1032,38 @@ fallback = "Commit more."
         assert_eq!(offers[0].1, "sure_thing");
         live_commit(&f, &sink, &mut q);
         assert_eq!(sink.offers().len(), 1, "no second offer while one is pending");
+    }
+
+    #[test]
+    fn away_batch_and_stale_events_drop_nothing() {
+        let gold = rpg_core::rules::parse_rule(
+            "id = \"g\"\nname = \"G\"\ntier = \"gold\"\nxp = 1\nfallback = \"f\"\nrepeatable = true\ntrigger = [\"commit\"]\n",
+        )
+        .unwrap();
+        let f = fixture(Rules { list: vec![gold], ..Rules::default() }, None);
+        f.state.cfg.write().unwrap().loot.achievement_drop.gold = 1.0;
+        let sink = RecSink::default();
+        let mut q = QuestRuntime::new(false, Box::new(|| 0));
+        let boxes = || f.state.store.unopened_boxes().unwrap().len();
+        let run = |ev: Event, away: bool, q: &mut QuestRuntime| {
+            inbox::write_event(&f.state.paths.inbox(), &ev).unwrap();
+            run_once(&f.state, &sink, away, q);
+        };
+        run(commit(), true, &mut q);
+        assert_eq!(boxes(), 0, "the startup batch drops nothing");
+        let mut backfill = commit();
+        backfill.backfill = true;
+        run(backfill, false, &mut q);
+        assert_eq!(boxes(), 0, "backfill drops nothing");
+        let mut stale = commit();
+        stale.ts = Utc::now() - chrono::Duration::minutes(6);
+        run(stale, false, &mut q);
+        assert_eq!(boxes(), 0, "an event 6 minutes old drops nothing");
+        let before = sink.presented.lock().unwrap().len();
+        run(commit(), false, &mut q);
+        assert_eq!(boxes(), 1, "a fresh event drops a box");
+        assert_eq!(sink.presented.lock().unwrap().len(), before + 2, "the batch, then the drop");
+        assert_eq!(sink.presented.lock().unwrap().last(), Some(&(1, false)));
     }
 
     #[test]
