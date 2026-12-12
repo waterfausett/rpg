@@ -21,6 +21,117 @@ pub struct Config {
     pub announce: AnnounceConfig,
     pub quests: QuestsConfig,
     pub profile: ProfileConfig,
+    pub loot: LootConfig,
+}
+
+/// Chance (0.0 to 1.0) of a loot box drop, per tier.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TierChances {
+    pub bronze: f64,
+    pub silver: f64,
+    pub gold: f64,
+    pub platinum: f64,
+    pub legendary: f64,
+    pub celestial: f64,
+}
+
+impl TierChances {
+    pub fn get(&self, t: Tier) -> f64 {
+        match t {
+            Tier::Bronze => self.bronze,
+            Tier::Silver => self.silver,
+            Tier::Gold => self.gold,
+            Tier::Platinum => self.platinum,
+            Tier::Legendary => self.legendary,
+            Tier::Celestial => self.celestial,
+        }
+    }
+
+    fn all(&self) -> [f64; 6] {
+        [self.bronze, self.silver, self.gold, self.platinum, self.legendary, self.celestial]
+    }
+}
+
+/// Loot boxes, items and charms. `enabled = false` stops drops; what you own stays usable.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, try_from = "RawLootConfig")]
+pub struct LootConfig {
+    pub enabled: bool,
+    pub achievement_drop: TierChances,
+    pub quest_drop: TierChances,
+    /// Character levels at which each charm slot opens (at most 5 count).
+    pub slot_levels: Vec<u32>,
+}
+
+/// `[loot]` as written: tiers left out of a chance table keep their defaults.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawLootConfig {
+    enabled: Option<bool>,
+    achievement_drop: RawChances,
+    quest_drop: RawChances,
+    slot_levels: Option<Vec<u32>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawChances {
+    bronze: Option<f64>,
+    silver: Option<f64>,
+    gold: Option<f64>,
+    platinum: Option<f64>,
+    legendary: Option<f64>,
+    celestial: Option<f64>,
+}
+
+impl RawChances {
+    fn over(&self, d: TierChances) -> TierChances {
+        TierChances {
+            bronze: self.bronze.unwrap_or(d.bronze),
+            silver: self.silver.unwrap_or(d.silver),
+            gold: self.gold.unwrap_or(d.gold),
+            platinum: self.platinum.unwrap_or(d.platinum),
+            legendary: self.legendary.unwrap_or(d.legendary),
+            celestial: self.celestial.unwrap_or(d.celestial),
+        }
+    }
+}
+
+impl TryFrom<RawLootConfig> for LootConfig {
+    type Error = String;
+    fn try_from(r: RawLootConfig) -> Result<Self, String> {
+        let d = LootConfig::default();
+        let achievement_drop = r.achievement_drop.over(d.achievement_drop);
+        let quest_drop = r.quest_drop.over(d.quest_drop);
+        for (name, c) in [("achievement_drop", &achievement_drop), ("quest_drop", &quest_drop)] {
+            if c.all().iter().any(|p| !(0.0..=1.0).contains(p)) {
+                return Err(format!("`loot.{name}` chances must be between 0 and 1"));
+            }
+        }
+        let slot_levels = r.slot_levels.unwrap_or(d.slot_levels);
+        if slot_levels.first() != Some(&1) || slot_levels.windows(2).any(|w| w[0] >= w[1]) {
+            return Err("`loot.slot_levels` must start at 1 and strictly increase".into());
+        }
+        Ok(LootConfig { enabled: r.enabled.unwrap_or(d.enabled), achievement_drop, quest_drop, slot_levels })
+    }
+}
+
+impl Default for LootConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            achievement_drop: TierChances { bronze: 0.10, silver: 0.20, gold: 0.35, platinum: 0.55, legendary: 0.80, celestial: 1.0 },
+            quest_drop: TierChances { bronze: 0.40, silver: 0.50, gold: 0.60, platinum: 0.75, legendary: 0.90, celestial: 1.0 },
+            slot_levels: vec![1, 5, 10, 20, 35],
+        }
+    }
+}
+
+impl LootConfig {
+    /// Charm slots open at `level`: how many `slot_levels` are at or below it, at most 5.
+    pub fn slots_for_level(&self, level: u32) -> u32 {
+        (self.slot_levels.iter().filter(|&&l| l <= level).count() as u32).min(5)
+    }
 }
 
 /// Who the character is. An empty `name` shows as "you".
@@ -350,6 +461,53 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn loot_defaults() {
+        let c = Config::parse("").unwrap().loot;
+        assert!(c.enabled);
+        assert_eq!(c.slot_levels, vec![1, 5, 10, 20, 35]);
+        let a = [0.10, 0.20, 0.35, 0.55, 0.80, 1.0];
+        let q = [0.40, 0.50, 0.60, 0.75, 0.90, 1.0];
+        let tiers = [Tier::Bronze, Tier::Silver, Tier::Gold, Tier::Platinum, Tier::Legendary, Tier::Celestial];
+        for (i, t) in tiers.into_iter().enumerate() {
+            assert_eq!(c.achievement_drop.get(t), a[i]);
+            assert_eq!(c.quest_drop.get(t), q[i]);
+        }
+        let shipped = Config::parse(include_str!("../assets/config.default.toml")).unwrap();
+        assert_eq!(shipped.loot, c);
+        let off = Config::parse("[loot]\nenabled = false\n").unwrap().loot;
+        assert!(!off.enabled);
+        assert_eq!(off.slot_levels, c.slot_levels);
+    }
+
+    #[test]
+    fn slots_for_level() {
+        let c = LootConfig::default();
+        for (level, want) in [(1, 1), (4, 1), (5, 2), (35, 5), (99, 5)] {
+            assert_eq!(c.slots_for_level(level), want, "level {level}");
+        }
+        let many = Config::parse("[loot]\nslot_levels = [1,2,3,4,5,6,7]\n").unwrap().loot;
+        assert_eq!(many.slots_for_level(9), 5);
+    }
+
+    #[test]
+    fn loot_rejects_bad_chance() {
+        for v in ["1.5", "-0.1"] {
+            let t = format!("[loot]\nachievement_drop = {{ gold = {v} }}\n");
+            assert!(Config::parse(&t).is_err(), "{v}");
+        }
+        let ok = Config::parse("[loot]\nquest_drop = { gold = 0.5 }\n").unwrap().loot;
+        assert_eq!(ok.quest_drop.get(Tier::Gold), 0.5);
+        assert_eq!(ok.quest_drop.get(Tier::Bronze), 0.40);
+    }
+
+    #[test]
+    fn slot_levels_must_start_at_1_and_rise() {
+        for v in ["[2, 5]", "[1, 5, 5]", "[1, 5, 3]", "[]"] {
+            assert!(Config::parse(&format!("[loot]\nslot_levels = {v}\n")).is_err(), "{v}");
+        }
+    }
+
     #[test]
     fn quests_config_defaults() {
         let c = Config::default().quests;
