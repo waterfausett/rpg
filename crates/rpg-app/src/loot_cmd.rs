@@ -13,8 +13,6 @@ use rpg_core::rules::Rules;
 use serde_json::{json, Value};
 
 /// A character sheet loot command.
-// The sheet's loot routes (Task 5 of the plan) are the first to send these.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LootCmd {
     Inventory,

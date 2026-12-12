@@ -281,8 +281,6 @@ impl Runtime {
 
     /// Run a loot command on the inbox thread and wait for its reply: `Failed` if it takes
     /// longer than 5 seconds or the thread is gone.
-    // The sheet's loot routes (Task 5 of the plan) are its first caller.
-    #[allow(dead_code)]
     pub async fn loot(&self, cmd: LootCmd) -> LootReply {
         let (tx, rx) = oneshot::channel();
         if self.tx.send(Msg::Loot(cmd, tx)).is_err() {
@@ -292,6 +290,21 @@ impl Runtime {
             Ok(Ok(reply)) => reply,
             _ => LootReply::Failed(BUSY.into()),
         }
+    }
+
+    /// A runtime whose inbox thread only answers loot commands, with `f`.
+    #[cfg(test)]
+    pub(crate) fn with_handler(f: impl Fn(LootCmd) -> LootReply + Send + 'static) -> Runtime {
+        let (tx, rx) = mpsc::channel();
+        let (poll_wake, _) = mpsc::channel();
+        std::thread::spawn(move || {
+            for msg in rx {
+                if let Msg::Loot(cmd, reply) = msg {
+                    let _ = reply.send(f(cmd));
+                }
+            }
+        });
+        Runtime { tx, poll_wake }
     }
 }
 
