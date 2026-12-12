@@ -38,6 +38,9 @@ pub struct UseCtx {
 pub enum Side {
     Summon { n: u32 },
     Reroll,
+    /// A curse's summon. Its `forced_summon` effect row is armed too (so it survives a
+    /// restart): when the runtime fires the summon it must consume that row with
+    /// `effects::consume_armed(store, "forced_summon", true)`, or it would fire again.
     ForcedSummon,
 }
 
@@ -229,8 +232,11 @@ pub fn can_use(
 
 /// Use bag row `row` on `target`: one transaction. Refused (an error with the reason, nothing
 /// consumed) unless [`can_use`] allows it. Runs the item's effects, and its curse too when it
-/// is cursed, marks the row used and records `item_used`; a cursed item becomes known and
-/// records `curse_revealed` (`how = "used"`). Effects the runtime must carry out are in `side`.
+/// is cursed, marks the row used and records `item_used`; a cursed item whose id wasn't known
+/// yet becomes known and records `curse_revealed` (`how = "used"`). Effects the runtime must
+/// carry out are in `side`; for [`Side::ForcedSummon`] the runtime consumes the armed
+/// `forced_summon` row (`effects::consume_armed(store, "forced_summon", true)`) when it fires the
+/// summon, so it isn't fired twice.
 #[allow(clippy::too_many_arguments)]
 pub fn use_item(
     store: &Store,
@@ -259,6 +265,8 @@ pub fn use_item(
             side: Vec::new(),
             outcome: Outcome::default(),
         };
+        // Read before the effects run: an Identify on another copy could mark it known.
+        let revealing = cursed && !store.is_known("item", &def.id)?;
         let mut out = Outcome::default();
         let all = def.effects.iter().map(|e| (e, false)).chain(def.curse.iter().map(|e| (e, true)));
         for (e, curse) in all {
@@ -267,7 +275,7 @@ pub fn use_item(
         store.set_item_state(row, ItemState::Used, None, now)?;
         let data = json!({ "item_id": def.id, "category": category_name(def.category), "cursed": cursed });
         record(store, rules, cfg, EventKind::ItemUsed, data, now, tz, &mut out)?;
-        if cursed {
+        if revealing {
             store.mark_known("item", &def.id, now)?;
             let data = json!({ "item_id": def.id, "how": "used" });
             record(store, rules, cfg, EventKind::CurseRevealed, data, now, tz, &mut out)?;
@@ -337,7 +345,7 @@ fn apply(
 }
 
 /// Identify `target`: a random unidentified hidden achievement becomes known (not unlocked), or
-/// a bag item shows what it really is, revealing its curse if it has one.
+/// a bag item shows what it really is, revealing its curse if it has one not known yet.
 #[allow(clippy::too_many_arguments)]
 fn identify(
     store: &Store,
@@ -365,12 +373,13 @@ fn identify(
             let other = in_bag(store, r)?.ok_or_else(|| anyhow!("item {r} is not in the bag"))?;
             let def = def_of(&rules.items, &other.item_id).ok_or_else(|| anyhow!("no definition for {}", other.item_id))?;
             let cursed = def.is_cursed();
-            if cursed {
+            let revealing = cursed && !store.is_known("item", &def.id)?;
+            if revealing {
                 store.mark_known("item", &def.id, now)?;
             }
             let data = json!({ "item_id": def.id, "cursed": cursed });
             record(store, rules, cfg, EventKind::ItemIdentified, data, now, tz, out)?;
-            if cursed {
+            if revealing {
                 let data = json!({ "item_id": def.id, "how": "identified" });
                 record(store, rules, cfg, EventKind::CurseRevealed, data, now, tz, out)?;
             }
@@ -744,6 +753,27 @@ mod tests {
         assert_eq!(shown.name, "Hex of the Hasty Hand");
         // A known curse is still usable.
         assert!(use_on(&store, &rules, held, Target::None).unwrap().cursed);
+    }
+
+    #[test]
+    fn known_curse_reveals_once() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = rules_with(&[TONIC, HEX, IDENTIFY]);
+        let first = bag(&store, "hex_of_the_hasty_hand");
+        let second = bag(&store, "hex_of_the_hasty_hand");
+        let third = bag(&store, "hex_of_the_hasty_hand");
+        use_on(&store, &rules, first, Target::None).unwrap();
+        assert_eq!(events(&store, EventKind::CurseRevealed).len(), 1);
+        // Using another copy of a known curse reveals nothing new.
+        use_with(&store, &rules, second, Target::None, ctx(), 0.0).unwrap();
+        assert_eq!(events(&store, EventKind::CurseRevealed).len(), 1, "no second reveal on use");
+        assert_eq!(events(&store, EventKind::ItemUsed).len(), 2);
+        // Identifying a known curse still records the identify, but no reveal.
+        let scroll = bag(&store, "scroll_of_identify");
+        let r = use_on(&store, &rules, scroll, Target::Item(third)).unwrap();
+        assert_eq!(r.identified, Some(Identified::Item { item_id: "hex_of_the_hasty_hand".into(), cursed: true }));
+        assert_eq!(events(&store, EventKind::ItemIdentified).len(), 1);
+        assert_eq!(events(&store, EventKind::CurseRevealed).len(), 1, "no second reveal on identify");
     }
 
     #[test]
