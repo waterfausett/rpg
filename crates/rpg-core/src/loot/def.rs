@@ -454,6 +454,19 @@ pub fn parse_item(text: &str) -> Result<ItemDef, String> {
             if let Some(e) = curse.iter().find(|e| !e.is_lasting()) {
                 return Err(format!("`curse` on a charm can only hold lasting effects, not `{}`", e.type_name()));
             }
+            // A worn charm's curse counting events only runs out on events it touches: only an
+            // `xp_boost` over every kind is sure to; the rest must run on `minutes`.
+            let counts_events = |e: &Effect| match e {
+                Effect::XpBoost { kinds, len: Length::Events(_), .. } => !kinds.is_empty(),
+                Effect::SkillBoost { len: Length::Events(_), .. } | Effect::QuestChance { len: Some(Length::Events(_)), .. } => true,
+                _ => false,
+            };
+            if let Some(e) = curse.iter().find(|e| counts_events(e)) {
+                return Err(format!(
+                    "`curse` on a charm must use `minutes` for `{}` (only an `xp_boost` with no `kinds` may use `events`)",
+                    e.type_name()
+                ));
+            }
         }
     }
     if r.upgrades_to.is_some() && r.category != Category::Charm {
@@ -715,6 +728,29 @@ curse_fallback = "Twice the exp. The next quest isn't optional. You drank it, ch
         assert!(!parse_item(&off).unwrap().enabled);
         let fl = format!("{HEX}\n[curse_flavor]\ntype = \"llm\"\nprompt = \"p\"\n");
         assert!(matches!(parse_item(&fl).unwrap().curse_flavor, Flavor::Llm { .. }));
+    }
+
+    #[test]
+    fn charm_curse_events_only_for_plain_xp_boost() {
+        let charm_curse = |c: &str| {
+            format!("{}effects = [ {{ type = \"loot_luck\", add = 0.05 }} ]\nlooks_like = \"y\"\ncurse = [ {c} ]\ncurse_fallback = \"f\"\n", head("charm"))
+        };
+        let cases = [
+            ("xp_boost events, no kinds", "{ type = \"xp_boost\", mult = 0.5, events = 5 }", true),
+            ("xp_boost minutes", "{ type = \"xp_boost\", mult = 0.5, minutes = 5 }", true),
+            ("xp_boost events with kinds", "{ type = \"xp_boost\", kinds = [\"commit\"], mult = 0.5, events = 5 }", false),
+            ("xp_boost minutes with kinds", "{ type = \"xp_boost\", kinds = [\"commit\"], mult = 0.5, minutes = 5 }", true),
+            ("skill_boost events", "{ type = \"skill_boost\", skill = \"rust\", mult = 0.5, events = 5 }", false),
+            ("skill_boost minutes", "{ type = \"skill_boost\", skill = \"rust\", mult = 0.5, minutes = 5 }", true),
+            ("quest_chance events", "{ type = \"quest_chance\", add = -0.1, events = 5 }", false),
+            ("quest_chance minutes", "{ type = \"quest_chance\", add = -0.1, minutes = 5 }", true),
+        ];
+        for (label, curse, ok) in cases {
+            let r = parse_item(&charm_curse(curse));
+            assert_eq!(r.is_ok(), ok, "{label}: {r:?}");
+        }
+        // A consumable's curse may still count events.
+        assert!(parse_item(&curse_only("{ type = \"skill_boost\", skill = \"rust\", mult = 0.5, events = 5 }")).is_ok());
     }
 
     #[test]
