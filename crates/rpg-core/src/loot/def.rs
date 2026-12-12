@@ -861,7 +861,7 @@ curse_fallback = "Twice the exp. The next quest isn't optional. You drank it, ch
         write(dir.path(), "up_ok.toml", &charm("up_ok", "upgrades_to = \"up_target\""));
         write(dir.path(), "up_target.toml", &charm("up_target", ""));
         // looks_like must stay in the same category
-        write(dir.path(), "wrong_cat.toml", &charm("wrong_cat", &format!("looks_like = \"base\"\ncurse = [ {{ type = \"xp_boost\", mult = 0.5, events = 5 }} ]\ncurse_fallback = \"f\"\n")));
+        write(dir.path(), "wrong_cat.toml", &charm("wrong_cat", "looks_like = \"base\"\ncurse = [ { type = \"xp_boost\", mult = 0.5, events = 5 } ]\ncurse_fallback = \"f\"\n"));
         write(
             dir.path(),
             "boost_nope.toml",
