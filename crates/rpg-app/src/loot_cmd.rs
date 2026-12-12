@@ -36,6 +36,10 @@ pub enum LootReply {
     Failed(String),
 }
 
+/// The text of every `Failed` reply from a command. The real error is logged: core errors can
+/// name a cursed item's true id, which the browser must not see before it is known.
+pub(crate) const FAILED: &str = "Something went wrong. Details are in the log.";
+
 /// What a command did: its reply, and what the runtime still has to carry out.
 #[derive(Default)]
 struct Done {
@@ -52,7 +56,7 @@ impl Done {
 }
 
 /// Run `cmd`, then carry out what it leaves to the runtime. An error whose message is a
-/// refusal reason is `Refused`; any other is `Failed`, and logged.
+/// refusal reason is `Refused`; any other is logged and answered with the generic [`FAILED`].
 pub(crate) fn run(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, cmd: LootCmd, now: DateTime<Utc>) -> LootReply {
     let rules = runtime::read(&state.rules);
     let ctx = runtime::use_ctx(quest, sink);
@@ -69,7 +73,7 @@ pub(crate) fn run(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRun
                 LootReply::Refused(msg)
             } else {
                 log(&state.paths, &format!("loot command {cmd:?} failed: {e:#}"));
-                LootReply::Failed(msg)
+                LootReply::Failed(FAILED.into())
             }
         }
     };
@@ -104,7 +108,8 @@ fn exec(state: &AppState, rules: &Rules, cfg: &Config, ctx: &UseCtx, cmd: LootCm
                     json!({ "kind": "rule", "name": name })
                 }
                 Some(Identified::Item { item_id, cursed }) => {
-                    let name = loot::actions::shown_as(store, &rules.items, item_id)?.map_or(item_id.as_str(), |d| d.name.as_str());
+                    // An item with no definition shows as an Unknown relic, never its raw id.
+                    let name = view::face_of(store, &rules.items, item_id, Category::Consumable)?.name;
                     json!({ "kind": "item", "name": name, "cursed": cursed })
                 }
             };
@@ -246,9 +251,21 @@ mod tests {
         let row = f.state.store.insert_item("hourglass", Utc::now()).unwrap();
         // An hourglass takes no target: a bug in the caller, not a refusal.
         let r = go(&f, &RecSink::default(), &mut quiet(), LootCmd::Use { row, target: Target::Box(1) });
-        assert!(matches!(&r, LootReply::Failed(m) if m.contains("can't be used")), "{r:?}");
+        assert!(matches!(r, LootReply::Failed(_)), "{r:?}");
         let log = std::fs::read_to_string(f.state.paths.log()).unwrap();
         assert!(log.contains("can't be used"), "{log}");
+    }
+
+    #[test]
+    fn failed_reply_is_generic() {
+        let f = fixture(Rules::default(), None);
+        add_item(&f, include_str!("../../rpg-core/assets/items/scroll_of_identify.toml"));
+        let scroll = f.state.store.insert_item("scroll_of_identify", Utc::now()).unwrap();
+        // A target an Identify can't take: an error outside the reason set, naming the true def.
+        let r = go(&f, &RecSink::default(), &mut quiet(), LootCmd::Use { row: scroll, target: Target::Box(1) });
+        assert_eq!(r, LootReply::Failed("Something went wrong. Details are in the log.".into()));
+        let log = std::fs::read_to_string(f.state.paths.log()).unwrap();
+        assert!(log.contains("scroll_of_identify can't be used"), "the detail is logged: {log}");
     }
 
     #[test]
