@@ -461,7 +461,7 @@
     try { inv = await api("/api/inventory"); } catch (e) { line.hidden = true; return; }
     line.replaceChildren();
     inv.active.forEach((e, i) => {
-      if (i) line.appendChild(document.createTextNode(" · "));
+      if (i) line.appendChild(document.createTextNode(" | "));
       line.appendChild(el("span", e.curse ? "curse" : null, e.summary));
     });
     line.hidden = !inv.active.length;
@@ -652,7 +652,7 @@
       if (gen !== revealGen) return;
       const li = el("li", still ? null : "fadein");
       li.appendChild(faceEl(f));
-      li.appendChild(el("span", "psub", f.category));
+      li.appendChild(el("span", "psub", cap(f.category)));
       if (f.flavor) li.title = f.flavor;
       haul.appendChild(li);
     };

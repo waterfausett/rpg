@@ -1590,6 +1590,14 @@ fallback = "Shipped."
     }
 
     #[test]
+    fn effect_line_and_reveal_copy() {
+        let js = include_str!("../../../ui/site/site.js");
+        // Summaries carry their own " · n left", so the line between them can't be " · ".
+        assert!(js.contains("line.appendChild(document.createTextNode(\" | \"))"), "effects aren't joined with \" | \"");
+        assert!(js.contains("el(\"span\", \"psub\", cap(f.category))"), "the reveal's category isn't capitalized");
+    }
+
+    #[test]
     fn event_rows_fit_large_exp() {
         // "+12,345 exp" must be formatted and must widen the exp column for every row, not spill.
         let js = include_str!("../../../ui/site/site.js");

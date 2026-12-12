@@ -274,7 +274,7 @@
   - **Title:** the worn title with `Change`, which opens a picker of titles plus "None".
   - **Active effects:** the `summary` lines, with curse lines in crimson.
   - **Feedback:** a 409 shows its `error` inline next to the button for 4 s. After a use with `curse` set, show an inline crimson card: "{curse.name}: {curse.text}" (the overlay banner is plan 3). After Identify, show "It's exactly what it looks like." for a non-cursed item, or the true name for a cursed one or a rule.
-  - **Character tab:** the title under the name (`.cls` line becomes `Crawler · {title}`), and a compact line of active effect summaries joined with " · ", from `/api/inventory`, loaded when the Character tab refreshes.
+  - **Character tab:** the title under the name (`.cls` line becomes `Crawler · {title}`), and a compact line of active effect summaries joined with " | ", from `/api/inventory`, loaded when the Character tab refreshes.
   - **Quest board:** the meta line gains ` · {pct(drop_chance)} loot` when `drop_chance` isn't null.
   - The 5 s auto-refresh skips the Inventory tab while a picker or the reveal is open.
 
