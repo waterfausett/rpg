@@ -1,6 +1,6 @@
 //! Loot box drops from achievements and quest completions.
-use super::db::ItemState;
 use super::def::Effect;
+use super::effects::equipped_effects;
 use super::record::record;
 use crate::config::Config;
 use crate::engine::{finish, in_tx, DropFrom, DropSource, Outcome};
@@ -18,15 +18,10 @@ pub fn chance(store: &Store, rules: &Rules, cfg: &Config, from: DropFrom, tier: 
         DropFrom::Achievement => cfg.loot.achievement_drop.get(tier),
         DropFrom::Quest => cfg.loot.quest_drop.get(tier),
     };
-    let mut luck = 0.0;
-    for row in store.items_in(ItemState::Equipped)? {
-        let Some(def) = rules.items.iter().find(|d| d.id == row.item_id) else { continue };
-        for e in &def.effects {
-            if let Effect::LootLuck { add } = e {
-                luck += add;
-            }
-        }
-    }
+    let luck: f64 = equipped_effects(store, &rules.items)?
+        .iter()
+        .map(|e| if let Effect::LootLuck { add } = e { *add } else { 0.0 })
+        .sum();
     Ok((base + luck).clamp(0.0, 1.0))
 }
 
@@ -71,7 +66,7 @@ mod tests {
     use super::*;
     use crate::engine::process;
     use crate::event::Source;
-    use crate::loot::{parse_item, ItemDef};
+    use crate::loot::{parse_item, ItemDef, ItemState};
     use crate::rules::parse_rule;
 
     fn tz() -> FixedOffset {
