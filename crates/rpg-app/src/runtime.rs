@@ -614,15 +614,10 @@ fn github_step_left(view: &QuestView) -> bool {
     view.has_github_step && view.steps.iter().any(|s| s.have < s.need)
 }
 
-/// How long a pending offer may wait for an answer: `offer_seconds`, plus the equipped
-/// `offer_time` charms, plus a grace period.
-fn offer_ttl(state: &AppState, cfg: &Config) -> chrono::Duration {
-    let rules = state.rules.read().unwrap_or_else(|p| p.into_inner());
-    let bonus = loot::effects::offer_bonus_seconds(&state.store, &rules.items).unwrap_or_else(|e| {
-        log(&state.paths, &format!("reading offer_time charms failed: {e:#}"));
-        0
-    });
-    chrono::Duration::seconds(cfg.quests.offer_seconds as i64 + bonus as i64 + OFFER_GRACE_SECS)
+/// How long a pending offer may wait for an answer: its own `offer_seconds` (which counts the
+/// `offer_time` charms equipped when it was made), plus a grace period.
+fn offer_ttl(offer: &Offer) -> chrono::Duration {
+    chrono::Duration::seconds(offer.offer_seconds as i64 + OFFER_GRACE_SECS)
 }
 
 /// Drop a stale pending offer, and resolve the active quest once its deadline has passed:
@@ -635,8 +630,8 @@ type ExpireFn<'a> = &'a dyn Fn(&Store, &Rules, &Config, DateTime<Utc>, FixedOffs
 
 fn deadline_check_with(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, now: DateTime<Utc>, expire: ExpireFn) {
     let cfg = read(&state.cfg);
-    if let Some((id, _, at)) = &quest.pending {
-        if now - *at > offer_ttl(state, &cfg) {
+    if let Some((id, offer, at)) = &quest.pending {
+        if now - *at > offer_ttl(offer) {
             let id = *id;
             quest.pending = None;
             log(&state.paths, &format!("quest offer {id} went stale; dropped"));
@@ -701,8 +696,8 @@ fn deadline_check_with(state: &AppState, sink: &dyn OutcomeSink, quest: &mut Que
 /// passes or a GitHub check runs out sooner. At least a second, so a failing expiry can't spin.
 fn next_wait(state: &AppState, quest: &QuestRuntime, now: DateTime<Utc>) -> Duration {
     let mut wait = chrono::Duration::from_std(TICK).expect("TICK fits");
-    if let Some((_, _, at)) = &quest.pending {
-        wait = wait.min(*at + offer_ttl(state, &read(&state.cfg)) - now);
+    if let Some((_, offer, at)) = &quest.pending {
+        wait = wait.min(*at + offer_ttl(offer) - now);
     }
     if let Some(since) = quest.checking_since {
         wait = wait.min(since + CHECK_CAP - now);
@@ -1323,6 +1318,26 @@ fallback = "Commit more."
         assert!(q.pending.is_none());
         assert_eq!(*sink.withdrawn.lock().unwrap(), vec![id]);
         assert_eq!(passes(&f), 0);
+    }
+
+    #[test]
+    fn stale_offer_uses_the_offers_own_window() {
+        let f = quest_fixture();
+        let patient = loot::parse_item(include_str!("../../rpg-core/assets/items/patient_hourglass_charm.toml")).unwrap();
+        f.state.rules.write().unwrap().items.push(patient);
+        let t = Utc::now();
+        let row = f.state.store.insert_item("patient_hourglass_charm", t).unwrap();
+        f.state.store.set_item_state(row, loot::ItemState::Equipped, Some(1), t).unwrap();
+        let sink = RecSink::default();
+        let mut q = quiet();
+        live_commit(&f, &sink, &mut q);
+        assert_eq!(q.pending.as_ref().map(|(_, o, _)| o.offer_seconds), Some(90));
+        // Taking the charm off later doesn't shorten the offer already made.
+        f.state.store.set_item_state(row, loot::ItemState::Bag, None, Utc::now()).unwrap();
+        deadline_check(&f.state, &sink, &mut q, Utc::now() + chrono::Duration::seconds(90 + 280));
+        assert!(q.pending.is_some(), "still within the offer's 90 s + 300 s");
+        deadline_check(&f.state, &sink, &mut q, Utc::now() + chrono::Duration::seconds(90 + 301));
+        assert!(q.pending.is_none());
     }
 
     #[test]

@@ -185,6 +185,9 @@ pub struct Offer {
     pub can_pass: bool,
     /// The chance completing this quest drops a box (0 when loot is off).
     pub drop_chance: f64,
+    /// How long the offer shows before it runs out: `offer_seconds` plus equipped `offer_time`
+    /// charms, fixed when the offer is made.
+    pub offer_seconds: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,6 +295,7 @@ fn make_offer(store: &Store, items: &[ItemDef], cfg: &Config, def: &QuestDef, ev
         steps: def.steps.clone(),
         can_pass: effects::armed(store, "no_pass", true)?.is_none(),
         drop_chance,
+        offer_seconds: cfg.quests.offer_seconds + effects::offer_bonus_seconds(store, items)?,
     })
 }
 
@@ -1403,5 +1407,23 @@ enabled = false
         off.quests.min_gap_minutes = 0;
         let o = offer_for(&Store::open_in_memory().unwrap(), &[easy(1.0)], &[], &off, &e, t0(), tz(), &mut zero()).unwrap().unwrap();
         assert_eq!(o.drop_chance, 0.0, "loot off");
+    }
+
+    #[test]
+    fn offer_carries_its_window() {
+        let e = ev(EventKind::Commit, "r", t0(), json!({}));
+        let store = Store::open_in_memory().unwrap();
+        let mut cfg = no_gap();
+        cfg.quests.offer_seconds = 45;
+        let o = offer_for(&store, &[easy(1.0)], &[], &cfg, &e, t0(), tz(), &mut zero()).unwrap().unwrap();
+        assert_eq!(o.offer_seconds, 45);
+        // Equipped offer_time charms add their seconds.
+        let patient = item(include_str!("../../assets/items/patient_hourglass_charm.toml"));
+        equip(&store, &patient.id, 1);
+        let o = offer_for(&store, &[easy(1.0)], std::slice::from_ref(&patient), &cfg, &e, t0(), tz(), &mut zero()).unwrap().unwrap();
+        assert_eq!(o.offer_seconds, 75);
+        run(&store, &Rules::default(), &e);
+        let summoned = summon_offers(&store, &[easy(1.0)], std::slice::from_ref(&patient), &cfg, mins(1), tz(), 1, None, &mut zero()).unwrap();
+        assert_eq!(summoned[0].offer_seconds, 75, "summoned offers too");
     }
 }

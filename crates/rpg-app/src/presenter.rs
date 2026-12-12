@@ -893,6 +893,7 @@ mod tests {
             steps: vec![],
             can_pass: true,
             drop_chance: 0.6,
+            offer_seconds: 60,
         }
     }
 
