@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::Mutex;
 
-const SCHEMA_VERSION: &str = "5";
+const SCHEMA_VERSION: &str = "6";
 
 /// SQLite-backed store. Timestamps are stored as fixed-width RFC3339 UTC
 /// strings with millisecond precision, which sort lexicographically.
@@ -123,19 +123,19 @@ fn quest_from_row(r: &rusqlite::Row) -> rusqlite::Result<QuestRow> {
     })
 }
 
-fn conv_err<E: std::error::Error + Send + Sync + 'static>(e: E) -> rusqlite::Error {
+pub(crate) fn conv_err<E: std::error::Error + Send + Sync + 'static>(e: E) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
 }
 
-fn ts_str(t: DateTime<Utc>) -> String {
+pub(crate) fn ts_str(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn parse_ts(s: &str) -> rusqlite::Result<DateTime<Utc>> {
+pub(crate) fn parse_ts(s: &str) -> rusqlite::Result<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s).map(|d| d.with_timezone(&Utc)).map_err(conv_err)
 }
 
-fn enum_from<T: serde::de::DeserializeOwned>(s: &str) -> rusqlite::Result<T> {
+pub(crate) fn enum_from<T: serde::de::DeserializeOwned>(s: &str) -> rusqlite::Result<T> {
     serde_json::from_value(serde_json::Value::String(s.to_string())).map_err(conv_err)
 }
 
@@ -209,7 +209,23 @@ impl Store {
              CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS tallies(
                 rule_id TEXT NOT NULL, key TEXT NOT NULL, upto INTEGER NOT NULL, state TEXT NOT NULL,
-                PRIMARY KEY(rule_id, key));",
+                PRIMARY KEY(rule_id, key));
+             CREATE TABLE IF NOT EXISTS loot_boxes(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, tier TEXT NOT NULL, source TEXT NOT NULL,
+                source_id TEXT NOT NULL, dropped_at TEXT NOT NULL, opened_at TEXT,
+                transmuted INTEGER NOT NULL DEFAULT 0);
+             CREATE INDEX IF NOT EXISTS idx_loot_boxes_opened ON loot_boxes(opened_at);
+             CREATE TABLE IF NOT EXISTS loot_items(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL, acquired_at TEXT NOT NULL,
+                state TEXT NOT NULL, slot INTEGER, equipped_at TEXT, clean INTEGER NOT NULL DEFAULT 0);
+             CREATE INDEX IF NOT EXISTS idx_loot_items_state ON loot_items(state);
+             CREATE TABLE IF NOT EXISTS loot_known(
+                kind TEXT NOT NULL, id TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(kind, id));
+             CREATE TABLE IF NOT EXISTS loot_effects(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, item_row INTEGER NOT NULL, item_id TEXT NOT NULL,
+                effect TEXT NOT NULL, key TEXT NOT NULL, curse INTEGER NOT NULL, left INTEGER, ends_at TEXT,
+                status TEXT NOT NULL, created_at TEXT NOT NULL);
+             CREATE INDEX IF NOT EXISTS idx_loot_effects_status ON loot_effects(status);",
         )?;
         conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', ?1)", params![SCHEMA_VERSION])?;
         Self::migrate(&conn)?;
@@ -267,10 +283,14 @@ impl Store {
             // events must also `DELETE FROM tallies`, since tallies only read events added since.
             conn.execute("UPDATE meta SET value='5' WHERE key='schema_version'", [])?;
         }
+        if version()? == "5" {
+            // v6: the loot tables (created by `init`). They hold current state, so nothing to backfill.
+            conn.execute("UPDATE meta SET value='6' WHERE key='schema_version'", [])?;
+        }
         Ok(())
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -815,7 +835,7 @@ mod tests {
         let repos: Vec<_> = s.list_events(None, 10).unwrap().into_iter().map(|r| r.event.repo.unwrap()).collect();
         assert!(repos.contains(&"C:/work/rpg".to_string()), "{repos:?}");
         assert!(repos.contains(&"octo/widgets".to_string()), "{repos:?}");
-        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("5"));
+        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("6"));
     }
 
     #[test]
@@ -1056,7 +1076,7 @@ mod tests {
         assert_eq!(xp_ids, ["c1"]);
         s.meta_set("k", "v").unwrap();
         assert_eq!(s.meta_get("k").unwrap().as_deref(), Some("v"));
-        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("5"));
+        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("6"));
         let id = s.insert_unlock(&nu("r1", now)).unwrap();
         s.set_unlock_flavor(id, "hi").unwrap();
         let u = s.list_unlocks().unwrap();
@@ -1123,7 +1143,7 @@ mod tests {
         s.insert_event(&ev("c1", EventKind::Commit, now)).unwrap();
         let g = &s.list_events(None, 10).unwrap()[0].gains;
         assert_eq!((g[0].tier.as_deref(), g[1].tier.as_deref()), (None, Some("silver")));
-        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("5"));
+        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("6"));
         let idx: i64 = s.conn().query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='idx_unlocks_name_ts'", [], |r| r.get(0)).unwrap();
         assert_eq!(idx, 0, "the name/ts index is only needed for the one-time backfill");
     }
@@ -1204,7 +1224,7 @@ mod tests {
             .unwrap();
         }
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("5"));
+        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("6"));
         assert!(s.active_quest().unwrap().is_none());
     }
 }
