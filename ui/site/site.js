@@ -557,9 +557,10 @@
   // What an item is and what it does, in plain words.
   function inspect(face, back) {
     const nodes = [];
-    const head = faceEl(face, "iname big");
-    nodes.push(el("div", "ihead")).appendChild(head);
-    nodes[0].appendChild(el("div", "psub", cap(face.tier) + " " + face.category));
+    const head = el("div", "ihead");
+    head.appendChild(faceEl(face, "iname big"));
+    head.appendChild(el("div", "psub", cap(face.tier) + " " + face.category));
+    nodes.push(head);
     if (face.flavor) nodes.push(el("p", "iflavor", face.flavor));
     const sec = el("div", "does");
     if (face.unknown) sec.appendChild(el("p", "why", "Its item file is gone, so nothing more is known about it."));
