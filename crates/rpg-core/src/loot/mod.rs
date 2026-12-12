@@ -1,5 +1,6 @@
 //! Loot: boxes, items, charms and curses.
 pub mod db;
+pub mod boxes;
 pub mod def;
 pub mod drops;
 pub mod effects;
