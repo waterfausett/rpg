@@ -1,0 +1,7 @@
+id = "hourglass"
+name = "Hourglass"
+category = "consumable"
+tier = "bronze"
+flavor = "Bought from a vendor who kept looking over his shoulder. Extra time, no questions."
+drops = [ { box = "bronze", weight = 10 }, { box = "silver", weight = 4 } ]
+effects = [ { type = "quest_time", minutes = 15 } ]

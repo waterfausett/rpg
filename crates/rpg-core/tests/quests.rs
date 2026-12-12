@@ -67,7 +67,7 @@ impl Run {
     fn trigger(&self, def: &QuestDef, kind: EventKind, data: Value) -> Option<QuestView> {
         let e = ev(kind, self.mins(-1), data);
         process(&self.store, &self.rules, &self.cfg, &e, &[], tz()).unwrap();
-        let offer = offer_for(&self.store, std::slice::from_ref(def), &self.cfg, &e, self.start, tz(), &mut || 0.0).unwrap()?;
+        let offer = offer_for(&self.store, std::slice::from_ref(def), &self.rules.items, &self.cfg, &e, self.start, tz(), &mut || 0.0).unwrap()?;
         Some(accept(&self.store, &offer, self.start).unwrap())
     }
 

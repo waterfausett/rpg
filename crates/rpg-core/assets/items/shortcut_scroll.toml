@@ -1,0 +1,7 @@
+id = "shortcut_scroll"
+name = "Shortcut Scroll"
+category = "consumable"
+tier = "platinum"
+flavor = "Skip the boring middle of a quest. The ending is the part they pay for."
+drops = [ { box = "gold", weight = 3 }, { box = "platinum", weight = 4 }, { box = "legendary", weight = 3 } ]
+effects = [ { type = "shortcut" } ]

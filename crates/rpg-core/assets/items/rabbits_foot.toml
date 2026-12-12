@@ -1,0 +1,8 @@
+id = "rabbits_foot"
+name = "Rabbit's Foot"
+category = "charm"
+tier = "bronze"
+flavor = "Lucky for you. Less so for the rabbit."
+drops = [ { box = "bronze", weight = 3 }, { box = "silver", weight = 4 } ]
+effects = [ { type = "quest_chance", add = 0.02 } ]
+upgrades_to = "golden_rabbits_foot"

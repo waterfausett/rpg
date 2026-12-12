@@ -1,0 +1,10 @@
+id = "sand_in_the_glass"
+name = "Sand in the Glass"
+category = "consumable"
+tier = "bronze"
+flavor = "Bought from a vendor who kept looking over his shoulder. The sand looks a bit too eager."
+drops = [ { box = "bronze", weight = 2 }, { box = "silver", weight = 2 } ]
+effects = [ { type = "quest_time", minutes = 20 } ]
+looks_like = "hourglass"
+curse = [ { type = "quest_chance", add = -0.1, minutes = 60 } ]
+curse_fallback = "Extra time, and then no quests for an hour. The sand was a coward."

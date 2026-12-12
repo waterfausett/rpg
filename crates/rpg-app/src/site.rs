@@ -2,20 +2,26 @@
 use axum::extract::{Path, Query, Request, State};
 use axum::http::HeaderValue;
 use axum::middleware::{self, Next};
-use axum::http::{header, StatusCode, Uri};
+use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::body::Bytes;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use rpg_core::config::Config;
 use rpg_core::event::EventKind;
 use chrono::Utc;
 use rpg_core::counters;
+use rpg_core::engine::DropFrom;
+use rpg_core::loot::{self, actions::Target};
 use rpg_core::rules::{Counter, Rule, Rules, Tier};
 use rpg_core::store::{EventRow, Store, UnlockRow};
 use rpg_core::xp;
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::{Ipv4Addr, SocketAddr};
+use crate::loot_cmd::{LootCmd, LootReply};
+use crate::runtime::Runtime;
 use crate::tray::Toggles;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
@@ -29,6 +35,10 @@ pub struct SiteState {
     pub toggles: Arc<Toggles>,
     /// The port the site listens on; the only port accepted in `Host`.
     pub port: u16,
+    /// The runtime every loot route goes through; `None` makes those routes answer 503.
+    pub runtime: Option<Runtime>,
+    /// Per-launch secret the page sends as `X-Rpg-Token` on writes.
+    pub token: Arc<str>,
 }
 
 #[derive(rust_embed::RustEmbed)]
@@ -49,25 +59,63 @@ fn internal(e: impl std::fmt::Display) -> ApiError {
 }
 
 pub fn router(state: SiteState) -> Router {
-    Router::new()
-        .route("/api/character", get(character))
-        .route("/api/skills/{id}", get(skill_detail))
-        .route("/api/achievements", get(achievements))
-        .route("/api/events", get(events))
-        .route("/api/quests", get(quests))
-        .fallback(static_asset)
-        .layer(middleware::from_fn_with_state(state.clone(), guard))
-        .with_state(state)
+    guarded(
+        Router::new()
+            .route("/api/character", get(character))
+            .route("/api/skills/{id}", get(skill_detail))
+            .route("/api/achievements", get(achievements))
+            .route("/api/events", get(events))
+            .route("/api/quests", get(quests))
+            .route("/api/inventory", get(inventory))
+            .route("/api/loot/open", post(loot_open))
+            .route("/api/loot/open-all", post(loot_open_all))
+            .route("/api/loot/use", post(loot_use))
+            .route("/api/loot/equip", post(loot_equip))
+            .route("/api/loot/unequip", post(loot_unequip))
+            .route("/api/loot/combine", post(loot_combine))
+            .route("/api/loot/title", post(loot_title))
+            .fallback(static_asset),
+        state,
+    )
+}
+
+fn guarded(routes: Router<SiteState>, state: SiteState) -> Router {
+    routes.layer(middleware::from_fn_with_state(state.clone(), guard)).with_state(state)
+}
+
+/// 32 hex characters, minted once per launch.
+pub fn mint_token() -> String {
+    (0..2).map(|_| format!("{:016x}", fastrand::u64(..))).collect()
+}
+
+fn token_matches(given: &[u8], want: &[u8]) -> bool {
+    given.len() == want.len() && given.iter().zip(want).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
 /// Rejects requests whose `Host` is not our own loopback address (DNS-rebinding defense),
+/// requires a matching `Origin` and `X-Rpg-Token` on every method but GET/HEAD, refuses `OPTIONS` (no CORS),
 /// and marks every response `nosniff`.
 async fn guard(State(st): State<SiteState>, req: Request, next: Next) -> Response {
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
     let ok = host == format!("127.0.0.1:{}", st.port) || host == format!("localhost:{}", st.port);
+    let ok = ok
+        && match *req.method() {
+            Method::OPTIONS => false,
+            Method::GET | Method::HEAD => true,
+            _ => write_allowed(&st, req.headers()),
+        };
     let mut res = if ok { next.run(req).await } else { StatusCode::FORBIDDEN.into_response() };
     res.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    res.headers_mut().insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     res
+}
+
+/// A write needs our own page's `Origin` and the launch token.
+fn write_allowed(st: &SiteState, h: &HeaderMap) -> bool {
+    let origin = h.get(header::ORIGIN).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let origin_ok = origin == format!("http://127.0.0.1:{}", st.port) || origin == format!("http://localhost:{}", st.port);
+    let token_ok = h.get("x-rpg-token").is_some_and(|v| token_matches(v.as_bytes(), st.token.as_bytes()));
+    origin_ok && token_ok
 }
 
 pub async fn bind(port: u16) -> std::io::Result<tokio::net::TcpListener> {
@@ -81,8 +129,8 @@ pub async fn serve(mut state: SiteState, port: u16) -> std::io::Result<()> {
 
 /// `xp` is the event's total; `base_xp`, `quest_xp` and each of `achievements` add up to it.
 /// A quest event's ledger row with no achievement tier is the quest's reward (`quest_xp`),
-/// never an achievement; quest events also get a readable `label`.
-fn event_json(r: &EventRow, rules: &Rules) -> Value {
+/// never an achievement; quest and loot events also get a readable `label`.
+fn event_json(r: &EventRow, rules: &Rules, store: &Store) -> Result<Value, ApiError> {
     let e = &r.event;
     let base = rpg_core::engine::base_label(e.kind);
     let is_quest = e.kind.is_quest();
@@ -115,7 +163,44 @@ fn event_json(r: &EventRow, rules: &Rules) -> Value {
         let verb = if e.kind == EventKind::QuestCompleted { "complete" } else { "failed" };
         v["label"] = json!(format!("Quest {verb}: {name}"));
     }
-    v
+    if let Some(label) = loot_label(e, rules, store).map_err(internal)? {
+        v["label"] = json!(label);
+    }
+    Ok(v)
+}
+
+/// A loot event's label. Item names are their faces now (a disguised curse shows its disguise
+/// until it is known), or "Unknown relic" for an item whose definition is gone.
+fn loot_label(e: &rpg_core::event::Event, rules: &Rules, store: &Store) -> anyhow::Result<Option<String>> {
+    let name = |v: &Value| -> anyhow::Result<String> {
+        Ok(loot::view::face_of(store, &rules.items, v.as_str().unwrap_or_default(), loot::Category::Consumable)?.name)
+    };
+    let d = &e.data;
+    let tier = d["box_tier"].as_str().unwrap_or_default();
+    Ok(Some(match e.kind {
+        EventKind::LootDropped => format!("{} box dropped", capitalized(tier)),
+        EventKind::BoxOpened => {
+            let items = d["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let names = items.iter().map(name).collect::<anyhow::Result<Vec<_>>>()?;
+            format!("Opened a {tier} box: {}", names.join(", "))
+        }
+        EventKind::ItemUsed => format!("Used {}", name(&d["item_id"])?),
+        EventKind::ItemIdentified => match d["achievement_id"].as_str() {
+            Some(id) => {
+                let rule = rules.list.iter().find(|r| r.id == id).map_or(id, |r| r.name.as_str());
+                format!("Identified an achievement: {rule}")
+            }
+            None => format!("Identified {}", name(&d["item_id"])?),
+        },
+        EventKind::CurseRevealed => format!("Curse revealed: {}", name(&d["item_id"])?),
+        EventKind::CharmCombined => format!("Combined 3 {} into {}", name(&d["from"])?, name(&d["to"])?),
+        _ => return Ok(None),
+    }))
+}
+
+fn capitalized(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
 
 async fn character(State(st): State<SiteState>) -> Result<Json<Value>, ApiError> {
@@ -124,10 +209,12 @@ async fn character(State(st): State<SiteState>) -> Result<Json<Value>, ApiError>
     let (level, into_level, level_span) = xp::progress(total, &cfg.levels);
     let count = |k| st.store.count_live_events(k).map_err(internal);
     let rules = st.rules.read().unwrap_or_else(|p| p.into_inner()).clone();
-    let recent: Vec<Value> = st.store.list_xp_events(RECENT).map_err(internal)?.iter().map(|r| event_json(r, &rules)).collect();
+    let recent = st.store.list_xp_events(RECENT).map_err(internal)?.iter().map(|r| event_json(r, &rules, &st.store)).collect::<Result<Vec<_>, _>>()?;
     let skills = skills_json(&st, &cfg)?;
+    let title = loot::actions::worn_title(&st.store, &rules).map_err(internal)?;
     Ok(Json(json!({
         "name": cfg.profile.display_name(),
+        "title": title,
         "level": level, "total_xp": total, "into_level": into_level, "level_span": level_span,
         "totals": {
             "commits": count(EventKind::Commit)?,
@@ -165,8 +252,9 @@ fn owns(rule: &Rule, unlock_key: &str) -> bool {
     unlock_key == rule.id || unlock_key.strip_prefix(rule.id.as_str()).is_some_and(|rest| rest.starts_with('.'))
 }
 
-/// One achievements entry. `key` maps a step's tier to its unlock key; `name` is shown once
-/// any step is unlocked. Ladders list their steps; locked steps past the next one hide `at`.
+/// One achievements entry. `key` maps a step's tier to its unlock key; `name` and `hint` are
+/// shown once any step is unlocked, or once the rule is `identified`. Ladders list their steps;
+/// locked steps past the next one hide `at`.
 fn achievement_json(
     r: &Rule,
     id: &str,
@@ -174,6 +262,7 @@ fn achievement_json(
     name: &str,
     progress: Option<u64>,
     unlocks: &[UnlockRow],
+    identified: bool,
 ) -> Value {
     let mut steps = Vec::new();
     let (mut count, mut tier, mut next_shown) = (0, r.steps[0].tier, false);
@@ -193,18 +282,20 @@ fn achievement_json(
     let keys: Vec<String> = r.steps.iter().map(|s| key(s.tier)).collect();
     let latest = unlocks.iter().find(|u| keys.contains(&u.rule_id));
     let unlocked = count > 0;
+    let shown = unlocked || identified;
     let mut v = json!({
         "id": id,
-        "name": if unlocked { name } else { MASK },
+        "name": if shown { name } else { MASK },
         "tier": tier.as_str(),
         "unlocked": unlocked,
         "count": count,
         "last_at": latest.map(|u| u.ts),
         "flavor_text_latest": latest.map(|u| u.flavor_text.clone().unwrap_or_else(|| r.fallback.clone())),
-        "hint": if unlocked { r.hint.clone() } else { Some(r.hint.clone().unwrap_or_else(|| MASK.into())) },
+        "hint": if shown { r.hint.clone() } else { Some(r.hint.clone().unwrap_or_else(|| MASK.into())) },
         "ladder": r.ladder,
         "progress": progress,
         "enabled": r.enabled,
+        "identified": identified,
     });
     if r.ladder {
         v["steps"] = Value::Array(steps);
@@ -213,11 +304,11 @@ fn achievement_json(
 }
 
 /// A `skill_level` rule's entry for one skill (`s` is a `skills_json` row).
-fn skill_ladder_json(r: &Rule, s: &Value, unlocks: &[UnlockRow]) -> Value {
+fn skill_ladder_json(r: &Rule, s: &Value, unlocks: &[UnlockRow], identified: bool) -> Value {
     let (sid, sname) = (s["id"].as_str().unwrap_or_default(), s["name"].as_str().unwrap_or_default());
     let key = |t: Tier| format!("{}.{}.{}", r.id, sid, t.as_str());
     let name = format!("{}: {}", r.name, sname);
-    achievement_json(r, &format!("{}.{sid}", r.id), key, &name, s["level"].as_u64(), unlocks)
+    achievement_json(r, &format!("{}.{sid}", r.id), key, &name, s["level"].as_u64(), unlocks, identified)
 }
 
 /// Weeks of history in a skill's activity chart.
@@ -266,15 +357,16 @@ async fn skill_detail(State(st): State<SiteState>, Path(id): Path<String>) -> Re
         None => Value::Null,
     };
     let unlocks = st.store.list_unlocks().map_err(internal)?;
-    v["ladders"] = Value::Array(
-        rules
-            .list
-            .iter()
-            .filter(|r| matches!(r.counter, Counter::SkillLevel))
-            .filter(|r| !r.hidden || unlocks.iter().any(|u| owns(r, &u.rule_id)))
-            .map(|r| skill_ladder_json(r, &v, &unlocks))
-            .collect(),
-    );
+    let mut ladders = Vec::new();
+    for r in rules.list.iter().filter(|r| matches!(r.counter, Counter::SkillLevel)) {
+        // As in `/api/achievements`: a hidden rule stays out until unlocked or identified.
+        let locked_hidden = r.hidden && !unlocks.iter().any(|u| owns(r, &u.rule_id));
+        let identified = locked_hidden && st.store.is_known("rule", &r.id).map_err(internal)?;
+        if !locked_hidden || identified {
+            ladders.push(skill_ladder_json(r, &v, &unlocks, identified));
+        }
+    }
+    v["ladders"] = Value::Array(ladders);
     Ok(Json(v))
 }
 
@@ -287,18 +379,21 @@ async fn achievements(State(st): State<SiteState>) -> Result<Json<Value>, ApiErr
     let mut out = Vec::new();
     let mut hidden_remaining = 0;
     for r in &rules.list {
-        if r.hidden && !unlocks.iter().any(|u| owns(r, &u.rule_id)) {
+        // A hidden rule stays out until unlocked, unless an Identify revealed it (still locked).
+        let locked_hidden = r.hidden && !unlocks.iter().any(|u| owns(r, &u.rule_id));
+        let identified = locked_hidden && st.store.is_known("rule", &r.id).map_err(internal)?;
+        if locked_hidden && !identified {
             hidden_remaining += 1;
             continue;
         }
         if matches!(r.counter, Counter::SkillLevel) && !skills.is_empty() {
             // One entry per skill with XP; its progress is the skill's level.
             for s in &skills {
-                out.push(skill_ladder_json(r, s, &unlocks));
+                out.push(skill_ladder_json(r, s, &unlocks, identified));
             }
         } else {
             let progress = counters::progress(r, &st.store, tz).map_err(internal)?;
-            out.push(achievement_json(r, &r.id, |t| r.step_id(t), &r.name, progress, &unlocks));
+            out.push(achievement_json(r, &r.id, |t| r.step_id(t), &r.name, progress, &unlocks, identified));
         }
     }
     // Unlocks whose rule was since removed or renamed stay visible, using the stored row.
@@ -334,7 +429,7 @@ async fn events(State(st): State<SiteState>, Query(q): Query<EventsQuery>) -> Re
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let rows = st.store.list_events(kind, limit).map_err(internal)?;
     let rules = st.rules.read().unwrap_or_else(|p| p.into_inner()).clone();
-    Ok(Json(Value::Array(rows.iter().map(|r| event_json(r, &rules)).collect())))
+    Ok(Json(Value::Array(rows.iter().map(|r| event_json(r, &rules, &st.store)).collect::<Result<_, _>>()?)))
 }
 
 /// Quest log lines kept on the sheet.
@@ -372,26 +467,148 @@ async fn quests(State(st): State<SiteState>) -> Result<Json<Value>, ApiError> {
         .iter()
         .map(|q| {
             let completions = counts.iter().find(|(id, _, _)| *id == q.id).map_or(0, |(_, c, _)| *c);
-            json!({
+            // Hidden while loot is off; the Inventory tab still works.
+            let drop_chance = if cfg.loot.enabled {
+                Some(loot::drops::chance_with(&st.store, &rules.items, &cfg, DropFrom::Quest, q.tier).map_err(internal)?)
+            } else {
+                None
+            };
+            Ok(json!({
                 "id": q.id, "name": q.name, "tier": q.tier.as_str(), "hint": q.hint, "chance": q.chance,
-                "minutes": q.minutes, "completions": completions, "enabled": q.enabled,
-            })
+                "minutes": q.minutes, "completions": completions, "enabled": q.enabled, "drop_chance": drop_chance,
+            }))
         })
-        .collect();
+        .collect::<Result<_, ApiError>>()?;
     Ok(Json(json!({
         "enabled": cfg.quests.enabled && st.toggles.quests.load(Ordering::Relaxed), "chain": ch.n, "multiplier": mult, "best_chain": ch.best,
         "completed": completed, "failed": failed, "log": log, "board": board,
     })))
 }
 
-async fn static_asset(uri: Uri) -> Response {
+/// The reply when the site was started without a runtime.
+const LOOT_UNAVAILABLE: &str = "Loot isn't available right now.";
+
+/// Run `cmd` on the runtime: `Ok` is 200 with its JSON, `Refused` 409 and `Failed` 503, each
+/// with an `error` shown as is.
+async fn loot_reply(st: &SiteState, cmd: LootCmd) -> Response {
+    let Some(rt) = &st.runtime else { return loot_error(StatusCode::SERVICE_UNAVAILABLE, LOOT_UNAVAILABLE) };
+    match rt.loot(cmd).await {
+        LootReply::Ok(v) => Json(v).into_response(),
+        LootReply::Refused(reason) => loot_error(StatusCode::CONFLICT, &reason),
+        LootReply::Failed(msg) => loot_error(StatusCode::SERVICE_UNAVAILABLE, &msg),
+    }
+}
+
+fn loot_error(status: StatusCode, msg: &str) -> Response {
+    (status, Json(json!({ "error": msg }))).into_response()
+}
+
+/// A loot route's body: a JSON object of the route's shape (whatever the `Content-Type`).
+/// serde would otherwise take a struct from an array too.
+fn loot_body<T: DeserializeOwned>(body: &Bytes) -> Result<T, String> {
+    let v: Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    if !v.is_object() {
+        return Err("expected a JSON object".into());
+    }
+    serde_json::from_value(v).map_err(|e| e.to_string())
+}
+
+/// Parse the body, then send the command built from it. A bad body is a 400.
+async fn loot_with<T: DeserializeOwned>(st: SiteState, body: Bytes, cmd: impl FnOnce(T) -> LootCmd) -> Response {
+    match loot_body(&body) {
+        Ok(b) => loot_reply(&st, cmd(b)).await,
+        Err(e) => loot_error(StatusCode::BAD_REQUEST, &format!("bad request body: {e}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct BoxBody {
+    #[serde(rename = "box")]
+    id: i64,
+}
+
+#[derive(Deserialize)]
+struct RowBody {
+    row: i64,
+}
+
+#[derive(Deserialize)]
+struct NoBody {}
+
+#[derive(Deserialize)]
+struct TitleBody {
+    row: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum TargetBody {
+    Achievement,
+    Item { row: i64 },
+    Box { id: i64 },
+}
+
+#[derive(Deserialize)]
+struct UseBody {
+    row: i64,
+    #[serde(default)]
+    target: Option<TargetBody>,
+}
+
+async fn inventory(State(st): State<SiteState>) -> Response {
+    loot_reply(&st, LootCmd::Inventory).await
+}
+
+async fn loot_open(State(st): State<SiteState>, body: Bytes) -> Response {
+    loot_with(st, body, |b: BoxBody| LootCmd::OpenBox(b.id)).await
+}
+
+async fn loot_open_all(State(st): State<SiteState>, body: Bytes) -> Response {
+    loot_with(st, body, |_: NoBody| LootCmd::OpenAll).await
+}
+
+async fn loot_use(State(st): State<SiteState>, body: Bytes) -> Response {
+    loot_with(st, body, |b: UseBody| {
+        let target = match b.target {
+            None => Target::None,
+            Some(TargetBody::Achievement) => Target::Achievement,
+            Some(TargetBody::Item { row }) => Target::Item(row),
+            Some(TargetBody::Box { id }) => Target::Box(id),
+        };
+        LootCmd::Use { row: b.row, target }
+    })
+    .await
+}
+
+async fn loot_equip(State(st): State<SiteState>, body: Bytes) -> Response {
+    loot_with(st, body, |b: RowBody| LootCmd::Equip(b.row)).await
+}
+
+async fn loot_unequip(State(st): State<SiteState>, body: Bytes) -> Response {
+    loot_with(st, body, |b: RowBody| LootCmd::Unequip(b.row)).await
+}
+
+async fn loot_combine(State(st): State<SiteState>, body: Bytes) -> Response {
+    loot_with(st, body, |b: RowBody| LootCmd::Combine(b.row)).await
+}
+
+async fn loot_title(State(st): State<SiteState>, body: Bytes) -> Response {
+    loot_with(st, body, |b: TitleBody| LootCmd::WearTitle(b.row)).await
+}
+
+async fn static_asset(State(st): State<SiteState>, uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
     let Some(f) = Assets::get(path) else { return StatusCode::NOT_FOUND.into_response() };
     let mime = f.metadata.mimetype().to_string();
-    let mut res = ([(header::CONTENT_TYPE, mime.clone())], f.data.into_owned()).into_response();
+    let is_index = path == "index.html";
+    let body = if is_index { String::from_utf8_lossy(&f.data).replace("__RPG_TOKEN__", &st.token).into_bytes() } else { f.data.into_owned() };
+    let mut res = ([(header::CONTENT_TYPE, mime.as_str())], body).into_response();
+    if is_index {
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     if mime.starts_with("text/html") {
-        res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'"));
+        res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'"));
     }
     res
 }
@@ -409,6 +626,7 @@ mod tests {
     use tower::ServiceExt;
 
     const TEST_HOST: &str = "127.0.0.1:47474";
+    const TEST_TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
     fn state_with(rules: Rules) -> SiteState {
         SiteState {
@@ -417,6 +635,8 @@ mod tests {
             cfg: Arc::new(RwLock::new(Config::default())),
             toggles: Arc::new(Toggles::from_config(&Config::default())),
             port: 47474,
+            runtime: None,
+            token: Arc::from(TEST_TOKEN),
         }
     }
 
@@ -835,6 +1055,104 @@ fallback = "A skill, levelled."
         (res.status(), res.headers().clone())
     }
 
+    /// A stand-in for a loot route: answers like one does with no runtime.
+    async fn unavailable() -> (StatusCode, &'static str) {
+        (StatusCode::SERVICE_UNAVAILABLE, "Loot isn't available right now.")
+    }
+
+    fn write_router(st: &SiteState) -> Router {
+        guarded(Router::new().route("/api/test/write", axum::routing::post(unavailable)), st.clone())
+    }
+
+    async fn post_status(origin: Option<&str>, token: Option<&str>) -> StatusCode {
+        let st = state_with(Rules::default());
+        let mut b = Request::post("/api/test/write").header(header::HOST, TEST_HOST);
+        if let Some(o) = origin {
+            b = b.header(header::ORIGIN, o);
+        }
+        if let Some(t) = token {
+            b = b.header("x-rpg-token", t);
+        }
+        write_router(&st).oneshot(b.body(Body::empty()).unwrap()).await.unwrap().status()
+    }
+
+    const GOOD_ORIGIN: &str = "http://127.0.0.1:47474";
+
+    #[tokio::test]
+    async fn post_without_token_forbidden() {
+        assert_eq!(post_status(Some(GOOD_ORIGIN), None).await, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn post_wrong_origin_forbidden() {
+        for o in [Some("http://evil.example"), Some("null"), Some("http://127.0.0.1:1"), None] {
+            assert_eq!(post_status(o, Some(TEST_TOKEN)).await, StatusCode::FORBIDDEN, "{o:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn post_wrong_token_forbidden() {
+        for t in ["nope", "", "0123456789abcdef0123456789abcdeX"] {
+            assert_eq!(post_status(Some(GOOD_ORIGIN), Some(t)).await, StatusCode::FORBIDDEN, "{t}");
+        }
+    }
+
+    #[tokio::test]
+    async fn options_forbidden() {
+        let st = state_with(Rules::default());
+        for uri in ["/api/test/write", "/api/character"] {
+            let req = Request::options(uri).header(header::HOST, TEST_HOST).header(header::ORIGIN, GOOD_ORIGIN).body(Body::empty()).unwrap();
+            let res = write_router(&st).oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "{uri}");
+            assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn post_with_origin_and_token_passes_guard() {
+        for o in [GOOD_ORIGIN, "http://localhost:47474"] {
+            assert_eq!(post_status(Some(o), Some(TEST_TOKEN)).await, StatusCode::SERVICE_UNAVAILABLE, "{o}");
+        }
+    }
+
+    #[tokio::test]
+    async fn index_has_token_and_no_store() {
+        let st = state_with(Rules::default());
+        let res = router(st).oneshot(Request::get("/").header(header::HOST, TEST_HOST).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        let html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(html.contains(&format!(r#"<meta name="rpg-token" content="{TEST_TOKEN}">"#)), "{html}");
+        assert!(!html.contains("__RPG_TOKEN__"));
+    }
+
+    #[tokio::test]
+    async fn index_has_inventory_tab() {
+        let st = state_with(Rules::default());
+        let res = router(st).oneshot(Request::get("/").header(header::HOST, TEST_HOST).body(Body::empty()).unwrap()).await.unwrap();
+        let html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(html.contains(r#"data-tab="inventory""#), "the tab button");
+        assert!(html.contains(r#"id="tab-inventory""#), "the tab panel");
+        assert!(html.contains(&format!(r#"<meta name="rpg-token" content="{TEST_TOKEN}">"#)), "the token meta");
+        assert!(!html.contains("__RPG_TOKEN__"), "the placeholder is replaced");
+    }
+
+    #[tokio::test]
+    async fn get_routes_unaffected() {
+        let st = state_with(Rules::default());
+        assert!(get_json(&st, "/api/character").await["level"].is_number());
+        let res = router(st).oneshot(Request::get("/site.css").header(header::HOST, TEST_HOST).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.headers().get(header::CACHE_CONTROL).is_none());
+    }
+
+    #[test]
+    fn minted_tokens_are_32_hex_and_distinct() {
+        let (a, b) = (mint_token(), mint_token());
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
+
     #[tokio::test]
     async fn host_header_is_validated() {
         let st = state_with(Rules::default());
@@ -855,7 +1173,214 @@ fallback = "A skill, levelled."
         let (_, h) = status_with_host(&st, Some("evil.example:47474")).await;
         assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "also on 403");
         let res = router(st).oneshot(Request::get("/").header(header::HOST, TEST_HOST).body(Body::empty()).unwrap()).await.unwrap();
-        assert_eq!(res.headers()[header::CONTENT_SECURITY_POLICY], "default-src 'self'");
+        assert_eq!(res.headers()[header::CONTENT_SECURITY_POLICY], CSP);
+    }
+
+    const CSP: &str = "default-src 'self'; frame-ancestors 'none'";
+
+    #[tokio::test]
+    async fn responses_forbid_framing() {
+        let st = state_with(Rules::default());
+        let res = router(st.clone()).oneshot(Request::get("/").header(header::HOST, TEST_HOST).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.headers()[header::CONTENT_SECURITY_POLICY], CSP);
+        assert_eq!(res.headers()[header::X_FRAME_OPTIONS], "DENY");
+        let (_, h) = status_with_host(&st, Some(TEST_HOST)).await;
+        assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
+    }
+
+    #[tokio::test]
+    async fn put_and_delete_need_token() {
+        let st = state_with(Rules::default());
+        for m in [Method::PUT, Method::DELETE, Method::PATCH] {
+            let req = Request::builder().method(m.clone()).uri("/api/test/write").header(header::HOST, TEST_HOST).body(Body::empty()).unwrap();
+            assert_eq!(write_router(&st).oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "{m}");
+        }
+    }
+
+    /// A guarded request to `uri` with our Origin and token, and its status and JSON body.
+    async fn send(st: &SiteState, method: Method, uri: &str, body: &str) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, TEST_HOST)
+            .header(header::ORIGIN, GOOD_ORIGIN)
+            .header("x-rpg-token", TEST_TOKEN)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let res = router(st.clone()).oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    async fn post(st: &SiteState, uri: &str, body: &str) -> (StatusCode, Value) {
+        send(st, Method::POST, uri, body).await
+    }
+
+    const UNAVAILABLE: &str = "Loot isn't available right now.";
+
+    #[tokio::test]
+    async fn inventory_route_needs_runtime() {
+        let st = state_with(Rules::default());
+        let (status, v) = send(&st, Method::GET, "/api/inventory", "").await;
+        assert_eq!((status, v), (StatusCode::SERVICE_UNAVAILABLE, json!({ "error": UNAVAILABLE })));
+        let (status, v) = post(&st, "/api/loot/open-all", "{}").await;
+        assert_eq!((status, v), (StatusCode::SERVICE_UNAVAILABLE, json!({ "error": UNAVAILABLE })), "a POST through router()");
+    }
+
+    #[tokio::test]
+    async fn loot_routes_reject_bad_body() {
+        let st = state_with(Rules::default());
+        for (uri, body) in [
+            ("/api/loot/open", "nope"),
+            ("/api/loot/open", "{}"),
+            ("/api/loot/open", r#"{"box":"x"}"#),
+            ("/api/loot/open-all", ""),
+            ("/api/loot/use", r#"{"target":null}"#),
+            ("/api/loot/use", r#"{"row":1,"target":{"kind":"bogus"}}"#),
+            ("/api/loot/use", r#"{"row":1,"target":{"kind":"item"}}"#),
+            ("/api/loot/use", r#"{"row":1,"target":{"kind":"box","row":2}}"#),
+            ("/api/loot/equip", "{}"),
+            ("/api/loot/unequip", r#"{"row":null}"#),
+            ("/api/loot/combine", "[1]"),
+            ("/api/loot/title", r#"{"row":"x"}"#),
+        ] {
+            assert_eq!(post(&st, uri, body).await.0, StatusCode::BAD_REQUEST, "{uri} {body}");
+        }
+    }
+
+    fn with_runtime(f: impl Fn(LootCmd) -> LootReply + Send + 'static) -> SiteState {
+        SiteState { runtime: Some(Runtime::with_handler(f)), ..state_with(Rules::default()) }
+    }
+
+    #[tokio::test]
+    async fn refused_maps_to_409() {
+        let st = with_runtime(|_| LootReply::Refused(rpg_core::loot::NOT_IN_BAG.into()));
+        let (status, v) = post(&st, "/api/loot/use", r#"{"row":1,"target":null}"#).await;
+        assert_eq!((status, v), (StatusCode::CONFLICT, json!({ "error": "Not in your bag." })));
+        let st = with_runtime(|_| LootReply::Failed(crate::loot_cmd::FAILED.into()));
+        let (status, v) = post(&st, "/api/loot/equip", r#"{"row":1}"#).await;
+        assert_eq!((status, v), (StatusCode::SERVICE_UNAVAILABLE, json!({ "error": crate::loot_cmd::FAILED })));
+    }
+
+    #[tokio::test]
+    async fn loot_routes_send_their_commands() {
+        let st = with_runtime(|cmd| LootReply::Ok(json!(format!("{cmd:?}"))));
+        let (status, v) = send(&st, Method::GET, "/api/inventory", "").await;
+        assert_eq!((status, v), (StatusCode::OK, json!("Inventory")));
+        for (uri, body, want) in [
+            ("/api/loot/open", r#"{"box":7}"#, "OpenBox(7)"),
+            ("/api/loot/open-all", "{}", "OpenAll"),
+            ("/api/loot/use", r#"{"row":1,"target":null}"#, "Use { row: 1, target: None }"),
+            ("/api/loot/use", r#"{"row":1}"#, "Use { row: 1, target: None }"),
+            ("/api/loot/use", r#"{"row":1,"target":{"kind":"achievement"}}"#, "Use { row: 1, target: Achievement }"),
+            ("/api/loot/use", r#"{"row":1,"target":{"kind":"item","row":4}}"#, "Use { row: 1, target: Item(4) }"),
+            ("/api/loot/use", r#"{"row":1,"target":{"kind":"box","id":9}}"#, "Use { row: 1, target: Box(9) }"),
+            ("/api/loot/equip", r#"{"row":2}"#, "Equip(2)"),
+            ("/api/loot/unequip", r#"{"row":3}"#, "Unequip(3)"),
+            ("/api/loot/combine", r#"{"row":5}"#, "Combine(5)"),
+            ("/api/loot/title", r#"{"row":6}"#, "WearTitle(Some(6))"),
+            ("/api/loot/title", r#"{"row":null}"#, "WearTitle(None)"),
+        ] {
+            assert_eq!(post(&st, uri, body).await, (StatusCode::OK, json!(want)), "{uri} {body}");
+        }
+    }
+
+    const TITLE_ITEM: &str = include_str!("../../rpg-core/assets/items/title_merger_of_branches.toml");
+
+    #[tokio::test]
+    async fn character_shows_title() {
+        let rules = Rules { items: vec![rpg_core::loot::parse_item(TITLE_ITEM).unwrap()], ..Default::default() };
+        let st = state_with(rules.clone());
+        assert_eq!(get_json(&st, "/api/character").await["title"], Value::Null);
+        let row = st.store.insert_item("title_merger_of_branches", Utc::now()).unwrap();
+        rpg_core::loot::actions::wear_title(&st.store, &rules, Some(row)).unwrap();
+        assert_eq!(get_json(&st, "/api/character").await["title"], "Merger of Branches");
+    }
+
+    #[tokio::test]
+    async fn identified_hidden_achievement_listed_unmasked() {
+        let known = RULE.replace(r#"id = "first-merge""#, "id = \"known\"\nhidden = true");
+        let secret = RULE.replace(r#"id = "first-merge""#, "id = \"secret\"\nhidden = true");
+        let st = state_with(Rules { list: vec![parse_rule(&known).unwrap(), parse_rule(&secret).unwrap()], ..Default::default() });
+        st.store.mark_known("rule", "known", Utc::now()).unwrap();
+        let v = get_json(&st, "/api/achievements").await;
+        assert_eq!(ids(&v), vec!["known"]);
+        assert_eq!(v["hidden_remaining"], 1, "only the unidentified one");
+        let a = &v["achievements"][0];
+        assert_eq!((a["name"].clone(), a["hint"].clone()), (json!("Merge Maestro"), json!("Merge something.")));
+        assert_eq!((a["unlocked"].clone(), a["identified"].clone(), a["count"].clone()), (json!(false), json!(true), json!(0)));
+    }
+
+    #[tokio::test]
+    async fn skill_detail_unmasks_identified_hidden_ladder() {
+        let ladder = |id: &str| {
+            parse_rule(&format!(
+                "id = \"{id}\"\nname = \"Ladder {id}\"\nhint = \"Level up.\"\nhidden = true\ntrigger = [\"commit\"]\n\
+                 counter = {{ type = \"skill_level\" }}\ntiers = [{{ tier = \"bronze\", at = 2 }}]\nfallback = \"x\"\n"
+            ))
+            .unwrap()
+        };
+        let skill = rpg_core::skills::parse_skill("id = \"rust\"\nname = \"Rust\"\nglobs = [\"*.rs\"]\n").unwrap();
+        let st = state_with(Rules { list: vec![ladder("known"), ladder("secret")], skills: vec![skill], ..Default::default() });
+        st.store.add_skill_xp("e", "rust", "Rust", 5, Utc::now()).unwrap();
+        st.store.mark_known("rule", "known", Utc::now()).unwrap();
+        let v = get_json(&st, "/api/skills/rust").await;
+        let ladders = v["ladders"].as_array().unwrap();
+        assert_eq!(ladders.len(), 1, "the unidentified one stays out: {v}");
+        let l = &ladders[0];
+        assert_eq!((l["id"].clone(), l["name"].clone(), l["hint"].clone()), (json!("known.rust"), json!("Ladder known: Rust"), json!("Level up.")));
+        assert_eq!((l["unlocked"].clone(), l["identified"].clone()), (json!(false), json!(true)));
+    }
+
+    #[tokio::test]
+    async fn quest_board_drop_chance_and_hidden_when_off() {
+        let st = state_with(quest_rules(""));
+        st.cfg.write().unwrap().loot.quest_drop.gold = 0.3;
+        let v = get_json(&st, "/api/quests").await;
+        assert_eq!(v["board"][0]["drop_chance"], 0.3);
+        st.cfg.write().unwrap().loot.enabled = false;
+        let v = get_json(&st, "/api/quests").await;
+        assert!(v["board"][0].get("drop_chance").is_some_and(Value::is_null), "{v}");
+    }
+
+    const LOOT_ITEMS: [&str; 5] = [
+        include_str!("../../rpg-core/assets/items/tonic_of_focus.toml"),
+        include_str!("../../rpg-core/assets/items/hex_of_the_hasty_hand.toml"),
+        include_str!("../../rpg-core/assets/items/hourglass.toml"),
+        include_str!("../../rpg-core/assets/items/rabbits_foot.toml"),
+        include_str!("../../rpg-core/assets/items/golden_rabbits_foot.toml"),
+    ];
+
+    #[tokio::test]
+    async fn loot_event_labels() {
+        let hidden = RULE.replace(r#"id = "first-merge""#, "id = \"secret\"\nhidden = true");
+        let items = LOOT_ITEMS.iter().map(|t| rpg_core::loot::parse_item(t).unwrap()).collect();
+        let st = state_with(Rules { list: vec![parse_rule(&hidden).unwrap()], items, ..Default::default() });
+        let cases = [
+            (EventKind::LootDropped, json!({ "box_tier": "gold", "source": "quest", "source_id": "q" }), "Gold box dropped"),
+            (EventKind::BoxOpened, json!({ "box_tier": "silver", "items": ["hourglass", "gone_item"], "transmuted": false }), "Opened a silver box: Hourglass, Unknown relic"),
+            (EventKind::BoxOpened, json!({ "box_tier": "bronze", "items": ["hex_of_the_hasty_hand"], "transmuted": false }), "Opened a bronze box: Tonic of Focus"),
+            (EventKind::ItemUsed, json!({ "item_id": "hourglass", "category": "consumable", "cursed": false }), "Used Hourglass"),
+            (EventKind::ItemIdentified, json!({ "item_id": "tonic_of_focus", "cursed": false }), "Identified Tonic of Focus"),
+            (EventKind::ItemIdentified, json!({ "achievement_id": "secret" }), "Identified an achievement: Merge Maestro"),
+            (EventKind::CurseRevealed, json!({ "item_id": "gone_item", "how": "used" }), "Curse revealed: Unknown relic"),
+            (EventKind::CharmCombined, json!({ "from": "rabbits_foot", "to": "golden_rabbits_foot" }), "Combined 3 Rabbit's Foot into Golden Rabbit's Foot"),
+        ];
+        let mut want = std::collections::HashMap::new();
+        for (kind, data, label) in cases {
+            let e = Event::new(kind, Source::Loot, None, data);
+            st.store.insert_event(&e).unwrap();
+            want.insert(e.id, label);
+        }
+        let v = get_json(&st, "/api/events").await;
+        let got: std::collections::HashMap<String, &str> =
+            v.as_array().unwrap().iter().map(|e| (e["id"].as_str().unwrap().to_string(), e["label"].as_str().unwrap_or("<none>"))).collect();
+        assert_eq!(got.len(), want.len());
+        for (id, label) in &want {
+            assert_eq!(got[id], *label);
+        }
     }
 
     #[tokio::test]
@@ -1062,6 +1587,14 @@ fallback = "Shipped."
         for kind in ["", "commit", "merge_conflict_resolved", "push", "pr_opened", "pr_merged", "review_submitted", "claude_session_start", "claude_session_end"] {
             assert!(html.contains(&format!("data-kind=\"{kind}\"")), "no chip for {kind:?}");
         }
+    }
+
+    #[test]
+    fn effect_line_and_reveal_copy() {
+        let js = include_str!("../../../ui/site/site.js");
+        // Summaries carry their own " · n left", so the line between them can't be " · ".
+        assert!(js.contains("line.appendChild(document.createTextNode(\" | \"))"), "effects aren't joined with \" | \"");
+        assert!(js.contains("el(\"span\", \"psub\", cap(f.category))"), "the reveal's category isn't capitalized");
     }
 
     #[test]

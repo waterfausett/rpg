@@ -3,6 +3,7 @@ use crate::config::Config;
 use crate::counters::{evaluate, EvalCtx};
 use crate::enrich::FileAge;
 use crate::event::{Event, EventKind};
+use crate::loot::{effects, Effect};
 use crate::quests::{self, state::QuestView};
 use crate::records::{self, RecordBroken};
 use crate::rules::{Announce, Counter, Rule, Rules, Tier};
@@ -58,6 +59,22 @@ pub struct SkillLevelUp {
     pub level: u32,
 }
 
+/// What a loot box can drop from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropFrom {
+    Achievement,
+    Quest,
+}
+
+/// An achievement unlock or quest completion that may drop a loot box.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DropSource {
+    pub from: DropFrom,
+    /// The unlock's rule key, or the quest id.
+    pub id: String,
+    pub tier: Tier,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Outcome {
     pub xp_gains: Vec<XpGain>,
@@ -69,6 +86,10 @@ pub struct Outcome {
     pub skill_level_ups: Vec<SkillLevelUp>,
     /// Set when this event advanced or completed the active quest.
     pub quest: Option<QuestView>,
+    /// Unlocks and quest completions that may drop a box (never from loot or quest events).
+    pub drop_sources: Vec<DropSource>,
+    /// Loot events recorded while producing this outcome, in recording order.
+    pub loot_events: Vec<Event>,
 }
 
 /// Process one event: record it, update records, award XP, evaluate rules.
@@ -117,6 +138,7 @@ pub fn base_label(kind: EventKind) -> Option<&'static str> {
         EventKind::ClaudeSessionStart => None,
         EventKind::ClaudeSessionEnd => Some("Claude session"),
         EventKind::QuestCompleted | EventKind::QuestFailed => None,
+        EventKind::LootDropped | EventKind::BoxOpened | EventKind::ItemUsed | EventKind::ItemIdentified | EventKind::CurseRevealed | EventKind::CharmCombined => None,
     }
 }
 
@@ -130,6 +152,7 @@ fn base_xp(store: &Store, cfg: &Config, ev: &Event) -> Result<Option<(u64, &'sta
         EventKind::PrMerged => cfg.xp.pr_merged,
         EventKind::ReviewSubmitted => cfg.xp.review,
         EventKind::ClaudeSessionStart | EventKind::QuestCompleted | EventKind::QuestFailed => return Ok(None),
+        EventKind::LootDropped | EventKind::BoxOpened | EventKind::ItemUsed | EventKind::ItemIdentified | EventKind::CurseRevealed | EventKind::CharmCombined => return Ok(None),
         EventKind::ClaudeSessionEnd => {
             let has_start = match ev.data["session_id"].as_str() {
                 Some(id) => store.find_session_start(id)?.is_some(),
@@ -177,7 +200,11 @@ fn process_inner(
 
     // Skills only count events that count toward the character (not session starts or
     // session ends with no start).
-    if let Some((amount, label)) = base_xp(store, cfg, ev)? {
+    if let Some((base, label)) = base_xp(store, cfg, ev)? {
+        let mut amount = effects::xp_after_boosts(store, ev.kind, base, ev.ts)?;
+        if base > 0 {
+            amount += first_of_day_bonus(store, rules, ev, tz)?;
+        }
         if amount > 0 {
             store.add_xp(&ev.id, amount, label, None, ev.ts)?;
             out.xp_gains.push(XpGain { amount, label: label.to_string(), achievement: None });
@@ -186,7 +213,7 @@ fn process_inner(
     }
 
     apply_rules(store, rules, cfg, ev, file_ages, tz, &broken, &mut out)?;
-    if !ev.kind.is_quest() {
+    if !ev.kind.is_internal() {
         quests::state::advance(store, rules, cfg, ev, tz, &mut out)?;
     }
 
@@ -217,7 +244,7 @@ pub fn expire_quest(
 }
 
 /// Fill in the totals and the level-ups since `before` (total exp before the event).
-fn finish(store: &Store, cfg: &Config, before: u64, out: &mut Outcome) -> Result<()> {
+pub(crate) fn finish(store: &Store, cfg: &Config, before: u64, out: &mut Outcome) -> Result<()> {
     out.total_xp = store.total_xp()?;
     out.level = level_for(out.total_xp, &cfg.levels);
     out.level_ups = (level_for(before, &cfg.levels) + 1..=out.level).collect();
@@ -278,6 +305,10 @@ pub(crate) fn apply_rules(
                 store.add_xp(&ev.id, f.step.xp, &f.name, Some(unlock_id), ev.ts)?;
                 out.xp_gains.push(XpGain { amount: f.step.xp, label: f.title.clone(), achievement: Some((f.step.tier, announce)) });
             }
+            // Loot events never drop loot (no chains of boxes); quest events do.
+            if !ev.kind.is_loot() {
+                out.drop_sources.push(DropSource { from: DropFrom::Achievement, id: f.unlock_key.clone(), tier: f.step.tier });
+            }
             out.unlocks.push(Unlock {
                 unlock_id,
                 rule_id: f.unlock_key,
@@ -296,13 +327,34 @@ pub(crate) fn apply_rules(
     Ok(())
 }
 
+/// The `bonus` of each equipped `first_of_day` charm for `ev`'s kind, if `ev` is the first
+/// event of its kind on its local day.
+fn first_of_day_bonus(store: &Store, rules: &Rules, ev: &Event, tz: FixedOffset) -> Result<u64> {
+    let bonus: u64 = effects::equipped_effects(store, &rules.items)?
+        .iter()
+        .map(|e| match e {
+            Effect::FirstOfDay { kind, bonus } if *kind == ev.kind => *bonus,
+            _ => 0,
+        })
+        .sum();
+    if bonus == 0 {
+        return Ok(0);
+    }
+    let (day_start, _) = records::local_day_bounds(ev.ts, tz);
+    Ok(if store.count_events(ev.kind, day_start, ev.ts, &ev.id)? == 0 { bonus } else { 0 })
+}
+
 fn award_skills(store: &Store, rules: &Rules, cfg: &Config, ev: &Event, out: &mut Outcome) -> Result<()> {
     let curve = cfg.skill_levels.curve();
     for skill in rules.skills.iter().filter(|s| s.xp > 0 && s.matches(ev)) {
+        let amount = effects::skill_after_boosts(store, &skill.id, skill.xp, ev.ts)?;
+        if amount == 0 {
+            continue;
+        }
         let before = store.skill_xp(&skill.id)?;
-        store.add_skill_xp(&ev.id, &skill.id, &skill.name, skill.xp, ev.ts)?;
-        let (from, to) = (level_for(before, &curve), level_for(before + skill.xp, &curve));
-        out.skill_gains.push(SkillGain { skill_id: skill.id.clone(), name: skill.name.clone(), amount: skill.xp, level: to });
+        store.add_skill_xp(&ev.id, &skill.id, &skill.name, amount, ev.ts)?;
+        let (from, to) = (level_for(before, &curve), level_for(before + amount, &curve));
+        out.skill_gains.push(SkillGain { skill_id: skill.id.clone(), name: skill.name.clone(), amount, level: to });
         out.skill_level_ups.extend((from + 1..=to).map(|level| SkillLevelUp {
             skill_id: skill.id.clone(),
             name: skill.name.clone(),
@@ -874,5 +926,14 @@ tiers=[{tier=\"bronze\",at=100,xp=5},{tier=\"silver\",at=1000,xp=50},{tier=\"gol
         let o = run(&store, &rules, &mk(EventKind::QuestCompleted, "2026-01-02T00:00:00Z", serde_json::json!({})));
         assert!(o.xp_gains.is_empty());
         assert_eq!(base_label(EventKind::QuestFailed), None);
+    }
+
+    #[test]
+    fn loot_event_earns_no_base_exp() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = Rules::default();
+        let o = run(&store, &rules, &mk(EventKind::ItemUsed, "2026-01-02T00:00:00Z", serde_json::json!({})));
+        assert!(o.xp_gains.is_empty());
+        assert_eq!(base_label(EventKind::ItemUsed), None);
     }
 }

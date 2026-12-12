@@ -108,6 +108,55 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 - [ ] The quest's exp shows in the exp column of its log row. In the event log, a completed quest's row shows its reward as "+N exp" in the exp column, with no base exp.
 - [ ] `[quests] enabled = false`, or Quests turned off in the tray (then reload the sheet), hides the section. It still looks right at about 400px wide and with reduced motion.
 
+## Inventory
+There is no dev-only route for loot. Seed it one of two ways (undo both when you're done):
+
+- **Drops from a rule.** In `config.toml`, set the `bronze` value in `[loot] achievement_drop` to `1.0`. Then put a temporary rule in the rules folder, e.g. `rules/zz_loot_seed.toml`:
+  ```toml
+  id = "zz_loot_seed"
+  name = "Loot Seed"
+  tier = "bronze"
+  trigger = ["commit"]
+  repeatable = true
+  fallback = "A box for testing."
+  ```
+  Every commit then unlocks it and drops a bronze box.
+- **Straight into the database.** Quit the app, then open its database with the `sqlite3` CLI: `%APPDATA%\rpg\data\rpg.db` on Windows, `~/Library/Application Support/rpg/rpg.db` on macOS, or `<RPG_HOME>/data/rpg.db` with `RPG_HOME` set. Boxes go in `loot_boxes`, items in `loot_items` (item ids are the file names in `rules/items/`):
+  ```sql
+  INSERT INTO loot_boxes(tier, source, source_id, dropped_at) VALUES('gold', 'quest', 'seed', '2026-12-12T10:00:00.000Z');
+  INSERT INTO loot_boxes(tier, source, source_id, dropped_at) VALUES('silver', 'achievement', 'seed', '2026-12-12T10:01:00.000Z');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('tonic_of_focus', '2026-12-12T10:00:00.000Z', 'bag');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('hourglass', '2026-12-12T10:00:00.000Z', 'bag');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('scroll_of_identify', '2026-12-12T10:00:00.000Z', 'bag');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('hex_of_the_hasty_hand', '2026-12-12T10:00:00.000Z', 'bag');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('cursed_rabbits_foot', '2026-12-12T10:00:00.000Z', 'bag');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('rabbits_foot', '2026-12-12T10:00:00.000Z', 'bag');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('rabbits_foot', '2026-12-12T10:00:00.000Z', 'bag');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('rabbits_foot', '2026-12-12T10:00:00.000Z', 'bag');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('title_merger_of_branches', '2026-12-12T10:00:00.000Z', 'bag');
+  ```
+
+With that seeded, open the character sheet's **Inventory** tab (after Quests):
+- [ ] Boxes shows one chip per tier, highest first, with a count (`Gold ×1`, `Silver ×1`) in the tier's color, and **Open all**. With no boxes it says so.
+- [ ] Click a chip: a modal opens, the box shakes for about half a second, cracks, then its items fade in one at a time in their tier colors. **Close**, Esc or a click outside closes it, and the box is gone from the chips. **Open all** shows every box's items together in one reveal.
+- [ ] With reduced motion on, the reveal shows the cracked box and all the items at once, with no shake or fade.
+- [ ] Consumables list each stack with its name in its tier color, `×count`, and its flavor on a second line (and as the tooltip). The Hex shows as a second **Tonic of Focus** stack, with its own (slightly off) flavor.
+- [ ] **Use** on the real Tonic of Focus: it leaves the list and Active effects shows `Tonic of Focus ×1.5 exp on commit · 5 left`.
+- [ ] With no active quest, the Hourglass's **Use** is disabled and reads `No active quest.` beside it. Accept a quest and, within 5 seconds, it turns on.
+- [ ] Scroll of Identify: **Use** opens a picker with "A hidden achievement" and your other bag stacks. Pick the Hex's Tonic of Focus: a crimson card reads `It's really Hex of the Hasty Hand. Cursed.`, and the stack now shows its true name. Identify the real tonic instead: the card reads `It's exactly what it looks like.` With a hidden achievement left, "A hidden achievement" names it on the card and it appears on the Achievements tab.
+- [ ] Use the disguised Hex (before identifying it): a crimson card shows `Hex of the Hasty Hand: <its curse text>`, and Active effects lists the curse line in crimson.
+- [ ] A refused action (e.g. **Use** something whose reason only just appeared, or **Equip** with every slot full) shows the reason in crimson next to the button for about 4 seconds.
+- [ ] Charms heading reads `Charms (0 of 1 slots; next at Lv 5)` at level 1 (the "next at" part is gone at level 35). Empty slots show `◇ empty` and locked ones `🔒 Lv N`.
+- [ ] **Equip** a Rabbit's Foot: it moves into a slot with **Unequip**; **Unequip** puts it back in the bag.
+- [ ] **Equip** the Cursed Rabbit's Foot (it shows as Rabbit's Foot): a crimson card names it, its slot reads `Cursed. It won't come off.` with no button, and Active effects lists its curse in crimson.
+- [ ] With three plain Rabbit's Feet in the bag, **Combine** shows on that stack; clicking it leaves one Golden Rabbit's Foot. With fewer than three, **Combine** is gone.
+- [ ] Title shows `None worn.` and **Change**. Pick Merger of Branches: the slot shows `“Merger of Branches”` and the header line reads `Crawler · Merger of Branches`. **Change** → None takes it off again.
+- [ ] The Character tab shows a line of active effect summaries joined with ` · ` (curses in crimson) above the stats, and no line when nothing is running.
+- [ ] The Quests tab's board cards end with ` · N% loot`. With `[loot] enabled = false` the loot part is gone, and the Inventory tab still works.
+- [ ] Leave a picker or a reveal open for over 5 seconds: it stays put (the auto-refresh skips the tab), and the tab refreshes when it closes.
+- [ ] Quit and relaunch the app, then click a button on the sheet without reloading: `The sheet is out of date. Reload the page.` shows next to it. After a reload it works.
+- [ ] At about 400px wide, the two columns stack and nothing is cut off, and the modal fits.
+
 ## Real install
 - [ ] First note `git config --global --get core.hooksPath` (probably unset) and keep a copy of `~/.claude/settings.json`.
 - [ ] Tray **Install hooks** (a "Hooks installed" pop-up appears; or `rpg install-hooks` from a terminal). Check that `git config --global core.hooksPath` points at `...\rpg\data\git-hooks` and that `~/.claude/settings.json` has the rpg `SessionStart`/`SessionEnd` entries with your other settings intact.

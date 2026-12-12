@@ -1,0 +1,7 @@
+id = "crossroads_horn"
+name = "Crossroads Horn"
+category = "consumable"
+tier = "gold"
+flavor = "Three quests answer the call. You will pick the one that hurts least."
+drops = [ { box = "gold", weight = 4 }, { box = "platinum", weight = 4 }, { box = "legendary", weight = 2 } ]
+effects = [ { type = "summon_choice", n = 3 } ]

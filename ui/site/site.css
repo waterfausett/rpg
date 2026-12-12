@@ -299,3 +299,97 @@ h2::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg
 .ach.quest .tier { color: var(--tier); }
 .ach.quest .tier .gem { background: var(--tier); box-shadow: 0 0 8px var(--tier); }
 .ach.quest.locked .name { color: var(--text); }
+
+/* ---- Inventory. Item names take their face's tier through --tier ---- */
+.effline { margin: 0 0 18px; color: var(--dim); font-size: 15px; }
+.effline .curse, .inv .eff.curse, .inv .eff.curse b { color: var(--crimson); }
+#effline[hidden], #invbody[hidden], #invresult[hidden], .modal[hidden] { display: none; }
+.btn { font: 500 15px/1 var(--body); padding: 6px 12px 5px; border-radius: 2px; cursor: pointer; white-space: nowrap;
+  background: transparent; border: 1px solid var(--frame); color: var(--gold); }
+.btn:hover:not(:disabled) { background: rgba(255, 200, 61, .1); border-color: var(--gold); }
+.btn:disabled { cursor: default; color: var(--faint); border-color: var(--line); }
+.btn:focus-visible, .pick:focus-visible, .rx:focus-visible { outline: 1px solid var(--gold); outline-offset: 2px; }
+.iacts { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 10px; }
+.inote { color: var(--crimson); font-size: 14px; }
+.why { color: var(--faint); font-size: 14px; font-style: italic; }
+.stuck { color: var(--crimson); font-size: 14px; font-style: italic; }
+
+.boxes { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; }
+.boxchips { display: flex; flex-wrap: wrap; gap: 8px; }
+.btn.boxchip { --tier: var(--gold); display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px 7px; font-weight: 700;
+  color: var(--tier); border-color: color-mix(in srgb, var(--tier) 55%, transparent);
+  background: color-mix(in srgb, var(--tier) 10%, transparent); font-variant-numeric: tabular-nums; }
+.btn.boxchip:hover { border-color: var(--tier); background: color-mix(in srgb, var(--tier) 18%, transparent);
+  box-shadow: 0 0 12px -2px color-mix(in srgb, var(--tier) 60%, transparent); }
+
+.invcols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); column-gap: 36px; }
+.invsub { margin: 18px 0 6px; font: 500 17px/1 var(--display); color: var(--gold); opacity: .85; }
+.inv { list-style: none; margin: 0; padding: 0; }
+.inv li.empty { padding: 4px 0; }
+.inv .irow { display: flex; align-items: center; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap;
+  padding: 9px 4px; border-bottom: 1px solid var(--line); }
+.inv .iface { min-width: 0; flex: 1 1 180px; }
+.inv .itop { display: flex; align-items: baseline; gap: 10px; }
+.iname { --tier: var(--gold); display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: var(--tier);
+  font: 500 19px/1.15 var(--display); text-shadow: 0 0 12px color-mix(in srgb, var(--tier) 35%, transparent); overflow-wrap: anywhere; }
+.iname .gem { width: 8px; height: 8px; }
+.iname.unknown, .iname.plain { color: var(--dim); text-shadow: none; }
+.iname.plain { font-style: italic; }
+.inv .icount { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.inv .iflavor { margin-top: 2px; color: var(--dim); font-size: 14px; font-style: italic; line-height: 1.35; }
+.inv .slot { color: var(--faint); }
+.inv .locks { justify-content: flex-start; gap: 6px 18px; color: var(--faint); font-size: 15px; border-bottom: 0; }
+.inv .eff { justify-content: flex-start; gap: 4px 12px; }
+.inv .eff b { font-weight: 500; color: var(--text); }
+.inv .eff span { color: var(--dim); }
+.titleslot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.iname.wtitle { font-size: 22px; }
+
+.invresult { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin: 0 0 24px; padding: 14px 18px;
+  border: 1px solid var(--frame); border-left: 2px solid var(--gold); background: linear-gradient(180deg, var(--panel-hi), var(--panel)); }
+.invresult.curse { border-color: rgba(255, 77, 94, .45); border-left-color: var(--crimson); color: #ffd6da;
+  background: radial-gradient(ellipse 90% 120% at 0 0, rgba(255, 77, 94, .16), transparent 70%), #1d0a0b;
+  box-shadow: 0 0 22px -8px rgba(255, 77, 94, .6); }
+.rx { flex: none; background: none; border: 0; color: var(--faint); cursor: pointer; font-size: 15px; }
+.rx:hover { color: var(--text); }
+
+/* ---- Modal: pickers and the open-box reveal ---- */
+.modal { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 20px; background: rgba(6, 4, 0, .78); }
+.mbox { width: min(460px, 100%); max-height: calc(100vh - 40px); overflow: auto; padding: 22px 24px 20px; text-align: center;
+  background: linear-gradient(180deg, var(--panel-hi), var(--panel)); border: 1px solid var(--frame); border-radius: 3px;
+  box-shadow: 0 24px 60px -20px #000, inset 0 1px 0 rgba(255, 220, 140, .08); }
+.mtitle { margin: 0 0 16px; font: 500 24px/1.1 var(--display); color: var(--gold); }
+.picks { list-style: none; margin: 0 0 16px; padding: 0; text-align: left; }
+.pick { display: flex; width: 100%; align-items: baseline; justify-content: space-between; gap: 12px; padding: 10px 12px;
+  background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--text); cursor: pointer; text-align: left; font: inherit; }
+.pick:hover { background: linear-gradient(90deg, rgba(255, 200, 61, .08), transparent 85%); }
+.psub { color: var(--faint); font-size: 14px; }
+
+.lootbox { --tier: var(--gold); position: relative; width: 112px; height: 112px; margin: 6px auto 18px; display: grid; place-content: center;
+  justify-items: center; gap: 10px; border: 2px solid var(--tier); border-radius: 4px;
+  background: radial-gradient(circle at 50% 35%, color-mix(in srgb, var(--tier) 30%, transparent), transparent 70%), var(--well);
+  box-shadow: 0 0 26px -4px color-mix(in srgb, var(--tier) 60%, transparent), inset 0 0 18px color-mix(in srgb, var(--tier) 25%, transparent); }
+.lootbox .gem { width: 18px; height: 18px; }
+.lootbox .lblabel { font: 500 15px/1 var(--display); color: var(--tier); }
+.lootbox.shake { animation: box-shake .6s ease-in-out; }
+.lootbox.cracked { animation: box-crack .3s ease-out forwards; }
+@keyframes box-shake {
+  0%, 100% { transform: none; } 15% { transform: rotate(-6deg); } 30% { transform: rotate(6deg) translateY(-2px); }
+  45% { transform: rotate(-8deg); } 60% { transform: rotate(8deg) translateY(-3px); } 75% { transform: rotate(-4deg); } 90% { transform: rotate(3deg); }
+}
+@keyframes box-crack {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.12); box-shadow: 0 0 60px 6px color-mix(in srgb, var(--tier) 70%, transparent); }
+  100% { transform: scale(.92); opacity: .55; border-style: dashed; }
+}
+.haul { list-style: none; margin: 0 0 18px; padding: 0; display: grid; gap: 6px; }
+.haul li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 8px 12px;
+  border: 1px solid var(--line); background: rgba(0, 0, 0, .2); text-align: left; }
+.haul li.empty { justify-content: center; border: 0; background: none; }
+.haul li.fadein { animation: item-in .35s ease-out both; }
+@keyframes item-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .lootbox.shake, .lootbox.cracked, .haul li.fadein { animation: none; }
+  .lootbox.cracked { opacity: .55; border-style: dashed; }
+}
+#invbody > h2:first-child { margin-top: 0; }

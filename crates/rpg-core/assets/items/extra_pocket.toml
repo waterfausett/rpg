@@ -1,0 +1,7 @@
+id = "extra_pocket"
+name = "Extra Pocket"
+category = "consumable"
+tier = "platinum"
+flavor = "A pocket in a place pockets should not be. Go ahead, roll again."
+drops = [ { box = "platinum", weight = 4 }, { box = "legendary", weight = 4 }, { box = "celestial", weight = 4 } ]
+effects = [ { type = "bonus_roll" } ]

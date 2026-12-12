@@ -891,6 +891,9 @@ mod tests {
             trigger: ev(0),
             binding: Default::default(),
             steps: vec![],
+            can_pass: true,
+            drop_chance: 0.6,
+            offer_seconds: 60,
         }
     }
 

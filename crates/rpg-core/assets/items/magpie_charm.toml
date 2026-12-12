@@ -1,0 +1,7 @@
+id = "magpie_charm"
+name = "Magpie Charm"
+category = "charm"
+tier = "platinum"
+flavor = "It collects shiny things, and you collect what it drops. Symbiosis."
+drops = [ { box = "platinum", weight = 3 }, { box = "legendary", weight = 3 }, { box = "celestial", weight = 3 } ]
+effects = [ { type = "loot_luck", add = 0.05 } ]

@@ -51,7 +51,7 @@ const TOAST_HIDE_AFTER: Duration = Duration::from_millis(3600);
 /// While the pointer rests on the banner the deadline keeps sliding forward.
 const BANNER_WATCHDOG: Duration = Duration::from_secs(15);
 const WATCHDOG_POLL: Duration = Duration::from_millis(250);
-/// An offer's banner ends by its fuse (`offer_seconds`); the watchdog allows this much more.
+/// An offer's banner ends by its fuse (the offer's `offer_seconds`); the watchdog allows this much more.
 const OFFER_WATCHDOG_SLACK: Duration = Duration::from_secs(5);
 /// After Accept / Pass, the page's exit animation should end within this.
 const ANSWERED_WATCHDOG: Duration = Duration::from_secs(2);
@@ -456,6 +456,17 @@ impl OutcomeSink for OverlaySink {
         }
     }
 
+    /// Until the banner can show a pick (plan 3), the first offer shows; answering `id` accepts it.
+    fn quest_choice(&self, id: u64, offers: Vec<Offer>) {
+        if let Some(first) = offers.into_iter().next() {
+            self.quest_offer(id, first);
+        }
+    }
+
+    fn dnd(&self) -> bool {
+        self.0.toggles.dnd.load(Ordering::Relaxed)
+    }
+
     /// Show the timer pill (any status). Not held by Do not disturb: it only drops toasts.
     fn quest_update(&self, view: QuestView) {
         log(&self.0.state.paths, &format!("quest {} is {:?}", view.quest_id, view.status));
@@ -742,11 +753,10 @@ fn show_banner(inner: &Arc<Inner>, id: u64, mut b: Banner) {
         }
         b.text_ready = true;
     }
-    let (sound_cfg, offer_seconds) = {
-        let cfg = inner.state.cfg.read().unwrap_or_else(|p| p.into_inner());
-        (cfg.sound.clone(), cfg.quests.offer_seconds)
-    };
+    let sound_cfg = inner.state.cfg.read().unwrap_or_else(|p| p.into_inner()).sound.clone();
     let offer_id = b.offer.as_ref().map(|(oid, _)| *oid);
+    // The offer's own window: `offer_seconds` plus its `offer_time` charms, fixed when it was made.
+    let offer_seconds = b.offer.as_ref().map_or(0, |(_, o)| o.offer_seconds);
     {
         let mut f = inner.flow();
         if f.current_id() != Some(id) {
@@ -772,7 +782,7 @@ fn show_banner(inner: &Arc<Inner>, id: u64, mut b: Banner) {
         let paths = inner.state.paths.clone();
         sound::play(&b.sound_key, &sound_cfg, &paths.sounds(), muted, move |msg| log(&paths, &msg));
         let _ = win.show();
-        if let Err(e) = inner.app.emit_to(BANNER, "banner", payload(id, &b, offer_seconds)) {
+        if let Err(e) = inner.app.emit_to(BANNER, "banner", payload(id, &b)) {
             log(&inner.state.paths, &format!("emitting banner failed: {e}"));
         }
         f.banner_hovered = false;
@@ -828,7 +838,7 @@ fn pass_clicks_outside_banner(inner: &Arc<Inner>, id: u64) {
     }
 }
 
-fn payload(id: u64, b: &Banner, offer_seconds: u64) -> BannerPayload {
+fn payload(id: u64, b: &Banner) -> BannerPayload {
     BannerPayload {
         id,
         kind: match b.kind {
@@ -853,7 +863,7 @@ fn payload(id: u64, b: &Banner, offer_seconds: u64) -> BannerPayload {
             next_multiplier: o.next_multiplier,
             reward: o.reward,
             passes_left: o.max_passes.saturating_sub(o.passes),
-            offer_seconds,
+            offer_seconds: o.offer_seconds,
         }),
     }
 }
@@ -1056,23 +1066,26 @@ fallback = "LADDER"
             trigger: ev,
             binding: Default::default(),
             steps: vec![],
+            can_pass: true,
+            drop_chance: 0.6,
+            offer_seconds: 90,
         };
         let mut p = Presenter::new();
         p.offer(9, offer);
         let b = p.next_banner().unwrap();
-        let v = serde_json::to_value(payload(3, &b, 60)).unwrap();
+        let v = serde_json::to_value(payload(3, &b)).unwrap();
         assert_eq!(v["kind"], "quest_offer");
         assert_eq!(v["tier"], "Gold");
         assert_eq!(
             v["quest"],
             serde_json::json!({
                 "offer_id": 9, "tier_label": "Gold", "goal": "push → pr_opened", "minutes": 15, "xp": 400,
-                "multiplier": 1.5, "next_multiplier": 2.0, "reward": 600, "passes_left": 2, "offer_seconds": 60
+                "multiplier": 1.5, "next_multiplier": 2.0, "reward": 600, "passes_left": 2, "offer_seconds": 90
             })
         );
         let mut p = Presenter::new();
         p.notice(false, "x", "y");
-        let v = serde_json::to_value(payload(4, &p.next_banner().unwrap(), 60)).unwrap();
+        let v = serde_json::to_value(payload(4, &p.next_banner().unwrap())).unwrap();
         assert!(v["quest"].is_null(), "other banners carry no quest");
     }
 
