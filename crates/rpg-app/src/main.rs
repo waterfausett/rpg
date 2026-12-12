@@ -142,6 +142,9 @@ fn main() {
             let gen_state = state.clone();
             let rt = runtime::spawn(state, sink);
             let poll_wake = rt.poll_wake();
+            // `slot_levels` may have changed while the app was closed.
+            rt.reconcile_slots();
+            let slots_rt = rt.clone();
             // The tray, overlay and settings sync look the runtime up when they act.
             app.manage(rt);
             let handle = app.handle().clone();
@@ -164,6 +167,9 @@ fn main() {
                 if old.llm.enabled != new.llm.enabled || old.llm.model != new.llm.model {
                     let g = runtime::make_gen(&new.llm, &gen_state.paths);
                     *gen_state.gen.write().unwrap_or_else(|p| p.into_inner()) = g;
+                }
+                if old.loot.slot_levels != new.loot.slot_levels {
+                    slots_rt.reconcile_slots();
                 }
                 if old.github.enabled != new.github.enabled || old.github.poll_minutes != new.github.poll_minutes {
                     let _ = poll_wake.send(());

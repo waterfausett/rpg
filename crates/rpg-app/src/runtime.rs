@@ -220,6 +220,8 @@ enum Msg {
     DropOffer(u64),
     /// Tray "Quests" toggle.
     SetQuests(bool),
+    /// The config was reloaded: fit the equipped charms to the slots it allows.
+    ReconcileSlots,
 }
 
 /// Handle to the inbox thread, for the overlay and tray. Managed by the Tauri app.
@@ -248,6 +250,11 @@ impl Runtime {
     /// Turn quests on or off. Off cancels the active quest and withdraws an offer.
     pub fn set_quests_enabled(&self, on: bool) {
         let _ = self.tx.send(Msg::SetQuests(on));
+    }
+
+    /// After a config reload: unequip charms beyond the slots `[loot] slot_levels` now allows.
+    pub fn reconcile_slots(&self) {
+        let _ = self.tx.send(Msg::ReconcileSlots);
     }
 }
 
@@ -511,6 +518,14 @@ fn handle(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, ms
             }
         }
         Msg::SetQuests(on) => set_quests(state, sink, quest, on, now),
+        Msg::ReconcileSlots => {
+            let cfg = read(&state.cfg);
+            match store_call(state, || loot::actions::reconcile_slots(&state.store, &cfg, now)) {
+                Ok(off) if !off.is_empty() => log(&state.paths, &format!("charm slots shrank: unequipped rows {off:?}")),
+                Ok(_) => {}
+                Err(e) => log(&state.paths, &format!("reconciling charm slots failed: {e:#}")),
+            }
+        }
     }
 }
 
@@ -1098,6 +1113,27 @@ fallback = "Commit more."
         let mut q = QuestRuntime::new(false, Box::new(|| 0));
         live_commit(&f, &sink, &mut q);
         assert!(sink.offers().is_empty());
+    }
+
+    #[test]
+    fn config_reload_reconciles_charm_slots() {
+        let f = fixture(Rules::default(), None);
+        f.state.store.add_xp("e", 8000, "test", None, Utc::now()).unwrap();
+        let t = Utc::now();
+        let a = f.state.store.insert_item("a", t).unwrap();
+        let b = f.state.store.insert_item("b", t).unwrap();
+        f.state.store.set_item_state(a, loot::ItemState::Equipped, Some(1), t).unwrap();
+        f.state.store.set_item_state(b, loot::ItemState::Equipped, Some(2), t + chrono::Duration::seconds(1)).unwrap();
+        let sink = RecSink::default();
+        let mut q = quiet();
+        handle(&f.state, &sink, &mut q, Msg::ReconcileSlots, Utc::now());
+        assert_eq!(f.state.store.items_in(loot::ItemState::Equipped).unwrap().len(), 2, "level 5 has two slots");
+        f.state.cfg.write().unwrap().loot.slot_levels = vec![1, 10];
+        handle(&f.state, &sink, &mut q, Msg::ReconcileSlots, Utc::now());
+        let worn: Vec<i64> = f.state.store.items_in(loot::ItemState::Equipped).unwrap().iter().map(|r| r.id).collect();
+        assert_eq!(worn, [a], "the newest one came off");
+        let log = std::fs::read_to_string(f.state.paths.log()).unwrap();
+        assert!(log.contains("charm slots shrank"), "{log}");
     }
 
     #[test]

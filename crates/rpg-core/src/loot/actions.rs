@@ -1,5 +1,5 @@
 //! Using items: consumables' effects, curses revealing themselves, Identify and Transmute.
-use super::db::{ItemRow, ItemState};
+use super::db::{EffectStatus, ItemRow, ItemState};
 use super::def::{Category, Effect, ItemDef};
 use super::effects;
 use super::record::record;
@@ -9,6 +9,7 @@ use crate::event::EventKind;
 use crate::quests::state::{active_view, complete, summon_candidates, view, QuestStatus, QuestView};
 use crate::rules::{Rule, Rules, Tier};
 use crate::store::{QuestRow, Store};
+use crate::xp::level_for;
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use serde_json::json;
@@ -367,6 +368,164 @@ fn identify(
         }
         _ => bail!("identify needs an achievement or an item"),
     }
+}
+
+const NOT_A_CHARM: &str = "Not a charm.";
+const NO_FREE_SLOT: &str = "No free slot.";
+const ALREADY_WEARING: &str = "Already wearing one.";
+const NOT_EQUIPPED: &str = "Not equipped.";
+const STUCK: &str = "Cursed. It won't come off.";
+const NEEDS_THREE: &str = "Combining needs 3 copies.";
+const NEEDS_CLEAN: &str = "Combining needs 3 clean copies.";
+const NO_UPGRADE: &str = "This doesn't combine.";
+const NOT_A_TITLE: &str = "Not a title.";
+/// Meta key naming the bag row of the worn title.
+const TITLE_KEY: &str = "loot_title";
+
+/// Whether equipped row `row` has a curse effect that hasn't run out (it can't come off).
+fn stuck(store: &Store, row: i64, now: DateTime<Utc>) -> Result<bool> {
+    // Ends any curse whose minutes ran out first.
+    effects::running(store, now)?;
+    let open = store.effects_with(&[EffectStatus::Queued, EffectStatus::Active])?;
+    Ok(open.iter().any(|e| e.item_row == row && e.curse))
+}
+
+/// Unequip the most recently equipped charms beyond the slot count, skipping stuck cursed ones,
+/// and move what stays into slots that exist. The caller holds the transaction.
+fn reconcile(store: &Store, cfg: &Config, now: DateTime<Utc>) -> Result<Vec<i64>> {
+    let slots = cfg.loot.slots_for_level(level_for(store.total_xp()?, &cfg.levels)) as usize;
+    let mut worn = store.items_in(ItemState::Equipped)?;
+    worn.sort_by(|a, b| b.equipped_at.cmp(&a.equipped_at).then(b.id.cmp(&a.id)));
+    let mut off = Vec::new();
+    let mut left = worn.len();
+    for r in &worn {
+        if left <= slots {
+            break;
+        }
+        if !stuck(store, r.id, now)? {
+            store.set_item_state(r.id, ItemState::Bag, None, now)?;
+            off.push(r.id);
+            left -= 1;
+        }
+    }
+    let kept: Vec<&ItemRow> = worn.iter().filter(|r| !off.contains(&r.id)).collect();
+    let mut taken: Vec<u32> = kept.iter().filter_map(|r| r.slot).filter(|&s| s >= 1 && s as usize <= slots).collect();
+    for r in kept.iter().rev() {
+        if r.slot.is_some_and(|s| s >= 1 && s as usize <= slots) {
+            continue;
+        }
+        if let Some(free) = (1..=slots as u32).find(|s| !taken.contains(s)) {
+            taken.push(free);
+            // Keep `equipped_at`, so the order of who goes first doesn't change.
+            store.set_item_state(r.id, ItemState::Equipped, Some(free), r.equipped_at.unwrap_or(now))?;
+        }
+    }
+    Ok(off)
+}
+
+/// Fit the equipped charms to the slots the current level has (only fewer when `slot_levels`
+/// was edited): one transaction. Returns the rows unequipped.
+pub fn reconcile_slots(store: &Store, cfg: &Config, now: DateTime<Utc>) -> Result<Vec<i64>> {
+    in_tx(store, || reconcile(store, cfg, now))
+}
+
+/// Equip bag charm `row` in the lowest free slot: one transaction. A cursed copy that isn't
+/// clean starts its curse, becomes known and records `curse_revealed` (`how = "equipped"`).
+pub fn equip(store: &Store, rules: &Rules, cfg: &Config, row: i64, now: DateTime<Utc>, tz: FixedOffset) -> Result<Outcome> {
+    in_tx(store, || {
+        reconcile(store, cfg, now)?;
+        let item = in_bag(store, row)?.ok_or_else(|| anyhow!(NOT_IN_BAG))?;
+        let def = def_of(&rules.items, &item.item_id).ok_or_else(|| anyhow!(UNKNOWN_RELIC))?;
+        if def.category != Category::Charm {
+            bail!(NOT_A_CHARM);
+        }
+        let worn = store.items_in(ItemState::Equipped)?;
+        if worn.iter().any(|r| r.item_id == item.item_id) {
+            bail!(ALREADY_WEARING);
+        }
+        let slots = cfg.loot.slots_for_level(level_for(store.total_xp()?, &cfg.levels));
+        let free = (1..=slots).find(|s| !worn.iter().any(|r| r.slot == Some(*s)));
+        let Some(slot) = free.filter(|_| worn.len() < slots as usize) else { bail!(NO_FREE_SLOT) };
+        let before = store.total_xp()?;
+        let mut out = Outcome::default();
+        store.set_item_state(row, ItemState::Equipped, Some(slot), now)?;
+        if def.is_cursed() && !item.clean {
+            for e in &def.curse {
+                effects::start(store, row, &def.id, e, true, now)?;
+            }
+            store.mark_known("item", &def.id, now)?;
+            let data = json!({ "item_id": def.id, "how": "equipped" });
+            record(store, rules, cfg, EventKind::CurseRevealed, data, now, tz, &mut out)?;
+        }
+        finish(store, cfg, before, &mut out)?;
+        Ok(out)
+    })
+}
+
+/// Put equipped `row` back in the bag: one transaction. Refused while its curse runs.
+pub fn unequip(store: &Store, row: i64, now: DateTime<Utc>) -> Result<()> {
+    in_tx(store, || {
+        store.item_row(row)?.filter(|r| r.state == ItemState::Equipped).ok_or_else(|| anyhow!(NOT_EQUIPPED))?;
+        if stuck(store, row, now)? {
+            bail!(STUCK);
+        }
+        store.set_item_state(row, ItemState::Bag, None, now)
+    })
+}
+
+/// Combine 3 known-clean bag copies of `item_id` into one of the charm it upgrades to: one
+/// transaction. The copies are used up and `charm_combined` (`from`, `to`) is recorded.
+/// Returns the new bag row.
+pub fn combine(store: &Store, rules: &Rules, cfg: &Config, item_id: &str, now: DateTime<Utc>, tz: FixedOffset) -> Result<(i64, Outcome)> {
+    in_tx(store, || {
+        let def = def_of(&rules.items, item_id).ok_or_else(|| anyhow!(UNKNOWN_RELIC))?;
+        let to = def.upgrades_to.as_deref().ok_or_else(|| anyhow!(NO_UPGRADE))?;
+        let up = def_of(&rules.items, to).ok_or_else(|| anyhow!(UNKNOWN_RELIC))?;
+        let copies: Vec<ItemRow> = store.items_in(ItemState::Bag)?.into_iter().filter(|r| r.item_id == item_id).collect();
+        if copies.len() < 3 {
+            bail!(NEEDS_THREE);
+        }
+        let clean: Vec<&ItemRow> = copies.iter().filter(|r| !def.is_cursed() || r.clean).take(3).collect();
+        if clean.len() < 3 {
+            bail!(NEEDS_CLEAN);
+        }
+        let before = store.total_xp()?;
+        let mut out = Outcome::default();
+        for r in clean {
+            store.set_item_state(r.id, ItemState::Used, None, now)?;
+        }
+        let new_row = store.insert_item(&up.id, now)?;
+        let data = json!({ "from": def.id, "to": up.id });
+        record(store, rules, cfg, EventKind::CharmCombined, data, now, tz, &mut out)?;
+        finish(store, cfg, before, &mut out)?;
+        Ok((new_row, out))
+    })
+}
+
+/// Wear bag title `row`, or take the worn one off with `None`: one transaction. A worn title
+/// stays in the bag; the meta key names it.
+pub fn wear_title(store: &Store, rules: &Rules, row: Option<i64>) -> Result<()> {
+    in_tx(store, || {
+        let Some(row) = row else { return store.meta_set(TITLE_KEY, "") };
+        let item = in_bag(store, row)?.ok_or_else(|| anyhow!(NOT_IN_BAG))?;
+        let def = def_of(&rules.items, &item.item_id).ok_or_else(|| anyhow!(UNKNOWN_RELIC))?;
+        if def.category != Category::Title {
+            bail!(NOT_A_TITLE);
+        }
+        store.meta_set(TITLE_KEY, &row.to_string())
+    })
+}
+
+/// The worn title's text, or `None` if none is worn, its row has left the bag, or its
+/// definition is gone.
+pub fn worn_title(store: &Store, rules: &Rules) -> Result<Option<String>> {
+    let Some(row) = store.meta_get(TITLE_KEY)?.and_then(|v| v.parse::<i64>().ok()) else { return Ok(None) };
+    let Some(item) = in_bag(store, row)? else { return Ok(None) };
+    let Some(def) = def_of(&rules.items, &item.item_id) else { return Ok(None) };
+    Ok(def.effects.iter().find_map(|e| match e {
+        Effect::Title { text } => Some(text.clone()),
+        _ => None,
+    }))
 }
 
 #[cfg(test)]
@@ -820,5 +979,272 @@ mod tests {
         refused(&store, &gone, kept, Target::None, ctx(), "Unknown relic.");
         assert!(shown_as(&store, &gone.items, "tonic_of_focus").unwrap().is_none());
         assert_eq!(commit(&store, &gone, mins(1)), 15, "the running tonic keeps its snapshot");
+    }
+
+    const CURSED_FOOT: &str = include_str!("../../assets/items/cursed_rabbits_foot.toml");
+    const GOLDEN: &str = include_str!("../../assets/items/golden_rabbits_foot.toml");
+    const MAGPIE: &str = include_str!("../../assets/items/magpie_charm.toml");
+    const EARLY: &str = include_str!("../../assets/items/early_bird_charm.toml");
+    const TITLE2: &str = include_str!("../../assets/items/title_reviewer_of_record.toml");
+
+    fn charms() -> Rules {
+        rules_with(&[RABBIT, GOLDEN, CURSED_FOOT, MAGPIE, EARLY, TONIC])
+    }
+
+    fn equip_at(store: &Store, rules: &Rules, cfg: &Config, row: i64, at: DateTime<Utc>) -> Result<Outcome> {
+        equip(store, rules, cfg, row, at, tz())
+    }
+
+    fn put_on(store: &Store, rules: &Rules, row: i64, at: DateTime<Utc>) -> Result<Outcome> {
+        equip_at(store, rules, &Config::default(), row, at)
+    }
+
+    fn err(r: Result<impl std::fmt::Debug>) -> String {
+        r.unwrap_err().to_string()
+    }
+
+    fn slot(store: &Store, row: i64) -> Option<u32> {
+        store.item_row(row).unwrap().unwrap().slot
+    }
+
+    /// Exp enough for `level` on the default curve (1000 x (level - 1)^1.5).
+    fn reach(store: &Store, level: u32) {
+        let need = (1000.0 * f64::from(level - 1).powf(1.5)).ceil() as u64;
+        store.add_xp("test", need.saturating_sub(store.total_xp().unwrap()), "test", None, t0()).unwrap();
+        assert_eq!(crate::xp::level_for(store.total_xp().unwrap(), &Config::default().levels), level);
+    }
+
+    fn open_curses(store: &Store, row: i64) -> usize {
+        let open = store.effects_with(&[EffectStatus::Queued, EffectStatus::Active]).unwrap();
+        open.iter().filter(|e| e.item_row == row && e.curse).count()
+    }
+
+    #[test]
+    fn equip_respects_slot_count() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = charms();
+        let foot = bag(&store, "rabbits_foot");
+        let magpie = bag(&store, "magpie_charm");
+        let tonic = bag(&store, "tonic_of_focus");
+        assert_eq!(err(put_on(&store, &rules, tonic, t0())), "Not a charm.");
+        assert_eq!(err(put_on(&store, &rules, 999, t0())), "Not in your bag.");
+        let o = put_on(&store, &rules, foot, t0()).unwrap();
+        assert_eq!((o.level, o.total_xp), (1, 0));
+        assert_eq!((state(&store, foot), slot(&store, foot)), (ItemState::Equipped, Some(1)));
+        assert_eq!(err(put_on(&store, &rules, foot, mins(1))), "Not in your bag.", "already equipped");
+        assert_eq!(err(put_on(&store, &rules, magpie, mins(1))), "No free slot.");
+        assert_eq!(state(&store, magpie), ItemState::Bag);
+        // Upsides are read live from equipped rows, never started.
+        assert!(store.effects_with(&[EffectStatus::Queued, EffectStatus::Active]).unwrap().is_empty());
+        assert!(events(&store, EventKind::CurseRevealed).is_empty());
+    }
+
+    #[test]
+    fn level_up_opens_slot() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = charms();
+        let foot = bag(&store, "rabbits_foot");
+        let magpie = bag(&store, "magpie_charm");
+        let early = bag(&store, "early_bird_charm");
+        put_on(&store, &rules, foot, t0()).unwrap();
+        reach(&store, 5);
+        put_on(&store, &rules, magpie, mins(1)).unwrap();
+        assert_eq!(slot(&store, magpie), Some(2));
+        assert_eq!(err(put_on(&store, &rules, early, mins(2))), "No free slot.");
+        // A freed slot is the lowest one.
+        unequip(&store, foot, mins(3)).unwrap();
+        assert_eq!((state(&store, foot), slot(&store, foot)), (ItemState::Bag, None));
+        put_on(&store, &rules, early, mins(4)).unwrap();
+        assert_eq!(slot(&store, early), Some(1));
+    }
+
+    #[test]
+    fn same_charm_twice_refused() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = charms();
+        reach(&store, 5);
+        let a = bag(&store, "rabbits_foot");
+        let b = bag(&store, "rabbits_foot");
+        put_on(&store, &rules, a, t0()).unwrap();
+        assert_eq!(err(put_on(&store, &rules, b, mins(1))), "Already wearing one.");
+        assert_eq!(state(&store, b), ItemState::Bag);
+        // The disguised cursed foot is another item id.
+        let cursed = bag(&store, "cursed_rabbits_foot");
+        put_on(&store, &rules, cursed, mins(2)).unwrap();
+    }
+
+    #[test]
+    fn cursed_charm_reveals_on_equip_and_sticks() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = charms();
+        let row = bag(&store, "cursed_rabbits_foot");
+        assert_eq!(shown_as(&store, &rules.items, "cursed_rabbits_foot").unwrap().unwrap().id, "rabbits_foot");
+        put_on(&store, &rules, row, t0()).unwrap();
+        assert!(store.is_known("item", "cursed_rabbits_foot").unwrap());
+        let active = store.effects_with(&[EffectStatus::Active]).unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!((active[0].item_row, active[0].curse, active[0].key.as_str()), (row, true, "xp_boost:*"));
+        let revealed = events(&store, EventKind::CurseRevealed);
+        assert_eq!(revealed.len(), 1);
+        assert_eq!(revealed[0].data, json!({ "item_id": "cursed_rabbits_foot", "how": "equipped" }));
+        assert_eq!(err(unequip(&store, row, mins(1))), "Cursed. It won't come off.");
+        assert_eq!(state(&store, row), ItemState::Equipped);
+        assert_eq!(commit(&store, &rules, mins(2)), 5, "10 x 0.5");
+    }
+
+    #[test]
+    fn curse_runs_out_then_unequip_ok_and_clean() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = charms();
+        let row = bag(&store, "cursed_rabbits_foot");
+        put_on(&store, &rules, row, t0()).unwrap();
+        for i in 1..=19 {
+            commit(&store, &rules, mins(i));
+        }
+        assert_eq!(err(unequip(&store, row, mins(20))), "Cursed. It won't come off.");
+        assert!(!store.item_row(row).unwrap().unwrap().clean);
+        assert_eq!(commit(&store, &rules, mins(20)), 5, "the 20th and last cursed commit");
+        assert!(store.item_row(row).unwrap().unwrap().clean);
+        unequip(&store, row, mins(21)).unwrap();
+        assert_eq!((state(&store, row), slot(&store, row)), (ItemState::Bag, None));
+        assert_eq!(err(unequip(&store, row, mins(21))), "Not equipped.");
+
+        // The clean copy goes back on with no curse.
+        put_on(&store, &rules, row, mins(22)).unwrap();
+        assert_eq!(open_curses(&store, row), 0);
+        assert_eq!(events(&store, EventKind::CurseRevealed).len(), 1);
+        assert_eq!(commit(&store, &rules, mins(23)), 10);
+        unequip(&store, row, mins(24)).unwrap();
+    }
+
+    #[test]
+    fn combine_three_makes_upgrade() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = charms();
+        let worn = bag(&store, "rabbits_foot");
+        put_on(&store, &rules, worn, t0()).unwrap();
+        let a = bag(&store, "rabbits_foot");
+        let b = bag(&store, "rabbits_foot");
+        let cfg = Config::default();
+        assert_eq!(err(combine(&store, &rules, &cfg, "rabbits_foot", mins(1), tz())), "Combining needs 3 copies.", "a worn one doesn't count");
+        let c = bag(&store, "rabbits_foot");
+        let (up, o) = combine(&store, &rules, &cfg, "rabbits_foot", mins(2), tz()).unwrap();
+        assert_eq!(o.total_xp, 0);
+        let row = store.item_row(up).unwrap().unwrap();
+        assert_eq!((row.item_id.as_str(), row.state), ("golden_rabbits_foot", ItemState::Bag));
+        for r in [a, b, c] {
+            assert_eq!(state(&store, r), ItemState::Used);
+        }
+        assert_eq!(state(&store, worn), ItemState::Equipped);
+        let combined = events(&store, EventKind::CharmCombined);
+        assert_eq!(combined.len(), 1);
+        assert_eq!(combined[0].data, json!({ "from": "rabbits_foot", "to": "golden_rabbits_foot" }));
+
+        for _ in 0..3 {
+            bag(&store, "golden_rabbits_foot");
+        }
+        assert_eq!(err(combine(&store, &rules, &cfg, "golden_rabbits_foot", mins(3), tz())), "This doesn't combine.");
+        assert_eq!(err(combine(&store, &rules, &cfg, "nope", mins(3), tz())), "Unknown relic.");
+    }
+
+    #[test]
+    fn combine_refuses_unknown_cursed() {
+        let store = Store::open_in_memory().unwrap();
+        let mut rules = charms();
+        rules.items.push(
+            parse_item(&CURSED_FOOT.replace("id = \"cursed_rabbits_foot\"", "id = \"sly_foot\"\nupgrades_to = \"golden_rabbits_foot\""))
+                .unwrap(),
+        );
+        let rows: Vec<i64> = (0..3).map(|_| bag(&store, "sly_foot")).collect();
+        let cfg = Config::default();
+        let refused = |at| err(combine(&store, &rules, &cfg, "sly_foot", at, tz()));
+        assert_eq!(refused(mins(1)), "Combining needs 3 clean copies.");
+        store.mark_known("item", "sly_foot", t0()).unwrap();
+        assert_eq!(refused(mins(1)), "Combining needs 3 clean copies.", "known isn't clean");
+        store.set_item_clean(rows[0]).unwrap();
+        store.set_item_clean(rows[1]).unwrap();
+        assert_eq!(refused(mins(1)), "Combining needs 3 clean copies.");
+        assert!(rows.iter().all(|&r| state(&store, r) == ItemState::Bag));
+        assert!(events(&store, EventKind::CharmCombined).is_empty());
+        store.set_item_clean(rows[2]).unwrap();
+        let (up, _) = combine(&store, &rules, &cfg, "sly_foot", mins(2), tz()).unwrap();
+        assert_eq!(store.item_row(up).unwrap().unwrap().item_id, "golden_rabbits_foot");
+    }
+
+    #[test]
+    fn title_wear_and_swap() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = rules_with(&[TITLE, TITLE2, TONIC]);
+        assert_eq!(worn_title(&store, &rules).unwrap(), None);
+        let merger = bag(&store, "title_merger_of_branches");
+        let reviewer = bag(&store, "title_reviewer_of_record");
+        let tonic = bag(&store, "tonic_of_focus");
+        assert_eq!(err(wear_title(&store, &rules, Some(tonic))), "Not a title.");
+        assert_eq!(err(wear_title(&store, &rules, Some(999))), "Not in your bag.");
+        wear_title(&store, &rules, Some(merger)).unwrap();
+        assert_eq!(worn_title(&store, &rules).unwrap().as_deref(), Some("Merger of Branches"));
+        assert_eq!(state(&store, merger), ItemState::Bag, "a worn title stays in the bag");
+        wear_title(&store, &rules, Some(merger)).unwrap();
+        wear_title(&store, &rules, Some(reviewer)).unwrap();
+        assert_eq!(worn_title(&store, &rules).unwrap().as_deref(), Some("Reviewer of Record"));
+        assert_eq!(worn_title(&store, &Rules::default()).unwrap(), None, "its def is gone");
+        wear_title(&store, &rules, None).unwrap();
+        assert_eq!(worn_title(&store, &rules).unwrap(), None);
+
+        wear_title(&store, &rules, Some(merger)).unwrap();
+        store.set_item_state(merger, ItemState::Used, None, t0()).unwrap();
+        assert_eq!(worn_title(&store, &rules).unwrap(), None, "the row is gone");
+        assert_eq!(err(wear_title(&store, &rules, Some(merger))), "Not in your bag.");
+    }
+
+    #[test]
+    fn reconcile_unequips_newest_but_not_stuck() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = charms();
+        reach(&store, 10);
+        let foot = bag(&store, "rabbits_foot");
+        let magpie = bag(&store, "magpie_charm");
+        let cursed = bag(&store, "cursed_rabbits_foot");
+        put_on(&store, &rules, foot, t0()).unwrap();
+        put_on(&store, &rules, magpie, mins(1)).unwrap();
+        put_on(&store, &rules, cursed, mins(2)).unwrap();
+        assert_eq!(slot(&store, cursed), Some(3));
+        assert!(reconcile_slots(&store, &Config::default(), mins(3)).unwrap().is_empty());
+
+        // Slot 2 now opens at level 50: two slots at level 10.
+        let mut cfg = Config::default();
+        cfg.loot.slot_levels = vec![1, 5, 50];
+        let before = store.item_row(cursed).unwrap().unwrap().equipped_at;
+        assert_eq!(reconcile_slots(&store, &cfg, mins(3)).unwrap(), [magpie], "the cursed one is newest but stuck");
+        assert_eq!((state(&store, magpie), slot(&store, magpie)), (ItemState::Bag, None));
+        assert_eq!(state(&store, foot), ItemState::Equipped);
+        let kept = store.item_row(cursed).unwrap().unwrap();
+        assert_eq!((kept.state, kept.slot), (ItemState::Equipped, Some(2)), "moved into a slot that exists");
+        assert_eq!(kept.equipped_at, before, "still as recent as it was");
+        assert!(reconcile_slots(&store, &cfg, mins(4)).unwrap().is_empty());
+
+        // One slot: the foot goes; the stuck cursed one stays even over the count.
+        cfg.loot.slot_levels = vec![1, 50, 60];
+        assert_eq!(reconcile_slots(&store, &cfg, mins(5)).unwrap(), [foot]);
+        assert_eq!(state(&store, cursed), ItemState::Equipped);
+        assert_eq!(err(equip_at(&store, &rules, &cfg, magpie, mins(6))), "No free slot.");
+    }
+
+    #[test]
+    fn equip_missing_def_errors() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = charms();
+        let row = bag(&store, "rabbits_foot");
+        let gone = Rules::default();
+        assert_eq!(err(put_on(&store, &gone, row, t0())), "Unknown relic.");
+        assert_eq!(state(&store, row), ItemState::Bag);
+        assert_eq!(err(combine(&store, &gone, &Config::default(), "rabbits_foot", t0(), tz())), "Unknown relic.");
+        // An equipped charm whose def is gone still takes its slot.
+        put_on(&store, &rules, row, t0()).unwrap();
+        let magpie = bag(&store, "magpie_charm");
+        let only_magpie = rules_with(&[MAGPIE]);
+        assert_eq!(err(put_on(&store, &only_magpie, magpie, mins(1))), "No free slot.");
+        unequip(&store, row, mins(2)).unwrap();
+        put_on(&store, &only_magpie, magpie, mins(3)).unwrap();
     }
 }
