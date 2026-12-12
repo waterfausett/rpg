@@ -713,6 +713,11 @@ fn handle(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, ms
             }
         }
         Msg::Loot(cmd, reply) => {
+            // The sheet already told the player it was busy: running it now would surprise them.
+            if reply.is_closed() {
+                log(&state.paths, &format!("loot command {cmd:?} skipped: its request timed out"));
+                return;
+            }
             let r = loot_cmd::run(state, sink, quest, cmd, now);
             let _ = reply.send(r);
         }
@@ -1374,6 +1379,20 @@ fallback = "Commit more."
         q.pending = None;
         try_forced_summon(&f.state, &sink, &mut q, late);
         assert_eq!(sink.offers().len(), 2, "fires only once");
+    }
+
+    #[test]
+    fn timed_out_loot_command_is_skipped() {
+        let f = quest_fixture();
+        add_item(&f, include_str!("../../rpg-core/assets/items/tonic_of_focus.toml"));
+        let row = f.state.store.insert_item("tonic_of_focus", Utc::now()).unwrap();
+        let (tx, rx) = oneshot::channel();
+        drop(rx); // the sheet gave up waiting and said "busy"
+        let cmd = LootCmd::Use { row, target: loot::actions::Target::None };
+        handle(&f.state, &RecSink::default(), &mut quiet(), Msg::Loot(cmd, tx), Utc::now());
+        assert_eq!(f.state.store.item_row(row).unwrap().unwrap().state, loot::ItemState::Bag, "nothing used");
+        let log = std::fs::read_to_string(f.state.paths.log()).unwrap();
+        assert!(log.contains("timed out"), "the skip is logged: {log}");
     }
 
     #[tokio::test]
