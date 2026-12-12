@@ -370,4 +370,23 @@ mod tests {
         assert_eq!(all.iter().map(|o| o.box_id).collect::<Vec<_>>(), [first, second]);
         assert!(store.unopened_boxes().unwrap().is_empty());
     }
+
+    #[test]
+    fn open_all_rolls_back_every_box_when_a_later_one_fails() {
+        let store = Store::open_in_memory().unwrap();
+        // Only silver boxes have items (a lower tier has nothing to fall back to).
+        let rules = rules_of(vec![item("s", &[("silver", 1)])]);
+        let src = store.insert_item("bonus", now()).unwrap();
+        effects::start(&store, src, "bonus", &Effect::BonusRoll, false, now()).unwrap();
+        let a = store.insert_box(Tier::Silver, "quest", "1", now()).unwrap();
+        let b = store.insert_box(Tier::Silver, "quest", "2", now() + chrono::Duration::minutes(1)).unwrap();
+        let c = store.insert_box(Tier::Bronze, "quest", "3", now() + chrono::Duration::minutes(2)).unwrap();
+        assert!(open_all(&store, &rules, &Config::default(), now(), tz(), &mut || 0.0).is_err());
+        assert!(!store.in_tx(), "the transaction was closed");
+        let unopened: Vec<i64> = store.unopened_boxes().unwrap().iter().map(|r| r.id).collect();
+        assert_eq!(unopened, [a, b, c], "the two that opened were rolled back");
+        assert_eq!(store.items_in(ItemState::Bag).unwrap().iter().filter(|r| r.item_id == "s").count(), 0);
+        assert!(store.events_of(&[EventKind::BoxOpened], None).unwrap().is_empty());
+        assert!(effects::armed(&store, "bonus_roll", false).unwrap().is_some(), "the bonus roll wasn't used up");
+    }
 }
