@@ -2,6 +2,7 @@
 //! effects. Reads only. Every name, tier and flavor comes from [`shown_as`], so an unknown
 //! curse never shows its true face.
 use super::actions::{can_use, curse_holds, def_of, shown_as, worn_title_row, Target, UseCtx, PICK_BOX, UNKNOWN_RELIC};
+use super::describe;
 use super::db::{BoxRow, EffectRow, EffectStatus, ItemRow, ItemState};
 use super::def::{Category, Effect, ItemDef, Length};
 use crate::config::Config;
@@ -22,6 +23,11 @@ pub struct ItemFace {
     pub flavor: String,
     /// Its definition is gone: an "Unknown relic".
     pub unknown: bool,
+    /// Plain-language lines for what it does: while equipped for a charm, when used otherwise.
+    /// From the shown definition, so a disguised curse describes its disguise.
+    pub does: Vec<String>,
+    /// What its curse does, once the curse is known: empty otherwise.
+    pub curse: Vec<String>,
 }
 
 /// What a stack's Use is pointed at.
@@ -117,7 +123,7 @@ pub fn inventory(store: &Store, rules: &Rules, cfg: &Config, ctx: &UseCtx, now: 
     let open = store.effects_with(&[EffectStatus::Queued, EffectStatus::Active])?;
     let mut equipped = Vec::new();
     for r in store.items_in(ItemState::Equipped)? {
-        let face = face_of(store, &rules.items, &r.item_id, Category::Charm)?;
+        let face = face_of(store, rules, &r.item_id, Category::Charm)?;
         equipped.push(EquippedView { row: r.id, slot: r.slot.unwrap_or(0), face, stuck: curse_holds(&open, r.id, now) });
     }
     equipped.sort_by_key(|e| (e.slot, e.row));
@@ -166,17 +172,25 @@ impl Env<'_> {
     }
 }
 
-fn face(def: &ItemDef) -> ItemFace {
-    ItemFace { name: def.name.clone(), tier: def.tier, category: def.category, flavor: def.flavor.clone(), unknown: false }
+fn face(def: &ItemDef, skills: &[Skill]) -> ItemFace {
+    ItemFace {
+        name: def.name.clone(),
+        tier: def.tier,
+        category: def.category,
+        flavor: def.flavor.clone(),
+        unknown: false,
+        does: describe::does(def, skills),
+        curse: describe::curse_does(def, skills),
+    }
 }
 
 fn unknown_face(category: Category) -> ItemFace {
-    ItemFace { name: UNKNOWN_NAME.into(), tier: Tier::Bronze, category, flavor: String::new(), unknown: true }
+    ItemFace { name: UNKNOWN_NAME.into(), tier: Tier::Bronze, category, flavor: String::new(), unknown: true, does: Vec::new(), curse: Vec::new() }
 }
 
 /// `item_id`'s face, or an Unknown relic of `category` when it has no definition.
-pub fn face_of(store: &Store, items: &[ItemDef], item_id: &str, category: Category) -> Result<ItemFace> {
-    Ok(shown_as(store, items, item_id)?.map_or_else(|| unknown_face(category), face))
+pub fn face_of(store: &Store, rules: &Rules, item_id: &str, category: Category) -> Result<ItemFace> {
+    Ok(shown_as(store, &rules.items, item_id)?.map_or_else(|| unknown_face(category), |d| face(d, &rules.skills)))
 }
 
 /// The bag grouped by true item id, highest tier first, then by name.
@@ -207,7 +221,7 @@ fn stack(env: &Env, item_id: &str, copies: &[&ItemRow], bag: &[ItemRow], boxes: 
         let face = unknown_face(Category::Consumable);
         return Ok(StackView { key, rows, count, face, target: TargetKind::None, blocked: Some(UNKNOWN_RELIC.into()), can_combine: false });
     };
-    let face = face_of(env.store, &env.rules.items, item_id, def.category)?;
+    let face = face_of(env.store, env.rules, item_id, def.category)?;
     // What `can_use` checks it as: the disguise while it is unknown, so nothing gives it away.
     let checked = shown_as(env.store, &env.rules.items, item_id)?.unwrap_or(def);
     let target = if checked.effects.contains(&Effect::Identify) {
@@ -260,7 +274,7 @@ fn effect_view(store: &Store, rules: &Rules, e: &EffectRow, now: DateTime<Utc>) 
 }
 
 /// `x` with no trailing zeros: 1.5, 2, 0.25.
-fn num(x: f64) -> String {
+pub(super) fn num(x: f64) -> String {
     let s = format!("{x:.4}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.to_string() }
@@ -400,6 +414,18 @@ mod tests {
         let v = inv(&store, &rules);
         assert_eq!(names(&v.consumables), ["Hex of the Hasty Hand"]);
         assert_eq!((v.consumables[0].key, v.consumables[0].rows.clone(), v.consumables[0].count), (a, vec![a, b], 2));
+        assert!(!v.consumables[0].face.curse.is_empty(), "a known curse says what it does");
+    }
+
+    #[test]
+    fn disguised_curse_describes_only_its_disguise() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = rules_with(&[TONIC, HEX]);
+        bag(&store, "hex_of_the_hasty_hand");
+        let v = inv(&store, &rules);
+        let face = &v.consumables[0].face;
+        assert_eq!(face.does, ["×1.5 base exp on your next 5 commit events."]);
+        assert!(face.curse.is_empty(), "an unknown curse stays hidden");
     }
 
     #[test]
@@ -411,7 +437,7 @@ mod tests {
         let v = inv(&store, &rules);
         assert_eq!(v.consumables.len(), 2, "the tab still renders");
         let relic = v.consumables.iter().find(|s| s.face.unknown).expect("relic stack");
-        let face = ItemFace { name: "Unknown relic".into(), tier: Tier::Bronze, category: Category::Consumable, flavor: String::new(), unknown: true };
+        let face = ItemFace { name: "Unknown relic".into(), tier: Tier::Bronze, category: Category::Consumable, flavor: String::new(), unknown: true, does: Vec::new(), curse: Vec::new() };
         assert_eq!(relic.face, face);
         assert_eq!(relic.blocked.as_deref(), Some(UNKNOWN_RELIC));
         assert!(!relic.can_combine);

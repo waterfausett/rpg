@@ -393,3 +393,16 @@ h2::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg
   .lootbox.cracked { opacity: .55; border-style: dashed; }
 }
 #invbody > h2:first-child { margin-top: 0; }
+
+/* Inspect: item names are buttons that open what the item does. */
+.inspect { all: unset; cursor: pointer; display: inline-flex; min-width: 0; border-radius: 2px; }
+.inspect:hover .iname { text-decoration: underline dotted; text-underline-offset: 4px; }
+.inspect:focus-visible { outline: 1px solid var(--gold); outline-offset: 2px; }
+.ihead { display: grid; justify-items: center; gap: 4px; margin-bottom: 10px; }
+.iname.big { font-size: 24px; }
+.iname.big .gem { width: 10px; height: 10px; }
+.mbox > .iflavor { margin: 0 0 14px; color: var(--dim); font-style: italic; line-height: 1.4; }
+.does { text-align: left; margin: 0 0 18px; }
+.does h4 { margin: 12px 0 6px; font: 600 13px/1 var(--body); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+.does h4.curse, .does ul.curse { color: var(--crimson); }
+.does ul { margin: 0; padding-left: 20px; display: grid; gap: 4px; line-height: 1.4; }

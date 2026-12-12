@@ -140,6 +140,9 @@ With that seeded, open the character sheet's **Inventory** tab (after Quests):
 - [ ] Boxes shows one chip per tier, highest first, with a count (`Gold ×1`, `Silver ×1`) in the tier's color, and **Open all**. With no boxes it says so.
 - [ ] Click a chip: a modal opens, the box shakes for about half a second, cracks, then its items fade in one at a time in their tier colors. **Close**, Esc or a click outside closes it, and the box is gone from the chips. **Open all** shows every box's items together in one reveal.
 - [ ] With reduced motion on, the reveal shows the cracked box and all the items at once, with no shake or fade.
+- [ ] Active effects sit at the top of the tab, above Boxes.
+- [ ] Click any item's name (a consumable, a charm in the bag or a slot, the worn title): an Inspect view shows its name, tier and category, its flavor, and a plain list under **When used** / **While equipped** / **When worn**. The Magpie Charm reads `Loot boxes are 5% more likely to drop.` A disguised curse reads exactly like what it's disguised as; once identified, a crimson **Curse** list says what the curse does. **Close** returns to the tab.
+- [ ] In a box reveal (titled `Gold box opened`, or `3 boxes opened` for Open all), click an item: its Inspect view opens, and **Back** returns to the reveal.
 - [ ] Consumables list each stack with its name in its tier color, `×count`, and its flavor on a second line (and as the tooltip). The Hex shows as a second **Tonic of Focus** stack, with its own (slightly off) flavor.
 - [ ] **Use** on the real Tonic of Focus: it leaves the list and Active effects shows `Tonic of Focus ×1.5 exp on commit · 5 left`.
 - [ ] With no active quest, the Hourglass's **Use** is disabled and reads `No active quest.` beside it. Accept a quest and, within 5 seconds, it turns on.

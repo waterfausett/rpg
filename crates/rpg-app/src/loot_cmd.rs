@@ -97,7 +97,7 @@ fn exec(state: &AppState, rules: &Rules, cfg: &Config, ctx: &UseCtx, cmd: LootCm
         }
         LootCmd::Use { row, target } => {
             let r = actions::use_item(store, rules, cfg, row, &target, ctx, now, tz, roll)?;
-            let used = view::face_of(store, &rules.items, &r.item_id, Category::Consumable)?;
+            let used = view::face_of(store, rules, &r.item_id, Category::Consumable)?;
             let curse = if r.cursed { curse_json(rules, &r.item_id) } else { Value::Null };
             let identified = match &r.identified {
                 None => Value::Null,
@@ -107,7 +107,7 @@ fn exec(state: &AppState, rules: &Rules, cfg: &Config, ctx: &UseCtx, cmd: LootCm
                 }
                 Some(Identified::Item { item_id, cursed }) => {
                     // An item with no definition shows as an Unknown relic, never its raw id.
-                    let name = view::face_of(store, &rules.items, item_id, Category::Consumable)?.name;
+                    let name = view::face_of(store, rules, item_id, Category::Consumable)?.name;
                     json!({ "kind": "item", "name": name, "cursed": cursed })
                 }
             };
@@ -146,7 +146,7 @@ fn exec(state: &AppState, rules: &Rules, cfg: &Config, ctx: &UseCtx, cmd: LootCm
 fn opened_json(state: &AppState, rules: &Rules, o: &boxes::Opened) -> Result<Value> {
     let mut items = Vec::new();
     for (_, item_id) in &o.items {
-        items.push(view::face_of(&state.store, &rules.items, item_id, Category::Consumable)?);
+        items.push(view::face_of(&state.store, rules, item_id, Category::Consumable)?);
     }
     Ok(json!({ "box_id": o.box_id, "tier": o.tier, "items": items }))
 }

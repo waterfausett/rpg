@@ -541,12 +541,53 @@
     return wrap;
   }
 
+  // An item's face as a button that opens its Inspect view. `back`, if given, returns to
+  // whatever the modal was showing (the open-box reveal) instead of closing it.
+  function inspectable(face, cls, back) {
+    const b = el("button", "inspect");
+    b.type = "button";
+    b.title = "Inspect";
+    b.appendChild(faceEl(face, cls));
+    b.addEventListener("click", () => inspect(face, back));
+    return b;
+  }
+
+  const WHEN = { consumable: "When used", charm: "While equipped", title: "When worn" };
+
+  // What an item is and what it does, in plain words.
+  function inspect(face, back) {
+    const nodes = [];
+    const head = faceEl(face, "iname big");
+    nodes.push(el("div", "ihead")).appendChild(head);
+    nodes[0].appendChild(el("div", "psub", cap(face.tier) + " " + face.category));
+    if (face.flavor) nodes.push(el("p", "iflavor", face.flavor));
+    const sec = el("div", "does");
+    if (face.unknown) sec.appendChild(el("p", "why", "Its item file is gone, so nothing more is known about it."));
+    else {
+      sec.appendChild(el("h4", null, WHEN[face.category] || "What it does"));
+      const ul = sec.appendChild(el("ul"));
+      face.does.forEach((l) => ul.appendChild(el("li", null, l)));
+      if (face.curse.length) {
+        sec.appendChild(el("h4", "curse", "Curse"));
+        const cl = sec.appendChild(el("ul", "curse"));
+        face.curse.forEach((l) => cl.appendChild(el("li", null, l)));
+      }
+    }
+    nodes.push(sec);
+    const done = el("button", "btn", back ? "Back" : "Close");
+    done.type = "button";
+    done.addEventListener("click", back || closeModal);
+    nodes.push(done);
+    openModal(face.name, ...nodes);
+    $("mtitle").hidden = true;
+  }
+
   // A stack: its face, ×count and its flavor on a second line, then its buttons.
   function stackRow(s, cell) {
     const li = el("li", "irow");
     const who = el("div", "iface");
     const top = el("div", "itop");
-    top.appendChild(faceEl(s.face));
+    top.appendChild(inspectable(s.face));
     top.appendChild(el("span", "icount", "×" + s.count));
     who.appendChild(top);
     if (s.face.flavor) {
@@ -571,6 +612,7 @@
     box.replaceChildren();
     const h = el("h3", "mtitle", title);
     h.id = "mtitle";
+    h.hidden = false;
     box.appendChild(h);
     nodes.forEach((n) => box.appendChild(n));
     $("modal").hidden = false;
@@ -646,12 +688,14 @@
     const done = el("button", "btn", "Close");
     done.type = "button";
     done.addEventListener("click", closeModal);
-    openModal(opened.length === 1 ? "You open a box" : "You open every box", box, haul, done);
+    const title = opened.length === 1 ? cap(opened[0].tier) + " box opened" : opened.length + " boxes opened";
+    const back = () => openModal(title, box, haul, done);
+    back();
     const still = reducedMotion();
     const show = (f) => {
       if (gen !== revealGen) return;
       const li = el("li", still ? null : "fadein");
-      li.appendChild(faceEl(f));
+      li.appendChild(inspectable(f, null, back));
       li.appendChild(el("span", "psub", cap(f.category)));
       if (f.flavor) li.title = f.flavor;
       haul.appendChild(li);
@@ -716,7 +760,7 @@
     list.replaceChildren();
     c.equipped.forEach((e) => {
       const li = el("li", "irow worn");
-      li.appendChild(el("div", "iface")).appendChild(faceEl(e.face));
+      li.appendChild(el("div", "iface")).appendChild(inspectable(e.face));
       const key = "unequip:" + e.row;
       li.appendChild(e.stuck ? acts(key, el("span", "stuck", "Cursed. It won't come off."))
         : acts(key, btn("Unequip", key, () => act(key, "/api/loot/unequip", { row: e.row }))));
@@ -744,8 +788,8 @@
     slot.replaceChildren();
     const worn = inv.titles.find((t) => inv.worn_title !== null && t.rows.includes(inv.worn_title));
     if (worn) {
-      const n = faceEl(worn.face, "iname wtitle");
-      n.lastChild.textContent = "“" + worn.face.name + "”";
+      const n = inspectable(worn.face, "iname wtitle");
+      n.firstChild.lastChild.textContent = "“" + worn.face.name + "”";
       slot.appendChild(n);
     } else slot.appendChild(el("span", "empty", inv.titles.length ? "None worn." : "No titles yet."));
     if (!inv.titles.length) return;

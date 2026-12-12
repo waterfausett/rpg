@@ -173,7 +173,7 @@ fn event_json(r: &EventRow, rules: &Rules, store: &Store) -> Result<Value, ApiEr
 /// until it is known), or "Unknown relic" for an item whose definition is gone.
 fn loot_label(e: &rpg_core::event::Event, rules: &Rules, store: &Store) -> anyhow::Result<Option<String>> {
     let name = |v: &Value| -> anyhow::Result<String> {
-        Ok(loot::view::face_of(store, &rules.items, v.as_str().unwrap_or_default(), loot::Category::Consumable)?.name)
+        Ok(loot::view::face_of(store, rules, v.as_str().unwrap_or_default(), loot::Category::Consumable)?.name)
     };
     let d = &e.data;
     let tier = d["box_tier"].as_str().unwrap_or_default();

@@ -6,6 +6,7 @@ pub mod def;
 pub mod drops;
 pub mod effects;
 pub mod view;
+pub mod describe;
 pub(crate) mod record;
 
 pub use db::{BoxRow, EffectRow, EffectStatus, ItemRow, ItemState, NewEffect};
