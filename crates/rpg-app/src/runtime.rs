@@ -681,8 +681,11 @@ fn deadline_check_with(state: &AppState, sink: &dyn OutcomeSink, quest: &mut Que
                 log(&state.paths, "quest expiry recovered");
             }
             if let Some((ev, out, view)) = resolved {
+                // Expiry happens now, so its unlocks are live and drop loot like a live batch's.
+                let sources = out.drop_sources.clone();
                 guarded(state, "quest update", || sink.quest_update(view));
                 guarded(state, "presenting a batch", || sink.present(vec![(ev, out)], false));
+                drop_loot(state, sink, &sources, now);
             }
         }
         Err(e) => {
@@ -1186,6 +1189,30 @@ fallback = "Commit more."
         assert_eq!(sink.updates(), vec![QuestStatus::Active, QuestStatus::Failed]);
         assert!(quests::state::active_view(&f.state.store).unwrap().is_none());
         assert_eq!(sink.presented.lock().unwrap().last(), Some(&(1, false)), "the quest_failed event is presented");
+    }
+
+    #[test]
+    fn expiry_unlocks_drop_loot() {
+        let f = quest_fixture();
+        let flop = rpg_core::rules::parse_rule(
+            "id = \"flop\"\nname = \"Flop\"\ntier = \"gold\"\nxp = 1\nfallback = \"f\"\ntrigger = [\"quest_failed\"]\n",
+        )
+        .unwrap();
+        f.state.rules.write().unwrap().list.push(flop);
+        f.state.cfg.write().unwrap().loot.achievement_drop.gold = 1.0;
+        let sink = RecSink::default();
+        let mut q = quiet();
+        live_commit(&f, &sink, &mut q);
+        let id = sink.offers()[0].0;
+        handle(&f.state, &sink, &mut q, Msg::Answer(id, true), Utc::now());
+        assert!(f.state.store.unopened_boxes().unwrap().is_empty());
+        let before = sink.presented.lock().unwrap().len();
+        deadline_check(&f.state, &sink, &mut q, Utc::now() + chrono::Duration::minutes(2));
+        assert_eq!(sink.updates().last(), Some(&QuestStatus::Failed));
+        let boxes = f.state.store.unopened_boxes().unwrap();
+        assert_eq!(boxes.len(), 1, "the quest_failed unlock dropped a box");
+        assert_eq!(boxes[0].source_id, "flop");
+        assert_eq!(sink.presented.lock().unwrap().len(), before + 2, "the quest_failed event, then the drop");
     }
 
     #[test]

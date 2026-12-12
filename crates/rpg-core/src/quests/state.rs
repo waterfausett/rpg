@@ -1147,7 +1147,11 @@ enabled = false
         run(&store, &rules, &ev(EventKind::Push, "r", mins(1), json!({})));
         let o = run(&store, &rules, &ev(EventKind::PrOpened, "r", mins(2), json!({})));
         assert_eq!(o.unlocks.len(), 1, "the quest_completed rule unlocked");
-        assert_eq!(o.drop_sources, vec![DropSource { from: DropFrom::Quest, id: def.id.clone(), tier: def.tier }]);
+        // The quest drops, and so does the achievement its completion unlocked.
+        let quest = DropSource { from: DropFrom::Quest, id: def.id.clone(), tier: def.tier };
+        let gang = DropSource { from: DropFrom::Achievement, id: "gang".into(), tier: Tier::Gold };
+        assert_eq!(o.drop_sources.len(), 2, "{:?}", o.drop_sources);
+        assert!(o.drop_sources.contains(&quest) && o.drop_sources.contains(&gang), "{:?}", o.drop_sources);
     }
 
     const MOP: &str = include_str!("../../assets/quests/mop_up_duty.toml");

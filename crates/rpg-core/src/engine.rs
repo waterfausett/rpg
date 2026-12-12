@@ -303,7 +303,8 @@ pub(crate) fn apply_rules(
                 store.add_xp(&ev.id, f.step.xp, &f.name, Some(unlock_id), ev.ts)?;
                 out.xp_gains.push(XpGain { amount: f.step.xp, label: f.title.clone(), achievement: Some((f.step.tier, announce)) });
             }
-            if !ev.kind.is_internal() {
+            // Loot events never drop loot (no chains of boxes); quest events do.
+            if !ev.kind.is_loot() {
                 out.drop_sources.push(DropSource { from: DropFrom::Achievement, id: f.unlock_key.clone(), tier: f.step.tier });
             }
             out.unlocks.push(Unlock {

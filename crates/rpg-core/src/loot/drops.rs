@@ -112,6 +112,17 @@ mod tests {
     }
 
     #[test]
+    fn quest_event_unlock_reports_source() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = Rules { list: vec![rule("g", "gold", "quest_completed")], ..Default::default() };
+        let mut ev = Event::new(EventKind::QuestCompleted, Source::Quest, None, json!({}));
+        ev.ts = now();
+        let o = process(&store, &rules, &Config::default(), &ev, &[], tz()).unwrap();
+        assert_eq!(o.unlocks.len(), 1, "the rule unlocked");
+        assert_eq!(o.drop_sources, vec![gold_source("g")]);
+    }
+
+    #[test]
     fn loot_event_unlock_reports_no_source() {
         let store = Store::open_in_memory().unwrap();
         let rules = Rules { list: vec![rule("g", "gold", "loot_dropped")], ..Default::default() };
