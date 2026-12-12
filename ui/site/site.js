@@ -16,6 +16,24 @@
     return r.json();
   }
 
+  // Writes carry the launch token from the page; the browser adds Origin. A refusal (409) or a
+  // failure (503) arrives as { error }, shown as is.
+  const TOKEN = (document.querySelector('meta[name="rpg-token"]') || {}).content || "";
+
+  async function post(path, body) {
+    const r = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Rpg-Token": TOKEN },
+      body: JSON.stringify(body || {}),
+    });
+    let data = null;
+    try { data = await r.json(); } catch (e) { data = null; }
+    if (r.ok) return data;
+    // A 403 has no body: the app restarted with a new token since this page loaded.
+    if (r.status === 403) throw new Error("The sheet is out of date. Reload the page.");
+    throw new Error(data && data.error ? data.error : path + ": " + r.status);
+  }
+
   function ago(iso) {
     if (!iso) return "";
     const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
@@ -99,6 +117,7 @@
   async function loadCharacter() {
     const c = await api("/api/character");
     $("name").textContent = c.name || "you";
+    $("cls").textContent = "Crawler" + (c.title ? " · " + c.title : "");
     document.title = "rpg: " + (c.name ? c.name + "'s " : "") + "Character Sheet";
     $("level").textContent = c.level;
     $("crest").classList.toggle("wide", String(c.level).length >= 3);
@@ -415,7 +434,8 @@
       card.appendChild(el("div", "name", b.name));
       if (!b.enabled) card.appendChild(el("span", "off", "off"));
       if (b.hint) card.appendChild(el("div", "desc", b.hint));
-      card.appendChild(el("div", "meta", pct(b.chance) + " chance · " + b.minutes + " min · done " + b.completions + "x"));
+      const loot = b.drop_chance === null || b.drop_chance === undefined ? "" : " · " + pct(b.drop_chance) + " loot";
+      card.appendChild(el("div", "meta", pct(b.chance) + " chance · " + b.minutes + " min · done " + b.completions + "x" + loot));
       board.appendChild(card);
     });
   }
@@ -430,7 +450,358 @@
     fill($("eventlog"), rows, "No events.");
   }
 
-  const loaders = { character: loadCharacter, achievements: loadAchievements, quests: loadQuests, events: loadEvents };
+  // ---- Inventory ----
+  // Every name, tier and flavor here is the item's face from the server: a disguised curse
+  // arrives as its disguise.
+
+  // The compact line on the Character tab: what's running, curses in crimson.
+  async function loadEffectLine() {
+    const line = $("effline");
+    let inv;
+    try { inv = await api("/api/inventory"); } catch (e) { line.hidden = true; return; }
+    line.replaceChildren();
+    inv.active.forEach((e, i) => {
+      if (i) line.appendChild(document.createTextNode(" · "));
+      line.appendChild(el("span", e.curse ? "curse" : null, e.summary));
+    });
+    line.hidden = !inv.active.length;
+  }
+
+  let lastInv = null;
+  let busy = false;
+  // Inline messages next to a button, by action key: { text, until }.
+  const notes = {};
+  const NOTE_MS = 4000;
+
+  function note(key, text) {
+    notes[key] = { text: text, until: Date.now() + NOTE_MS };
+    setTimeout(() => {
+      if (notes[key] && notes[key].until <= Date.now()) delete notes[key];
+      if (lastInv) renderInventory(lastInv);
+    }, NOTE_MS + 50);
+  }
+
+  function btn(label, key, fn, disabled) {
+    const b = el("button", "btn", label);
+    b.type = "button";
+    b.dataset.act = key + "/" + label;
+    b.disabled = !!disabled;
+    b.addEventListener("click", fn);
+    return b;
+  }
+
+  // A cell of buttons, with the action's inline message (if one is showing) after them.
+  function acts(key, ...buttons) {
+    const cell = el("span", "iacts");
+    buttons.forEach((b) => cell.appendChild(b));
+    const n = notes[key];
+    if (n && n.until > Date.now()) cell.appendChild(el("span", "inote", n.text));
+    return cell;
+  }
+
+  // Run one write; a refusal shows next to the button. The tab reloads either way.
+  async function act(key, path, body, onOk) {
+    if (busy) return;
+    busy = true;
+    try {
+      const r = await post(path, body);
+      if (onOk) onOk(r || {});
+    } catch (e) {
+      note(key, e.message);
+    } finally {
+      busy = false;
+      loadInventory().catch((e) => console.error(e));
+    }
+  }
+
+  // The card at the top of the tab: a curse revealed, or what an Identify found.
+  function result(text, curse) {
+    const box = $("invresult");
+    box.replaceChildren();
+    box.classList.toggle("curse", !!curse);
+    box.appendChild(el("span", null, text));
+    const x = el("button", "rx", "✕");
+    x.type = "button";
+    x.setAttribute("aria-label", "Dismiss");
+    x.addEventListener("click", () => { box.hidden = true; });
+    box.appendChild(x);
+    box.hidden = false;
+  }
+
+  function curseResult(c) {
+    if (c) result(c.text ? c.name + ": " + c.text : c.name, true);
+  }
+
+  function faceEl(face, cls) {
+    const wrap = el("span", (cls || "iname") + (face.unknown ? " unknown" : ""));
+    wrap.style.setProperty("--tier", tierVar(face.tier));
+    wrap.appendChild(el("span", "gem"));
+    wrap.appendChild(document.createTextNode(face.name));
+    if (face.flavor) wrap.title = face.flavor;
+    return wrap;
+  }
+
+  // A stack: its face, ×count and its flavor on a second line, then its buttons.
+  function stackRow(s, cell) {
+    const li = el("li", "irow");
+    const who = el("div", "iface");
+    const top = el("div", "itop");
+    top.appendChild(faceEl(s.face));
+    top.appendChild(el("span", "icount", "×" + s.count));
+    who.appendChild(top);
+    if (s.face.flavor) {
+      who.appendChild(el("div", "iflavor", s.face.flavor));
+      who.title = s.face.flavor;
+    }
+    li.appendChild(who);
+    li.appendChild(cell);
+    return li;
+  }
+
+  function emptyRow(list, text) {
+    list.appendChild(el("li", "empty", text));
+  }
+
+  // ---- Modal: pickers and the open-box reveal ----
+  const modalOpen = () => !$("modal").hidden;
+  let revealGen = 0;
+
+  function openModal(title, ...nodes) {
+    const box = $("mbox");
+    box.replaceChildren();
+    const h = el("h3", "mtitle", title);
+    h.id = "mtitle";
+    box.appendChild(h);
+    nodes.forEach((n) => box.appendChild(n));
+    $("modal").hidden = false;
+    const first = box.querySelector("button");
+    if (first) first.focus();
+  }
+
+  function closeModal() {
+    if (!modalOpen()) return;
+    revealGen++;
+    $("modal").hidden = true;
+    $("mbox").replaceChildren();
+    loadInventory().catch((e) => console.error(e));
+  }
+
+  // options: [{ face } or { label }, with target]; pick(target) runs on a click.
+  function picker(title, options, pick) {
+    const list = el("ul", "picks");
+    options.forEach((o) => {
+      const li = el("li");
+      const b = el("button", "pick");
+      b.type = "button";
+      if (o.face) b.appendChild(faceEl(o.face));
+      else b.appendChild(el("span", "iname plain", o.label));
+      if (o.sub) b.appendChild(el("span", "psub", o.sub));
+      if (o.face && o.face.flavor) b.title = o.face.flavor;
+      b.addEventListener("click", () => { closeModal(); pick(o.target); });
+      li.appendChild(b);
+      list.appendChild(li);
+    });
+    const cancel = el("button", "btn", "Cancel");
+    cancel.type = "button";
+    cancel.addEventListener("click", closeModal);
+    openModal(title, list, cancel);
+  }
+
+  const bagStacks = (inv) => inv.consumables.concat(inv.charms.bag, inv.titles);
+
+  function useStack(s, inv) {
+    const key = "use:" + s.key;
+    const use = (target) => act(key, "/api/loot/use", { row: s.key, target: target }, (r) => {
+      if (r.curse) curseResult(r.curse);
+      const id = r.identified;
+      if (!id) return;
+      if (id.kind === "rule") result("The hidden achievement is " + id.name + ".", false);
+      else if (id.cursed) result("It's really " + id.name + ". Cursed.", true);
+      else result("It's exactly what it looks like.", false);
+    });
+    if (s.target === "identify") {
+      const opts = [{ label: "A hidden achievement", target: { kind: "achievement" } }];
+      bagStacks(inv).filter((o) => o.key !== s.key).forEach((o) => opts.push({ face: o.face, target: { kind: "item", row: o.key } }));
+      picker("Identify what?", opts, use);
+    } else if (s.target === "box") {
+      const opts = inv.boxes.map((b) => ({ label: cap(b.tier) + " box", sub: "dropped " + ago(b.dropped_at), target: { kind: "box", id: b.id } }));
+      picker("Transmute which box?", opts, use);
+    } else {
+      use(null);
+    }
+  }
+
+  const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // The box shakes, cracks, then its items fade in one at a time. Open all shows the combined haul.
+  function reveal(opened) {
+    const gen = ++revealGen;
+    const top = TIERS[Math.max(0, ...opened.map((o) => TIERS.indexOf(o.tier)))];
+    const items = [].concat(...opened.map((o) => o.items));
+    const box = el("div", "lootbox");
+    box.style.setProperty("--tier", tierVar(top));
+    box.appendChild(el("span", "gem"));
+    box.appendChild(el("span", "lblabel", opened.length === 1 ? cap(opened[0].tier) + " box" : opened.length + " boxes"));
+    const haul = el("ul", "haul");
+    const done = el("button", "btn", "Close");
+    done.type = "button";
+    done.addEventListener("click", closeModal);
+    openModal(opened.length === 1 ? "You open a box" : "You open every box", box, haul, done);
+    const still = reducedMotion();
+    const show = (f) => {
+      if (gen !== revealGen) return;
+      const li = el("li", still ? null : "fadein");
+      li.appendChild(faceEl(f));
+      li.appendChild(el("span", "psub", f.category));
+      if (f.flavor) li.title = f.flavor;
+      haul.appendChild(li);
+    };
+    if (!items.length) haul.appendChild(el("li", "empty", "Empty. Somehow."));
+    if (still) {
+      box.classList.add("cracked");
+      items.forEach(show);
+      return;
+    }
+    box.classList.add("shake");
+    setTimeout(() => {
+      if (gen !== revealGen) return;
+      box.classList.remove("shake");
+      box.classList.add("cracked");
+      items.forEach((f, i) => setTimeout(() => show(f), 300 + i * 250));
+    }, 600);
+  }
+
+  const openBox = (key, path, body) => act(key, path, body, (r) => { if (r.opened && r.opened.length) reveal(r.opened); });
+
+  function renderBoxes(inv) {
+    const wrap = $("boxes");
+    wrap.replaceChildren();
+    if (!inv.boxes.length) {
+      wrap.appendChild(el("p", "empty", "No boxes. Unlock something."));
+      return;
+    }
+    const chips = el("div", "boxchips");
+    TIERS.slice().reverse().forEach((t) => {
+      const of = inv.boxes.filter((b) => b.tier === t);
+      if (!of.length) return;
+      const key = "box:" + t;
+      // Boxes arrive oldest first: a chip opens the oldest of its tier.
+      const b = btn(cap(t) + " ×" + of.length, key, () => openBox(key, "/api/loot/open", { box: of[0].id }));
+      b.classList.add("boxchip");
+      b.style.setProperty("--tier", tierVar(t));
+      b.prepend(el("span", "gem"));
+      chips.appendChild(acts(key, b));
+    });
+    wrap.appendChild(chips);
+    wrap.appendChild(acts("openall", btn("Open all", "openall", () => openBox("openall", "/api/loot/open-all", {}))));
+  }
+
+  function renderConsumables(inv) {
+    const list = $("consumables");
+    list.replaceChildren();
+    if (!inv.consumables.length) emptyRow(list, "Nothing to drink, read or break.");
+    inv.consumables.forEach((s) => {
+      const key = "use:" + s.key;
+      const cell = acts(key, btn("Use", key, () => useStack(s, inv), !!s.blocked));
+      if (s.blocked) cell.insertBefore(el("span", "why", s.blocked), cell.firstChild.nextSibling);
+      list.appendChild(stackRow(s, cell));
+    });
+  }
+
+  function renderCharms(inv) {
+    const c = inv.charms;
+    $("charmhead").textContent = "Charms (" + c.equipped.length + " of " + c.slots + " slots" +
+      (c.locked_levels.length ? "; next at Lv " + c.locked_levels[0] : "") + ")";
+    const list = $("charms");
+    list.replaceChildren();
+    c.equipped.forEach((e) => {
+      const li = el("li", "irow worn");
+      li.appendChild(el("div", "iface")).appendChild(faceEl(e.face));
+      const key = "unequip:" + e.row;
+      li.appendChild(e.stuck ? acts(key, el("span", "stuck", "Cursed. It won't come off."))
+        : acts(key, btn("Unequip", key, () => act(key, "/api/loot/unequip", { row: e.row }))));
+      list.appendChild(li);
+    });
+    for (let i = c.equipped.length; i < c.slots; i++) list.appendChild(el("li", "irow slot", "◇ empty"));
+    if (c.locked_levels.length) {
+      const li = el("li", "irow locks");
+      c.locked_levels.forEach((l) => li.appendChild(el("span", "lock", "🔒 Lv " + l)));
+      list.appendChild(li);
+    }
+    const bag = $("charmbag");
+    bag.replaceChildren();
+    if (!c.bag.length) emptyRow(bag, "No spare charms.");
+    c.bag.forEach((s) => {
+      const key = "charm:" + s.key;
+      const buttons = [btn("Equip", key, () => act(key, "/api/loot/equip", { row: s.key }, (r) => curseResult(r.curse)))];
+      if (s.can_combine) buttons.push(btn("Combine", key, () => act(key, "/api/loot/combine", { row: s.key })));
+      bag.appendChild(stackRow(s, acts(key, ...buttons)));
+    });
+  }
+
+  function renderTitle(inv) {
+    const slot = $("titleslot");
+    slot.replaceChildren();
+    const worn = inv.titles.find((t) => inv.worn_title !== null && t.rows.includes(inv.worn_title));
+    if (worn) {
+      const n = faceEl(worn.face, "iname wtitle");
+      n.lastChild.textContent = "“" + worn.face.name + "”";
+      slot.appendChild(n);
+    } else slot.appendChild(el("span", "empty", inv.titles.length ? "None worn." : "No titles yet."));
+    if (!inv.titles.length) return;
+    const opts = inv.titles.map((t) => ({ face: t.face, sub: t === worn ? "worn" : "", target: t.key }));
+    opts.push({ label: "None", target: null });
+    const pick = (row) => act("title", "/api/loot/title", { row: row });
+    slot.appendChild(acts("title", btn("Change", "title", () => picker("Wear which title?", opts, pick))));
+  }
+
+  function renderEffects(inv) {
+    const list = $("effects");
+    list.replaceChildren();
+    if (!inv.active.length) emptyRow(list, "Nothing running.");
+    inv.active.forEach((e) => {
+      const li = el("li", "irow eff" + (e.curse ? " curse" : ""));
+      li.appendChild(el("b", null, e.name));
+      li.appendChild(el("span", null, e.summary));
+      list.appendChild(li);
+    });
+  }
+
+  function renderInventory(inv) {
+    // The 5s refresh rebuilds the buttons; keep keyboard focus on the same one.
+    const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.act : null;
+    renderBoxes(inv);
+    renderConsumables(inv);
+    renderCharms(inv);
+    renderTitle(inv);
+    renderEffects(inv);
+    if (focused) {
+      const again = document.querySelector('#invbody [data-act="' + CSS.escape(focused) + '"]');
+      if (again) again.focus();
+    }
+  }
+
+  async function loadInventory() {
+    const r = await fetch("/api/inventory");
+    let data = null;
+    try { data = await r.json(); } catch (e) { data = null; }
+    $("invoff").hidden = r.ok;
+    $("invbody").hidden = !r.ok;
+    if (!r.ok) {
+      $("invoff").textContent = data && data.error ? data.error : "The inventory couldn't load.";
+      return;
+    }
+    lastInv = data;
+    renderInventory(data);
+  }
+
+  $("modal").addEventListener("click", (e) => { if (e.target === $("modal")) closeModal(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && modalOpen()) closeModal(); });
+
+  // Each tab's own data. The header bar always needs the character, so refresh loads it for every tab.
+  const loaders = {
+    character: loadEffectLine, achievements: loadAchievements, quests: loadQuests, events: loadEvents, inventory: loadInventory,
+  };
   let current = "character";
 
   function show(tab) {
@@ -441,9 +812,9 @@
   }
 
   function refresh() {
-    // The header bar always needs the character; other tabs load their own data.
     const jobs = [loadCharacter()];
-    if (current !== "character") jobs.push(loaders[current]());
+    // A picker or the reveal open on the Inventory tab, or a write in flight: leave it be.
+    if (!(current === "inventory" && (modalOpen() || busy))) jobs.push(loaders[current]());
     Promise.all(jobs).catch((e) => console.error(e));
   }
 

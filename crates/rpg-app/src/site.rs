@@ -1125,6 +1125,17 @@ fallback = "A skill, levelled."
     }
 
     #[tokio::test]
+    async fn index_has_inventory_tab() {
+        let st = state_with(Rules::default());
+        let res = router(st).oneshot(Request::get("/").header(header::HOST, TEST_HOST).body(Body::empty()).unwrap()).await.unwrap();
+        let html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(html.contains(r#"data-tab="inventory""#), "the tab button");
+        assert!(html.contains(r#"id="tab-inventory""#), "the tab panel");
+        assert!(html.contains(&format!(r#"<meta name="rpg-token" content="{TEST_TOKEN}">"#)), "the token meta");
+        assert!(!html.contains("__RPG_TOKEN__"), "the placeholder is replaced");
+    }
+
+    #[tokio::test]
     async fn get_routes_unaffected() {
         let st = state_with(Rules::default());
         assert!(get_json(&st, "/api/character").await["level"].is_number());
