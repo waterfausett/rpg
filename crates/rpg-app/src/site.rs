@@ -2,7 +2,7 @@
 use axum::extract::{Path, Query, Request, State};
 use axum::http::HeaderValue;
 use axum::middleware::{self, Next};
-use axum::http::{header, StatusCode, Uri};
+use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -16,6 +16,7 @@ use rpg_core::xp;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::{Ipv4Addr, SocketAddr};
+use crate::runtime::Runtime;
 use crate::tray::Toggles;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
@@ -29,6 +30,11 @@ pub struct SiteState {
     pub toggles: Arc<Toggles>,
     /// The port the site listens on; the only port accepted in `Host`.
     pub port: u16,
+    /// The runtime every loot route goes through; `None` makes those routes answer 503.
+    #[allow(dead_code)] // read by the loot routes (next task)
+    pub runtime: Option<Runtime>,
+    /// Per-launch secret the page sends as `X-Rpg-Token` on writes.
+    pub token: Arc<str>,
 }
 
 #[derive(rust_embed::RustEmbed)]
@@ -49,25 +55,54 @@ fn internal(e: impl std::fmt::Display) -> ApiError {
 }
 
 pub fn router(state: SiteState) -> Router {
-    Router::new()
-        .route("/api/character", get(character))
-        .route("/api/skills/{id}", get(skill_detail))
-        .route("/api/achievements", get(achievements))
-        .route("/api/events", get(events))
-        .route("/api/quests", get(quests))
-        .fallback(static_asset)
-        .layer(middleware::from_fn_with_state(state.clone(), guard))
-        .with_state(state)
+    guarded(
+        Router::new()
+            .route("/api/character", get(character))
+            .route("/api/skills/{id}", get(skill_detail))
+            .route("/api/achievements", get(achievements))
+            .route("/api/events", get(events))
+            .route("/api/quests", get(quests))
+            .fallback(static_asset),
+        state,
+    )
+}
+
+fn guarded(routes: Router<SiteState>, state: SiteState) -> Router {
+    routes.layer(middleware::from_fn_with_state(state.clone(), guard)).with_state(state)
+}
+
+/// 32 hex characters, minted once per launch.
+pub fn mint_token() -> String {
+    (0..2).map(|_| format!("{:016x}", fastrand::u64(..))).collect()
+}
+
+fn token_matches(given: &[u8], want: &[u8]) -> bool {
+    given.len() == want.len() && given.iter().zip(want).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
 /// Rejects requests whose `Host` is not our own loopback address (DNS-rebinding defense),
+/// requires a matching `Origin` and `X-Rpg-Token` on `POST`, refuses `OPTIONS` (no CORS),
 /// and marks every response `nosniff`.
 async fn guard(State(st): State<SiteState>, req: Request, next: Next) -> Response {
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
     let ok = host == format!("127.0.0.1:{}", st.port) || host == format!("localhost:{}", st.port);
+    let ok = ok
+        && match *req.method() {
+            Method::OPTIONS => false,
+            Method::POST => write_allowed(&st, req.headers()),
+            _ => true,
+        };
     let mut res = if ok { next.run(req).await } else { StatusCode::FORBIDDEN.into_response() };
     res.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     res
+}
+
+/// A write needs our own page's `Origin` and the launch token.
+fn write_allowed(st: &SiteState, h: &HeaderMap) -> bool {
+    let origin = h.get(header::ORIGIN).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let origin_ok = origin == format!("http://127.0.0.1:{}", st.port) || origin == format!("http://localhost:{}", st.port);
+    let token_ok = h.get("x-rpg-token").is_some_and(|v| token_matches(v.as_bytes(), st.token.as_bytes()));
+    origin_ok && token_ok
 }
 
 pub async fn bind(port: u16) -> std::io::Result<tokio::net::TcpListener> {
@@ -384,12 +419,20 @@ async fn quests(State(st): State<SiteState>) -> Result<Json<Value>, ApiError> {
     })))
 }
 
-async fn static_asset(uri: Uri) -> Response {
+async fn static_asset(State(st): State<SiteState>, uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
     let Some(f) = Assets::get(path) else { return StatusCode::NOT_FOUND.into_response() };
     let mime = f.metadata.mimetype().to_string();
-    let mut res = ([(header::CONTENT_TYPE, mime.clone())], f.data.into_owned()).into_response();
+    let mut res = if path == "index.html" {
+        let html = String::from_utf8_lossy(&f.data).replace("__RPG_TOKEN__", &st.token);
+        ([(header::CONTENT_TYPE, mime.clone())], html).into_response()
+    } else {
+        ([(header::CONTENT_TYPE, mime.clone())], f.data.into_owned()).into_response()
+    };
+    if path == "index.html" {
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     if mime.starts_with("text/html") {
         res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'"));
     }
@@ -409,6 +452,7 @@ mod tests {
     use tower::ServiceExt;
 
     const TEST_HOST: &str = "127.0.0.1:47474";
+    const TEST_TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
     fn state_with(rules: Rules) -> SiteState {
         SiteState {
@@ -417,6 +461,8 @@ mod tests {
             cfg: Arc::new(RwLock::new(Config::default())),
             toggles: Arc::new(Toggles::from_config(&Config::default())),
             port: 47474,
+            runtime: None,
+            token: Arc::from(TEST_TOKEN),
         }
     }
 
@@ -833,6 +879,93 @@ fallback = "A skill, levelled."
         }
         let res = router(st.clone()).oneshot(b.body(Body::empty()).unwrap()).await.unwrap();
         (res.status(), res.headers().clone())
+    }
+
+    /// A stand-in for a loot route: answers like one does with no runtime.
+    async fn unavailable() -> (StatusCode, &'static str) {
+        (StatusCode::SERVICE_UNAVAILABLE, "Loot isn't available right now.")
+    }
+
+    fn write_router(st: &SiteState) -> Router {
+        guarded(Router::new().route("/api/test/write", axum::routing::post(unavailable)), st.clone())
+    }
+
+    async fn post_status(origin: Option<&str>, token: Option<&str>) -> StatusCode {
+        let st = state_with(Rules::default());
+        let mut b = Request::post("/api/test/write").header(header::HOST, TEST_HOST);
+        if let Some(o) = origin {
+            b = b.header(header::ORIGIN, o);
+        }
+        if let Some(t) = token {
+            b = b.header("x-rpg-token", t);
+        }
+        write_router(&st).oneshot(b.body(Body::empty()).unwrap()).await.unwrap().status()
+    }
+
+    const GOOD_ORIGIN: &str = "http://127.0.0.1:47474";
+
+    #[tokio::test]
+    async fn post_without_token_forbidden() {
+        assert_eq!(post_status(Some(GOOD_ORIGIN), None).await, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn post_wrong_origin_forbidden() {
+        for o in [Some("http://evil.example"), Some("null"), Some("http://127.0.0.1:1"), None] {
+            assert_eq!(post_status(o, Some(TEST_TOKEN)).await, StatusCode::FORBIDDEN, "{o:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn post_wrong_token_forbidden() {
+        for t in ["nope", "", "0123456789abcdef0123456789abcdeX"] {
+            assert_eq!(post_status(Some(GOOD_ORIGIN), Some(t)).await, StatusCode::FORBIDDEN, "{t}");
+        }
+    }
+
+    #[tokio::test]
+    async fn options_forbidden() {
+        let st = state_with(Rules::default());
+        for uri in ["/api/test/write", "/api/character"] {
+            let req = Request::options(uri).header(header::HOST, TEST_HOST).header(header::ORIGIN, GOOD_ORIGIN).body(Body::empty()).unwrap();
+            let res = write_router(&st).oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "{uri}");
+            assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn post_with_origin_and_token_passes_guard() {
+        for o in [GOOD_ORIGIN, "http://localhost:47474"] {
+            assert_eq!(post_status(Some(o), Some(TEST_TOKEN)).await, StatusCode::SERVICE_UNAVAILABLE, "{o}");
+        }
+    }
+
+    #[tokio::test]
+    async fn index_has_token_and_no_store() {
+        let st = state_with(Rules::default());
+        let res = router(st).oneshot(Request::get("/").header(header::HOST, TEST_HOST).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        let html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(html.contains(&format!(r#"<meta name="rpg-token" content="{TEST_TOKEN}">"#)), "{html}");
+        assert!(!html.contains("__RPG_TOKEN__"));
+    }
+
+    #[tokio::test]
+    async fn get_routes_unaffected() {
+        let st = state_with(Rules::default());
+        assert!(get_json(&st, "/api/character").await["level"].is_number());
+        let res = router(st).oneshot(Request::get("/site.css").header(header::HOST, TEST_HOST).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.headers().get(header::CACHE_CONTROL).is_none());
+    }
+
+    #[test]
+    fn minted_tokens_are_32_hex_and_distinct() {
+        let (a, b) = (mint_token(), mint_token());
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
     }
 
     #[tokio::test]

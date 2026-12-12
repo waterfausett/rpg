@@ -126,15 +126,6 @@ fn main() {
                     Arc::new(LogSink(state.paths.clone()))
                 }
             };
-            // A busy port only costs us the site, never the app.
-            let site = site::SiteState { store: state.store.clone(), rules: state.rules.clone(), cfg: state.cfg.clone(), toggles: toggles.clone(), port: 0 };
-            let port = state.cfg.read().unwrap_or_else(|p| p.into_inner()).site.port;
-            let site_paths = state.paths.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Err(e) = site::serve(site, port).await {
-                    log(&site_paths, &format!("character sheet unavailable on 127.0.0.1:{port}: {e}"));
-                }
-            });
             tray::setup(app, &state, toggles.clone())?;
             // Live settings: the tray and the settings commands fetch it with `app.state::<Arc<ConfigStore>>()`.
             let store = ConfigStore::new(state.paths.clone(), state.cfg.clone());
@@ -142,6 +133,15 @@ fn main() {
             app.manage(ConfigWatcher(Mutex::new(store.watch())));
             let gen_state = state.clone();
             let rt = runtime::spawn(state, sink);
+            // A busy port only costs us the site, never the app.
+            let site = site::SiteState { store: gen_state.store.clone(), rules: gen_state.rules.clone(), cfg: gen_state.cfg.clone(), toggles: toggles.clone(), port: 0, runtime: Some(rt.clone()), token: site::mint_token().into() };
+            let port = gen_state.cfg.read().unwrap_or_else(|p| p.into_inner()).site.port;
+            let site_paths = gen_state.paths.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = site::serve(site, port).await {
+                    log(&site_paths, &format!("character sheet unavailable on 127.0.0.1:{port}: {e}"));
+                }
+            });
             let poll_wake = rt.poll_wake();
             // The config may have changed while the app was closed.
             rt.reconcile_slots();
