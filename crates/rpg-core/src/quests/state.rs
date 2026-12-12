@@ -220,7 +220,7 @@ pub fn offer_for(
     tz: FixedOffset,
     roll: &mut dyn FnMut() -> f64,
 ) -> Result<Option<Offer>> {
-    if !cfg.quests.enabled || !cfg.paths.allows(ev.repo.as_deref()) || ev.kind.is_quest() || ev.backfill {
+    if !cfg.quests.enabled || !cfg.paths.allows(ev.repo.as_deref()) || ev.kind.is_internal() || ev.backfill {
         return Ok(None);
     }
     let fresh = match ev.source {

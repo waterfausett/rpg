@@ -117,6 +117,7 @@ pub fn base_label(kind: EventKind) -> Option<&'static str> {
         EventKind::ClaudeSessionStart => None,
         EventKind::ClaudeSessionEnd => Some("Claude session"),
         EventKind::QuestCompleted | EventKind::QuestFailed => None,
+        EventKind::LootDropped | EventKind::BoxOpened | EventKind::ItemUsed | EventKind::ItemIdentified | EventKind::CurseRevealed | EventKind::CharmCombined => None,
     }
 }
 
@@ -130,6 +131,7 @@ fn base_xp(store: &Store, cfg: &Config, ev: &Event) -> Result<Option<(u64, &'sta
         EventKind::PrMerged => cfg.xp.pr_merged,
         EventKind::ReviewSubmitted => cfg.xp.review,
         EventKind::ClaudeSessionStart | EventKind::QuestCompleted | EventKind::QuestFailed => return Ok(None),
+        EventKind::LootDropped | EventKind::BoxOpened | EventKind::ItemUsed | EventKind::ItemIdentified | EventKind::CurseRevealed | EventKind::CharmCombined => return Ok(None),
         EventKind::ClaudeSessionEnd => {
             let has_start = match ev.data["session_id"].as_str() {
                 Some(id) => store.find_session_start(id)?.is_some(),
@@ -186,7 +188,7 @@ fn process_inner(
     }
 
     apply_rules(store, rules, cfg, ev, file_ages, tz, &broken, &mut out)?;
-    if !ev.kind.is_quest() {
+    if !ev.kind.is_internal() {
         quests::state::advance(store, rules, cfg, ev, tz, &mut out)?;
     }
 
@@ -874,5 +876,14 @@ tiers=[{tier=\"bronze\",at=100,xp=5},{tier=\"silver\",at=1000,xp=50},{tier=\"gol
         let o = run(&store, &rules, &mk(EventKind::QuestCompleted, "2026-01-02T00:00:00Z", serde_json::json!({})));
         assert!(o.xp_gains.is_empty());
         assert_eq!(base_label(EventKind::QuestFailed), None);
+    }
+
+    #[test]
+    fn loot_event_earns_no_base_exp() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = Rules::default();
+        let o = run(&store, &rules, &mk(EventKind::ItemUsed, "2026-01-02T00:00:00Z", serde_json::json!({})));
+        assert!(o.xp_gains.is_empty());
+        assert_eq!(base_label(EventKind::ItemUsed), None);
     }
 }
