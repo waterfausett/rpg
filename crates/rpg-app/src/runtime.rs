@@ -23,6 +23,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
+use tokio::sync::oneshot;
+use crate::loot_cmd::{self, LootCmd, LootReply};
 
 /// Fallback inbox scan interval, in case a filesystem notification is missed.
 const TICK: Duration = Duration::from_secs(30);
@@ -73,6 +75,17 @@ pub trait OutcomeSink: Send + Sync {
     fn quest_update(&self, view: QuestView);
     /// Offer `id` is no longer pending (quests turned off, or it went stale); stop showing it.
     fn quest_offer_withdrawn(&self, id: u64);
+    /// Several summoned offers under one id, to pick from. Until a pick exists (plan 3),
+    /// answering `id` accepts the first, so by default only the first is shown.
+    fn quest_choice(&self, id: u64, offers: Vec<Offer>) {
+        if let Some(first) = offers.into_iter().next() {
+            self.quest_offer(id, first);
+        }
+    }
+    /// Whether Do not disturb is on (a summon is refused under it).
+    fn dnd(&self) -> bool {
+        false
+    }
 }
 
 /// Append one line to `<data>/rpg.log`. Never fails.
@@ -83,7 +96,7 @@ pub fn log(paths: &Paths, msg: &str) {
     }
 }
 
-fn read<T: Clone>(lock: &RwLock<T>) -> T {
+pub(crate) fn read<T: Clone>(lock: &RwLock<T>) -> T {
     lock.read().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
@@ -223,7 +236,14 @@ enum Msg {
     /// At startup and after every config reload: fit the equipped charms to the slots the
     /// config allows (`[loot] slot_levels` and the `[levels]` curve).
     ReconcileSlots,
+    /// A character sheet loot command, answered on the oneshot.
+    Loot(LootCmd, oneshot::Sender<LootReply>),
 }
+
+/// How long `Runtime::loot` waits for the inbox thread.
+const LOOT_TIMEOUT: Duration = Duration::from_secs(5);
+/// The reply when the inbox thread doesn't answer in time (or is gone).
+const BUSY: &str = "The app is busy. Try again.";
 
 /// Handle to the inbox thread, for the overlay and tray. Managed by the Tauri app.
 #[derive(Clone)]
@@ -257,6 +277,21 @@ impl Runtime {
     /// allows (`[loot] slot_levels` and the `[levels]` curve set the count).
     pub fn reconcile_slots(&self) {
         let _ = self.tx.send(Msg::ReconcileSlots);
+    }
+
+    /// Run a loot command on the inbox thread and wait for its reply: `Failed` if it takes
+    /// longer than 5 seconds or the thread is gone.
+    // The sheet's loot routes (Task 5 of the plan) are its first caller.
+    #[allow(dead_code)]
+    pub async fn loot(&self, cmd: LootCmd) -> LootReply {
+        let (tx, rx) = oneshot::channel();
+        if self.tx.send(Msg::Loot(cmd, tx)).is_err() {
+            return LootReply::Failed(BUSY.into());
+        }
+        match tokio::time::timeout(LOOT_TIMEOUT, rx).await {
+            Ok(Ok(reply)) => reply,
+            _ => LootReply::Failed(BUSY.into()),
+        }
     }
 }
 
@@ -401,7 +436,7 @@ fn watch(paths: &Paths, dir: &Path, on_change: impl Fn() + Send + 'static) -> Op
 }
 
 /// Call into the sink; a presenter bug must not kill the inbox thread.
-fn guarded(state: &AppState, what: &str, f: impl FnOnce()) {
+pub(crate) fn guarded(state: &AppState, what: &str, f: impl FnOnce()) {
     if let Err(p) = catch_unwind(AssertUnwindSafe(f)) {
         log(&state.paths, &format!("{what} panicked: {}", panic_message(&*p)));
     }
@@ -409,7 +444,7 @@ fn guarded(state: &AppState, what: &str, f: impl FnOnce()) {
 
 /// Run a store write that may run user rules. A panic rolls back an open transaction (as
 /// `process_inbox_with` does) and becomes an error, so the inbox thread survives it.
-fn store_call<T>(state: &AppState, f: impl FnOnce() -> Result<T>) -> Result<T> {
+pub(crate) fn store_call<T>(state: &AppState, f: impl FnOnce() -> Result<T>) -> Result<T> {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(r) => r,
         Err(p) => {
@@ -471,10 +506,11 @@ fn run_once(state: &AppState, sink: &dyn OutcomeSink, away: bool, quest: &mut Qu
         Ok(_) => {}
         Err(e) => log(&state.paths, &format!("inbox drain failed: {e:#}")),
     }
+    try_forced_summon(state, sink, quest, Utc::now());
 }
 
 /// Roll loot box drops for `sources` and present any that drop.
-fn drop_loot(state: &AppState, sink: &dyn OutcomeSink, sources: &[DropSource], now: DateTime<Utc>) {
+pub(crate) fn drop_loot(state: &AppState, sink: &dyn OutcomeSink, sources: &[DropSource], now: DateTime<Utc>) {
     if sources.is_empty() {
         return;
     }
@@ -501,15 +537,137 @@ fn maybe_offer(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntim
     for ev in events {
         match store_call(state, || quests::state::offer_for(&state.store, &rules.quests, &rules.items, &cfg, ev, now, tz, &mut || fastrand::f64())) {
             Ok(Some(offer)) => {
-                quest.next_id += 1;
-                let id = quest.next_id;
-                quest.pending = Some((id, offer.clone(), now));
-                guarded(state, "quest offer", || sink.quest_offer(id, offer));
+                raise(state, sink, quest, offer, now);
                 return;
             }
             Ok(None) => {}
             Err(e) => log(&state.paths, &format!("quest offer for {} failed: {e:#}", ev.id)),
         }
+    }
+}
+
+/// The sheet's view of the moment: the pending offer, the session's quest toggle, DND.
+pub(crate) fn use_ctx(quest: &QuestRuntime, sink: &dyn OutcomeSink) -> loot::actions::UseCtx {
+    loot::actions::UseCtx {
+        offer_showing: quest.pending.is_some(),
+        offer_quest: quest.pending.as_ref().map(|(_, o, _)| o.quest_id.clone()),
+        quests_on: quest.enabled,
+        dnd: sink.dnd(),
+    }
+}
+
+/// The config with the session's quest toggle applied (the tray and settings keep them in step,
+/// but the toggle decides).
+pub(crate) fn session_cfg(state: &AppState, quests_on: bool) -> Config {
+    let mut cfg = read(&state.cfg);
+    cfg.quests.enabled = quests_on;
+    cfg
+}
+
+/// Make `offer` the pending offer under a new id and send it to the sink.
+fn raise(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, offer: Offer, now: DateTime<Utc>) {
+    quest.next_id += 1;
+    let id = quest.next_id;
+    quest.pending = Some((id, offer.clone(), now));
+    guarded(state, "quest offer", || sink.quest_offer(id, offer));
+}
+
+/// Up to `n` summoned offers (`summon_offers`, with the session's quest toggle), leaving out
+/// quest `exclude`. Stamps what it offers, so call it inside `store_call`.
+fn summoned(state: &AppState, quests_on: bool, n: u32, exclude: Option<&str>, now: DateTime<Utc>) -> Result<Vec<Offer>> {
+    let rules = state.rules.read().unwrap_or_else(|p| p.into_inner());
+    let cfg = session_cfg(state, quests_on);
+    let tz = local_offset(now);
+    quests::state::summon_offers(&state.store, &rules.quests, &rules.items, &cfg, now, tz, n as usize, exclude, &mut || fastrand::f64())
+}
+
+/// A summon item's side: one offer is raised like any other; several go to `quest_choice`
+/// under one id, and until a pick exists (plan 3) answering it accepts the first.
+pub(crate) fn summon(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, n: u32, now: DateTime<Utc>) {
+    let mut offers = match store_call(state, || summoned(state, quest.enabled, n, None, now)) {
+        Ok(o) => o,
+        Err(e) => {
+            log(&state.paths, &format!("quest summon failed: {e:#}"));
+            return;
+        }
+    };
+    match offers.len() {
+        0 => log(&state.paths, "quest summon found no quest"),
+        1 => raise(state, sink, quest, offers.remove(0), now),
+        _ => {
+            quest.next_id += 1;
+            let id = quest.next_id;
+            quest.pending = Some((id, offers[0].clone(), now));
+            guarded(state, "quest choice", || sink.quest_choice(id, offers));
+        }
+    }
+}
+
+/// A Reroll's side: withdraw the pending offer (not a pass) and raise another quest under a new
+/// id. If no other quest can be offered, the pending one stays.
+pub(crate) fn reroll(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, now: DateTime<Utc>) {
+    let Some(current) = quest.pending.as_ref().map(|(_, o, _)| o.quest_id.clone()) else {
+        log(&state.paths, "reroll with no pending offer; ignored");
+        return;
+    };
+    let offer = match store_call(state, || summoned(state, quest.enabled, 1, Some(&current), now)) {
+        Ok(mut o) if !o.is_empty() => o.remove(0),
+        Ok(_) => {
+            log(&state.paths, "reroll found no other quest; the offer stays");
+            return;
+        }
+        Err(e) => {
+            log(&state.paths, &format!("reroll failed: {e:#}"));
+            return;
+        }
+    };
+    if let Some((old, _, _)) = quest.pending.take() {
+        guarded(state, "quest offer withdrawal", || sink.quest_offer_withdrawn(old));
+    }
+    raise(state, sink, quest, offer, now);
+}
+
+/// Fire an armed curse `forced_summon` once it can be: quests on, no offer pending, no quest
+/// active and the sink allowing offers. The armed row is consumed only when an offer is made.
+/// Runs after every `run_once`, after every loot command and at startup.
+pub(crate) fn try_forced_summon(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, now: DateTime<Utc>) {
+    if !quest.enabled || quest.pending.is_some() {
+        return;
+    }
+    match loot::effects::armed(&state.store, "forced_summon", true) {
+        Ok(Some(_)) => {}
+        Ok(None) => return,
+        Err(e) => {
+            log(&state.paths, &format!("reading the forced summon failed: {e:#}"));
+            return;
+        }
+    }
+    match state.store.active_quest() {
+        Ok(None) => {}
+        Ok(Some(_)) => return,
+        Err(e) => {
+            log(&state.paths, &format!("reading the active quest failed: {e:#}"));
+            return;
+        }
+    }
+    if !sink.offers_allowed() {
+        return;
+    }
+    let res = store_call(state, || {
+        let mut offers = summoned(state, quest.enabled, 1, None, now)?;
+        if offers.is_empty() {
+            return Ok(None);
+        }
+        loot::effects::consume_armed(&state.store, "forced_summon", true)?;
+        Ok(Some(offers.remove(0)))
+    });
+    match res {
+        Ok(Some(offer)) => {
+            log(&state.paths, &format!("forced summon: offering {}", offer.quest_id));
+            raise(state, sink, quest, offer, now);
+        }
+        Ok(None) => {}
+        Err(e) => log(&state.paths, &format!("forced summon failed: {e:#}")),
     }
 }
 
@@ -540,6 +698,10 @@ fn handle(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, ms
                 Ok(_) => {}
                 Err(e) => log(&state.paths, &format!("reconciling charm slots failed: {e:#}")),
             }
+        }
+        Msg::Loot(cmd, reply) => {
+            let r = loot_cmd::run(state, sink, quest, cmd, now);
+            let _ = reply.send(r);
         }
     }
 }
@@ -622,7 +784,7 @@ fn offer_ttl(offer: &Offer) -> chrono::Duration {
 
 /// Drop a stale pending offer, and resolve the active quest once its deadline has passed:
 /// first one early GitHub poll if a GitHub step is left (`Checking`), then `expire_quest`.
-fn deadline_check(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, now: DateTime<Utc>) {
+pub(crate) fn deadline_check(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, now: DateTime<Utc>) {
     deadline_check_with(state, sink, quest, now, &engine::expire_quest)
 }
 
@@ -725,6 +887,7 @@ fn startup(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, n
             Err(e) => log(&state.paths, &format!("reading the active quest failed: {e:#}")),
         }
     }
+    try_forced_summon(state, sink, quest, now);
 }
 
 fn process_loop(state: &AppState, sink: &dyn OutcomeSink, rx: &Receiver<Msg>, quest: &mut QuestRuntime) {
@@ -842,7 +1005,7 @@ fn poll_loop_with(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use anyhow::anyhow;
     use rpg_core::event::{EventKind, Source};
@@ -851,12 +1014,12 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::sync::Mutex;
 
-    struct Fixture {
+    pub(crate) struct Fixture {
         _tmp: tempfile::TempDir,
-        state: AppState,
+        pub(crate) state: AppState,
     }
 
-    fn fixture(rules: Rules, gen: Option<Arc<dyn TextGen>>) -> Fixture {
+    pub(crate) fn fixture(rules: Rules, gen: Option<Arc<dyn TextGen>>) -> Fixture {
         let tmp = tempfile::tempdir().unwrap();
         let paths = Paths::from_home(Some(tmp.path().to_path_buf())).unwrap();
         std::fs::create_dir_all(paths.inbox()).unwrap();
@@ -972,18 +1135,30 @@ mod tests {
         fn quest_offer_withdrawn(&self, _id: u64) {}
     }
 
-    /// Records what the runtime sends; `blocked` closes the offer gate.
+    /// Records what the runtime sends; `blocked` closes the offer gate, `dnd` reports DND on.
     #[derive(Default)]
-    struct RecSink {
-        blocked: bool,
-        offers: Mutex<Vec<(u64, String)>>,
-        updates: Mutex<Vec<QuestStatus>>,
-        withdrawn: Mutex<Vec<u64>>,
-        presented: Mutex<Vec<(usize, bool)>>,
+    pub(crate) struct RecSink {
+        pub(crate) blocked: bool,
+        pub(crate) dnd: bool,
+        pub(crate) offers: Mutex<Vec<(u64, String)>>,
+        pub(crate) choices: Mutex<Vec<(u64, Vec<String>)>>,
+        pub(crate) updates: Mutex<Vec<QuestStatus>>,
+        pub(crate) withdrawn: Mutex<Vec<u64>>,
+        pub(crate) presented: Mutex<Vec<(usize, bool)>>,
+        /// The rule keys of every presented unlock.
+        pub(crate) unlocked: Mutex<Vec<String>>,
     }
     impl OutcomeSink for RecSink {
         fn present(&self, batch: Vec<(Event, Outcome)>, away: bool) {
             self.presented.lock().unwrap().push((batch.len(), away));
+            let keys = batch.iter().flat_map(|(_, o)| o.unlocks.iter().map(|u| u.rule_id.clone()));
+            self.unlocked.lock().unwrap().extend(keys);
+        }
+        fn dnd(&self) -> bool {
+            self.dnd
+        }
+        fn quest_choice(&self, id: u64, offers: Vec<Offer>) {
+            self.choices.lock().unwrap().push((id, offers.into_iter().map(|o| o.quest_id).collect()));
         }
         fn offers_allowed(&self) -> bool {
             !self.blocked
@@ -999,10 +1174,10 @@ mod tests {
         }
     }
     impl RecSink {
-        fn offers(&self) -> Vec<(u64, String)> {
+        pub(crate) fn offers(&self) -> Vec<(u64, String)> {
             self.offers.lock().unwrap().clone()
         }
-        fn updates(&self) -> Vec<QuestStatus> {
+        pub(crate) fn updates(&self) -> Vec<QuestStatus> {
             self.updates.lock().unwrap().clone()
         }
     }
@@ -1021,22 +1196,22 @@ fallback = "Commit more."
     const COMMIT_STEP: &str = r#"steps = [{ kind = "commit", count = 3 }]"#;
 
     /// A fixture with one quest (`chance = 1.0`, no cooldowns), its steps replaced by `steps`.
-    fn quest_fixture_with(steps: &str) -> Fixture {
+    pub(crate) fn quest_fixture_with(steps: &str) -> Fixture {
         let rules = Rules { quests: vec![rpg_core::quests::parse_quest(&QUEST.replace(COMMIT_STEP, steps)).unwrap()], ..Rules::default() };
         let f = fixture(rules, None);
         f.state.cfg.write().unwrap().quests.min_gap_minutes = 0;
         f
     }
 
-    fn quest_fixture() -> Fixture {
+    pub(crate) fn quest_fixture() -> Fixture {
         quest_fixture_with(COMMIT_STEP)
     }
 
-    fn commit() -> Event {
+    pub(crate) fn commit() -> Event {
         Event::new(EventKind::Commit, Source::Git, Some("C:/repo".into()), serde_json::json!({ "lines": 10 }))
     }
 
-    fn quiet() -> QuestRuntime {
+    pub(crate) fn quiet() -> QuestRuntime {
         QuestRuntime::new(true, Box::new(|| 0))
     }
 
@@ -1048,13 +1223,162 @@ fallback = "Commit more."
     }
 
     /// Write a commit to the inbox and run one live pass.
-    fn live_commit(f: &Fixture, sink: &RecSink, q: &mut QuestRuntime) {
+    pub(crate) fn live_commit(f: &Fixture, sink: &RecSink, q: &mut QuestRuntime) {
         inbox::write_event(&f.state.paths.inbox(), &commit()).unwrap();
         run_once(&f.state, sink, false, q);
     }
 
-    fn passes(f: &Fixture) -> u32 {
+    pub(crate) fn passes(f: &Fixture) -> u32 {
         quests::state::chain(&f.state.store).unwrap().passes
+    }
+
+    /// Add the item defined by `toml` to the fixture's rules.
+    pub(crate) fn add_item(f: &Fixture, toml: &str) {
+        f.state.rules.write().unwrap().items.push(loot::parse_item(toml).unwrap());
+    }
+
+    /// Add a copy of the fixture's quest under `id`.
+    pub(crate) fn add_quest(f: &Fixture, id: &str) {
+        let def = rpg_core::quests::parse_quest(&QUEST.replace("sure_thing", id)).unwrap();
+        f.state.rules.write().unwrap().quests.push(def);
+    }
+
+    /// Store a commit from a minute ago through the engine, raising no offer: something to summon
+    /// a quest for. (Summons look at events before `now`, so one stamped this millisecond can miss.)
+    pub(crate) fn stored_commit(f: &Fixture) {
+        let rules = read(&f.state.rules);
+        let mut ev = commit();
+        ev.ts = Utc::now() - chrono::Duration::minutes(1);
+        engine::process(&f.state.store, &rules, &Config::default(), &ev, &[], local_offset(ev.ts)).unwrap();
+    }
+
+    /// Raise an offer with a live commit and accept it.
+    pub(crate) fn start_quest(f: &Fixture, sink: &RecSink, q: &mut QuestRuntime) {
+        live_commit(f, sink, q);
+        let id = sink.offers().last().expect("an offer").0;
+        handle(&f.state, sink, q, Msg::Answer(id, true), Utc::now());
+        assert!(quests::state::active_view(&f.state.store).unwrap().is_some(), "quest accepted");
+    }
+
+    const HORN: &str = include_str!("../../rpg-core/assets/items/summoning_horn.toml");
+    const CROSSROADS: &str = include_str!("../../rpg-core/assets/items/crossroads_horn.toml");
+    const REROLL: &str = include_str!("../../rpg-core/assets/items/reroll_die.toml");
+    const JINXED: &str = include_str!("../../rpg-core/assets/items/jinxed_horn.toml");
+
+    fn use_row(f: &Fixture, sink: &RecSink, q: &mut QuestRuntime, row: i64) -> LootReply {
+        loot_cmd::run(&f.state, sink, q, LootCmd::Use { row, target: loot::actions::Target::None }, Utc::now())
+    }
+
+    #[test]
+    fn summon_raises_offer() {
+        let f = quest_fixture();
+        add_item(&f, HORN);
+        stored_commit(&f);
+        let sink = RecSink::default();
+        let mut q = quiet();
+        let row = f.state.store.insert_item("summoning_horn", Utc::now()).unwrap();
+        let r = use_row(&f, &sink, &mut q, row);
+        assert!(matches!(r, LootReply::Ok(_)), "{r:?}");
+        let offers = sink.offers();
+        assert_eq!(offers.len(), 1, "{offers:?}");
+        assert_eq!(offers[0].1, "sure_thing");
+        assert_eq!(q.pending.as_ref().map(|p| p.0), Some(offers[0].0));
+        let again = f.state.store.insert_item("summoning_horn", Utc::now()).unwrap();
+        assert_eq!(use_row(&f, &sink, &mut q, again), LootReply::Refused(loot::ON_OFFER.into()));
+    }
+
+    #[test]
+    fn summon_choice_uses_quest_choice() {
+        let f = quest_fixture();
+        add_quest(&f, "second");
+        add_quest(&f, "third");
+        add_item(&f, CROSSROADS);
+        stored_commit(&f);
+        let sink = RecSink::default();
+        let mut q = quiet();
+        let row = f.state.store.insert_item("crossroads_horn", Utc::now()).unwrap();
+        let r = use_row(&f, &sink, &mut q, row);
+        assert!(matches!(r, LootReply::Ok(_)), "{r:?}");
+        assert!(sink.offers().is_empty(), "not raised as a single offer");
+        let choices = sink.choices.lock().unwrap().clone();
+        assert_eq!(choices.len(), 1);
+        let (id, ids) = &choices[0];
+        let mut sorted = ids.clone();
+        sorted.sort();
+        assert_eq!(sorted, ["second", "sure_thing", "third"]);
+        // Until plan 3 adds a pick, answering accepts the first.
+        handle(&f.state, &sink, &mut q, Msg::Answer(*id, true), Utc::now());
+        assert_eq!(sink.updates(), vec![QuestStatus::Active]);
+        assert_eq!(f.state.store.active_quest().unwrap().unwrap().quest_id, ids[0]);
+    }
+
+    #[test]
+    fn reroll_replaces_pending_without_pass() {
+        let f = quest_fixture();
+        add_quest(&f, "other");
+        add_item(&f, REROLL);
+        stored_commit(&f);
+        let sink = RecSink::default();
+        let mut q = quiet();
+        live_commit(&f, &sink, &mut q);
+        let (old, old_quest) = sink.offers()[0].clone();
+        let row = f.state.store.insert_item("reroll_die", Utc::now()).unwrap();
+        let r = use_row(&f, &sink, &mut q, row);
+        assert!(matches!(r, LootReply::Ok(_)), "{r:?}");
+        assert_eq!(*sink.withdrawn.lock().unwrap(), vec![old]);
+        let offers = sink.offers();
+        assert_eq!(offers.len(), 2, "{offers:?}");
+        let (new, new_quest) = &offers[1];
+        assert_ne!(*new, old);
+        assert_ne!(*new_quest, old_quest);
+        assert_eq!(q.pending.as_ref().map(|p| p.0), Some(*new));
+        assert_eq!(passes(&f), 0, "a reroll is not a pass");
+    }
+
+    #[test]
+    fn forced_summon_fires_once_when_possible() {
+        let f = quest_fixture();
+        add_item(&f, HORN);
+        add_item(&f, JINXED);
+        let sink = RecSink::default();
+        let mut q = quiet();
+        start_quest(&f, &sink, &mut q);
+        let row = f.state.store.insert_item("jinxed_horn", Utc::now()).unwrap();
+        let LootReply::Ok(v) = use_row(&f, &sink, &mut q, row) else { panic!("jinxed horn refused") };
+        assert_eq!(v["curse"]["name"], "Jinxed Horn");
+        assert!(loot::effects::armed(&f.state.store, "forced_summon", true).unwrap().is_some());
+        try_forced_summon(&f.state, &sink, &mut q, Utc::now());
+        assert_eq!(sink.offers().len(), 1, "a quest is active: nothing yet");
+        let late = Utc::now() + chrono::Duration::minutes(2);
+        deadline_check(&f.state, &sink, &mut q, late);
+        assert_eq!(sink.updates().last(), Some(&QuestStatus::Failed));
+        try_forced_summon(&f.state, &sink, &mut q, late);
+        assert_eq!(sink.offers().len(), 2, "fired once the quest resolved");
+        assert!(loot::effects::armed(&f.state.store, "forced_summon", true).unwrap().is_none(), "consumed");
+        q.pending = None;
+        try_forced_summon(&f.state, &sink, &mut q, late);
+        assert_eq!(sink.offers().len(), 2, "fires only once");
+    }
+
+    #[tokio::test]
+    async fn loot_times_out_when_runtime_gone() {
+        let (tx, rx) = mpsc::channel();
+        let (poll_wake, _poll_rx) = mpsc::channel();
+        drop(rx);
+        let rt = Runtime { tx, poll_wake };
+        let start = std::time::Instant::now();
+        assert_eq!(rt.loot(LootCmd::Inventory).await, LootReply::Failed(BUSY.into()));
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn loot_times_out_when_runtime_never_answers() {
+        let (tx, _rx) = mpsc::channel();
+        let (poll_wake, _poll_rx) = mpsc::channel();
+        let rt = Runtime { tx, poll_wake };
+        let start = tokio::time::Instant::now();
+        assert_eq!(rt.loot(LootCmd::Inventory).await, LootReply::Failed(BUSY.into()));
+        assert!(start.elapsed() >= LOOT_TIMEOUT);
     }
 
     #[test]

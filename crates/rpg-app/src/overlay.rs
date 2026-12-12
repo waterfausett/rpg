@@ -456,6 +456,17 @@ impl OutcomeSink for OverlaySink {
         }
     }
 
+    /// Until the banner can show a pick (plan 3), the first offer shows; answering `id` accepts it.
+    fn quest_choice(&self, id: u64, offers: Vec<Offer>) {
+        if let Some(first) = offers.into_iter().next() {
+            self.quest_offer(id, first);
+        }
+    }
+
+    fn dnd(&self) -> bool {
+        self.0.toggles.dnd.load(Ordering::Relaxed)
+    }
+
     /// Show the timer pill (any status). Not held by Do not disturb: it only drops toasts.
     fn quest_update(&self, view: QuestView) {
         log(&self.0.state.paths, &format!("quest {} is {:?}", view.quest_id, view.status));

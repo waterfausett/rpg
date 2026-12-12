@@ -401,6 +401,18 @@ pub const NOT_A_TITLE: &str = "Not a title.";
 /// Meta key naming the bag row of the worn title.
 const TITLE_KEY: &str = "loot_title";
 
+/// Every refusal reason: the messages the sheet shows verbatim.
+pub const REASONS: &[&str] = &[
+    NOT_IN_BAG, UNKNOWN_RELIC, NOT_USED, NO_QUEST, NO_OFFER, NO_SUMMON, ON_OFFER, NO_REROLL, NOTHING_TO_IDENTIFY, PICK_BOX,
+    CELESTIAL, QUESTS_OFF, DND, NOT_A_CHARM, NO_FREE_SLOT, ALREADY_WEARING, NOT_EQUIPPED, STUCK, NEEDS_THREE, NEEDS_CLEAN,
+    NO_UPGRADE, NOT_A_TITLE,
+];
+
+/// Whether `msg` is one of the refusal [`REASONS`] (not a failure).
+pub fn is_reason(msg: &str) -> bool {
+    REASONS.contains(&msg)
+}
+
 /// Whether equipped row `row` has a curse effect that hasn't run out (it can't come off).
 fn stuck(store: &Store, row: i64, now: DateTime<Utc>) -> Result<bool> {
     // Ends any curse whose minutes ran out first.
@@ -1389,5 +1401,12 @@ mod tests {
         assert_eq!(err(put_on(&store, &only_magpie, magpie, mins(1))), "No free slot.");
         unequip(&store, row, mins(2)).unwrap();
         put_on(&store, &only_magpie, magpie, mins(3)).unwrap();
+    }
+
+    #[test]
+    fn reasons_are_refusals_other_messages_are_not() {
+        assert!(is_reason(NO_QUEST) && is_reason(NOT_A_TITLE) && is_reason(STUCK));
+        assert!(!is_reason("no active quest"), "an internal error is not a reason");
+        assert!(!is_reason("database is locked"));
     }
 }

@@ -175,7 +175,7 @@ fn unknown_face(category: Category) -> ItemFace {
 }
 
 /// `item_id`'s face, or an Unknown relic of `category` when it has no definition.
-fn face_of(store: &Store, items: &[ItemDef], item_id: &str, category: Category) -> Result<ItemFace> {
+pub fn face_of(store: &Store, items: &[ItemDef], item_id: &str, category: Category) -> Result<ItemFace> {
     Ok(shown_as(store, items, item_id)?.map_or_else(|| unknown_face(category), face))
 }
 
