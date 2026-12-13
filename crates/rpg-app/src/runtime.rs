@@ -774,7 +774,7 @@ fn handle(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, ms
                 log(&state.paths, &format!("loot command {cmd:?} skipped: its request timed out"));
                 return;
             }
-            let r = loot_cmd::run(state, sink, quest, cmd, now);
+            let r = loot_cmd::run(state, sink, quest, cmd, loot_cmd::Origin::Sheet, now);
             let _ = reply.send(r);
         }
         Msg::UseTool(effect, reply) => {
@@ -784,7 +784,7 @@ fn handle(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, ms
             }
             let rules = read(&state.rules);
             let r = match store_call(state, || loot::view::tool_row(&state.store, &rules, effect)) {
-                Ok(Some(row)) => loot_cmd::run(state, sink, quest, LootCmd::Use { row, target: loot::actions::Target::None }, now),
+                Ok(Some(row)) => loot_cmd::run(state, sink, quest, LootCmd::Use { row, target: loot::actions::Target::None }, loot_cmd::Origin::Overlay, now),
                 Ok(None) => LootReply::Refused(NO_TOOL.into()),
                 Err(e) => {
                     log(&state.paths, &format!("finding a {effect} tool failed: {e:#}"));
@@ -1278,6 +1278,8 @@ pub(crate) mod tests {
         pub(crate) unlocked: Mutex<Vec<String>>,
         /// How many times the bag changed (`inventory_changed`).
         pub(crate) inv_changed: AtomicUsize,
+        /// How many `curse_revealed` loot events were presented (each would be a CURSED banner).
+        pub(crate) curse_banners: AtomicUsize,
     }
     impl OutcomeSink for RecSink {
         fn inventory_changed(&self) {
@@ -1285,6 +1287,8 @@ pub(crate) mod tests {
         }
         fn present(&self, batch: Vec<(Event, Outcome)>, away: bool) {
             self.presented.lock().unwrap().push((batch.len(), away));
+            let curses = batch.iter().flat_map(|(_, o)| &o.loot_events).filter(|e| e.kind == EventKind::CurseRevealed).count();
+            self.curse_banners.fetch_add(curses, SeqCst);
             let keys = batch.iter().flat_map(|(_, o)| o.unlocks.iter().map(|u| u.rule_id.clone()));
             self.unlocked.lock().unwrap().extend(keys);
         }
@@ -1401,7 +1405,7 @@ fallback = "Commit more."
     const JINXED: &str = include_str!("../../rpg-core/assets/items/jinxed_horn.toml");
 
     fn use_row(f: &Fixture, sink: &RecSink, q: &mut QuestRuntime, row: i64) -> LootReply {
-        loot_cmd::run(&f.state, sink, q, LootCmd::Use { row, target: loot::actions::Target::None }, Utc::now())
+        loot_cmd::run(&f.state, sink, q, LootCmd::Use { row, target: loot::actions::Target::None }, loot_cmd::Origin::Sheet, Utc::now())
     }
 
     #[test]

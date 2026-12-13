@@ -113,9 +113,9 @@ A summon ignores `chance` and `min_gap_minutes`. It still respects each quest's 
 A cursed item is its own file with a `curse` list. Its upside is in `effects` and its downside is in `curse`. Its `looks_like` names the item it disguises itself as.
 
 - **Disguise.** Until revealed, the item shows as the item it `looks_like`: that name, tier and icon, but its own `flavor`, which is written to hint that something is off. Everywhere the app shows it (sheet, banners), it is the disguise. A disguised item doesn't stack with the real one. It is its own stack, which is a small tell.
-- **Reveal by use.** Using a disguised item runs `effects` and `curse` together and shows a crimson **CURSED** banner with the item's `curse_fallback`. On the sheet, a card shows the disguise struck through, then the true item and its curse. A `curse_revealed` event is recorded (`how = "used"`).
-- **Reveal by Identify.** A Scroll of Identify on a disguised item shows its true name and curse without using it (`how = "identified"`). It also shows the overlay CURSED banner. On a real item it says so: it's exactly what it looks like.
-- **Reveal by equip.** Equipping a cursed charm reveals it (`how = "equipped"`) and shows the overlay CURSED banner.
+- **Reveal by use.** Using a disguised item runs `effects` and `curse` together. On the sheet, a crimson card shows the disguise struck through, then the true item, its `curse_fallback` and its curse. Used from an overlay button (Reroll, or a tool on the quest pill), it shows a crimson **CURSED** banner with the `curse_fallback` instead. A `curse_revealed` event is recorded (`how = "used"`).
+- **Reveal by Identify.** A Scroll of Identify on a disguised item shows its true name and curse on a card, without using it (`how = "identified"`). On a real item it says so: it's exactly what it looks like.
+- **Reveal by equip.** Equipping a cursed charm reveals it on a card (`how = "equipped"`).
 - **Known for good.** Once a cursed item is revealed, its item id is known: every copy you hold or find later shows under its true name. It is remembered per item id, not per copy. A known cursed item is still usable. You just know what you're drinking.
 - **Sticky charms.** A cursed charm **can't be unequipped until its curse ends**. When it ends, that copy is clean for good and keeps its upside. The curse's length counts while the charm is worn, so a stuck charm always comes off in the end.
 - A curse never takes exp you already earned, and every lasting curse effect has a length.
@@ -187,7 +187,7 @@ The character sheet's **Inventory** tab shows, top to bottom:
 - **Charms**: the slots (equipped charms with **Unequip**, empty slots, locked slots with the level that opens them) and the bag of unequipped charms with **Equip** and **Combine**.
 - **Title**, with **Change**.
 
-Click any item's name to **Inspect** it: name, tier, category, flavor, and a plain list of what it does. A disguised cursed item inspects as its disguise. Identify and curse reveals show a card, not a line of text.
+Click any item's name to **Inspect** it: name, tier, category, flavor, and a plain list of what it does. A disguised cursed item inspects as its disguise. A known cursed item inspects in crimson, with its curse listed. Identify and curse reveals show a card, not a line of text.
 
 The Character tab shows the worn title and a short line of active effects. A refused action shows its reason in crimson next to the button.
 

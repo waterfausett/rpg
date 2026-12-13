@@ -403,7 +403,7 @@ h2::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg
 .mbox.cursed { border-color: rgba(255, 77, 94, .45); box-shadow: 0 24px 60px -20px #000, 0 0 26px -8px rgba(255, 77, 94, .6);
   background: radial-gradient(ellipse 90% 70% at 50% 0, rgba(255, 77, 94, .16), transparent 70%), #1d0a0b; }
 .rhead { margin: 0 0 14px; font: 500 26px/1.1 var(--display); color: var(--gold); }
-.rhead.curse { color: var(--crimson); }
+.rhead.curse, .ihead .psub.curse { color: var(--crimson); }
 .rname { margin: 0 0 8px; font: 500 22px/1.15 var(--display); color: var(--text); }
 .rhint, .rtext { margin: 0 0 16px; color: var(--dim); font-style: italic; line-height: 1.4; }
 .mbox .btn + .btn { margin-left: 8px; }

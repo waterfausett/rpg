@@ -6,6 +6,7 @@ use anyhow::{anyhow, Result};
 use chrono::{DateTime, FixedOffset, Utc};
 use rpg_core::config::Config;
 use rpg_core::engine::Outcome;
+use rpg_core::event::EventKind;
 use rpg_core::loot::actions::{self, Identified, Side, Target, UseCtx};
 use rpg_core::loot::{self, boxes, view, Category, ItemState};
 use rpg_core::quests::state::QuestView;
@@ -38,6 +39,14 @@ pub enum LootReply {
 /// name a cursed item's true id, which the browser must not see before it is known.
 pub(crate) const FAILED: &str = "Something went wrong. Details are in the log.";
 
+/// Where a command came from. A curse revealed from the sheet shows on the sheet's reveal
+/// card, so it gets no CURSED banner too; one revealed from an overlay button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Sheet,
+    Overlay,
+}
+
 /// What a command did: its reply, and what the runtime still has to carry out.
 #[derive(Default)]
 struct Done {
@@ -55,14 +64,14 @@ impl Done {
 
 /// Run `cmd`, then carry out what it leaves to the runtime. An error whose message is a
 /// refusal reason is `Refused`; any other is logged and answered with the generic [`FAILED`].
-pub(crate) fn run(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, cmd: LootCmd, now: DateTime<Utc>) -> LootReply {
+pub(crate) fn run(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, cmd: LootCmd, origin: Origin, now: DateTime<Utc>) -> LootReply {
     let rules = runtime::read(&state.rules);
     let ctx = runtime::use_ctx(quest, sink);
     let cfg = runtime::session_cfg(state, ctx.quests_on);
     let tz = runtime::local_offset(now);
     let reply = match runtime::store_call(state, || exec(state, &rules, &cfg, &ctx, cmd, now, tz)) {
         Ok(done) => {
-            after(state, sink, quest, done.outcome, done.quest, &done.side, now);
+            after(state, sink, quest, done.outcome, done.quest, &done.side, origin, now);
             // Inventory only reads; every other command may have changed the bag.
             if cmd != LootCmd::Inventory {
                 runtime::guarded(state, "inventory changed", || sink.inventory_changed());
@@ -196,12 +205,17 @@ fn after(
     outcome: Option<Outcome>,
     view: Option<QuestView>,
     side: &[Side],
+    origin: Origin,
     now: DateTime<Utc>,
 ) {
-    if let Some(out) = outcome {
+    if let Some(mut out) = outcome {
         let sources = out.drop_sources.clone();
         if !out.loot_events.is_empty() || !out.unlocks.is_empty() {
-            match out.loot_events.last().cloned() {
+            let last = out.loot_events.last().cloned();
+            if origin == Origin::Sheet {
+                out.loot_events.retain(|e| e.kind != EventKind::CurseRevealed);
+            }
+            match last {
                 Some(ev) => runtime::guarded(state, "presenting a loot command", || sink.present(vec![(ev, out)], false)),
                 None => log(&state.paths, "loot command unlocked with no loot event; not presented"),
             }
@@ -232,7 +246,7 @@ mod tests {
     const SHORTCUT: &str = include_str!("../../rpg-core/assets/items/shortcut_scroll.toml");
 
     fn go(f: &Fixture, sink: &RecSink, q: &mut QuestRuntime, cmd: LootCmd) -> LootReply {
-        run(&f.state, sink, q, cmd, Utc::now())
+        run(&f.state, sink, q, cmd, Origin::Sheet, Utc::now())
     }
 
     fn ok(r: LootReply) -> serde_json::Value {
@@ -424,6 +438,31 @@ mod tests {
         assert_eq!(v["curse"]["face"]["name"], "Jinxed Horn");
         assert!(!v["curse"]["face"]["curse"].as_array().unwrap().is_empty(), "{v}");
         assert!(!v["curse"]["text"].as_str().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sheet_reveal_has_its_card_not_a_banner() {
+        let f = quest_fixture();
+        add_item(&f, HORN);
+        add_item(&f, JINXED);
+        crate::runtime::tests::stored_commit(&f);
+        let sink = RecSink::default();
+        let row = f.state.store.insert_item("jinxed_horn", Utc::now()).unwrap();
+        ok(run(&f.state, &sink, &mut quiet(), use_cmd(row), Origin::Sheet, Utc::now()));
+        assert_eq!(sink.curse_banners.load(std::sync::atomic::Ordering::SeqCst), 0, "the sheet's card says it");
+        assert_eq!(f.state.store.events_of(&[rpg_core::event::EventKind::CurseRevealed], None).unwrap().len(), 1, "still recorded");
+    }
+
+    #[test]
+    fn overlay_reveal_gets_a_banner() {
+        let f = quest_fixture();
+        add_item(&f, HORN);
+        add_item(&f, JINXED);
+        crate::runtime::tests::stored_commit(&f);
+        let sink = RecSink::default();
+        let row = f.state.store.insert_item("jinxed_horn", Utc::now()).unwrap();
+        ok(run(&f.state, &sink, &mut quiet(), use_cmd(row), Origin::Overlay, Utc::now()));
+        assert_eq!(sink.curse_banners.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

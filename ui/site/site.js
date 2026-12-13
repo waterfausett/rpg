@@ -558,7 +558,9 @@
     const nodes = [];
     const head = el("div", "ihead");
     head.appendChild(faceEl(face, "iname big"));
-    head.appendChild(el("div", "psub", cap(face.tier) + " " + face.category));
+    // A known cursed item (its curse is listed) keeps the crimson look of its reveal.
+    const cursed = face.curse.length > 0;
+    head.appendChild(el("div", "psub" + (cursed ? " curse" : ""), (cursed ? "Cursed " + face.tier : cap(face.tier)) + " " + face.category));
     nodes.push(head);
     if (face.flavor) nodes.push(el("p", "iflavor", face.flavor));
     nodes.push(itemBody(face));
@@ -568,6 +570,7 @@
     nodes.push(done);
     openModal(face.name, ...nodes);
     $("mtitle").hidden = true;
+    $("mbox").classList.toggle("cursed", cursed);
   }
 
   function closeBtn(label, fn) {
