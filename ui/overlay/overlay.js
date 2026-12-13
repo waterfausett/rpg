@@ -392,7 +392,7 @@
       info.append(
         el("div", "cn", c.name),
         el("div", "cg", c.goal),
-        el("div", "cm", c.minutes + " min · " + num(c.reward) + " exp"),
+        el("div", "cm", c.minutes + " min · " + num(c.reward) + " exp" + dropText(c.drop_chance)),
         el("div", "ct", c.text),
       );
       const btn = el("button", "take", "Take it");
@@ -415,10 +415,17 @@
   const mult = (m) => "×" + round2(m);
   const num = (n) => Number(n).toLocaleString("en-US");
 
+  // " · may drop loot (60%)", or nothing when the quest can't drop any.
+  function dropText(chance) {
+    return chance > 0 ? " · may drop loot (" + Math.round(chance * 100) + "%)" : "";
+  }
+
   function stakesText(q) {
+    if (q.can_pass === false) return "No passing this one. Running out still counts." + dropText(q.drop_chance);
     const n = q.passes_left;
     const breaks = n > 1 ? n + " more passes breaks it" : "passing breaks it";
-    return "Chain " + mult(q.multiplier) + " → " + mult(q.next_multiplier) + " on success · " + breaks;
+    return "Chain " + mult(q.multiplier) + " → " + mult(q.next_multiplier) + " on success · " + breaks
+      + dropText(q.drop_chance);
   }
 
   // "<steps> · <b>15 min</b> · 400 exp × 1.5 = <b>600</b>", built without innerHTML.
@@ -480,6 +487,8 @@
         $("choices").textContent = "";
       }
       set("stakes", stakesText(q));
+      $("pass").hidden = q.can_pass === false;
+      $("acts").hidden = q.can_pass === false && offer.choice; // nothing left in it
       $("fuse").style.transform = "scaleX(1)";
       $("spark").style.left = "100%";
       $("spark").style.display = "";

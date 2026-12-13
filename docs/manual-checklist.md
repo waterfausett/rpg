@@ -70,6 +70,7 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 - [ ] The fuse along the bottom edge shrinks right to left over `offer_seconds` (set about 10 to check), with a flickering spark at the tip and smoke puffs.
 - [ ] Ignore: the fuse running out exits normally and counts as a pass.
 - [ ] Pass: normal exit, counts as a pass.
+- [ ] With a no_pass curse armed (Jinxed Horn) the offer has no Pass button and the stakes line reads "No passing this one. Running out still counts."; a quest with a drop chance adds " · may drop loot (N%)" to the stakes line and to each choice row.
 - [ ] Accept: the banner shrinks and fades toward the bottom-right, stays inside the window, and the quest starts.
 - [ ] Clicking the banner body does nothing (no title bar or border flashes on Windows, and the window you were in keeps focus), and hovering doesn't stop the fuse. Clicks on the transparent glow margin reach the window underneath, and the buttons are clickable.
 - [ ] An offer raised while an achievement banner shows comes next, ahead of other queued achievements.

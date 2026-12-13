@@ -80,6 +80,7 @@ struct ChoicePayload {
     minutes: u32,
     reward: u64,
     text: String,
+    drop_chance: f64,
 }
 
 /// What the offer banner shows beyond the common fields. The page runs the fuse.
@@ -97,6 +98,9 @@ struct QuestOfferPayload {
     /// Passes (or ignored offers) left before the chain breaks, counting this one.
     passes_left: u32,
     offer_seconds: u64,
+    /// False under a no_pass curse: the page hides Pass (running out still counts as one).
+    can_pass: bool,
+    drop_chance: f64,
 }
 
 #[derive(Deserialize)]
@@ -913,6 +917,8 @@ fn payload(id: u64, b: &Banner) -> BannerPayload {
             reward: o.reward,
             passes_left: o.max_passes.saturating_sub(o.passes),
             offer_seconds: o.offer_seconds,
+            can_pass: o.can_pass,
+            drop_chance: o.drop_chance,
         }),
         choices: b
             .choices
@@ -925,6 +931,7 @@ fn payload(id: u64, b: &Banner) -> BannerPayload {
                 minutes: o.minutes,
                 reward: o.reward,
                 text: o.fallback.clone(),
+                drop_chance: o.drop_chance,
             })
             .collect(),
     }
@@ -1127,7 +1134,7 @@ fallback = "LADDER"
             trigger: ev,
             binding: Default::default(),
             steps: vec![],
-            can_pass: true,
+            can_pass: false,
             drop_chance: 0.6,
             offer_seconds: 90,
         }
@@ -1147,6 +1154,7 @@ fallback = "LADDER"
         assert_eq!(v["choices"][1]["text"], "Go.");
         assert_eq!(v["choices"][1]["tier_label"], "Gold");
         assert_eq!((v["choices"][1]["minutes"].as_u64(), v["choices"][1]["reward"].as_u64()), (Some(15), Some(600)));
+        assert_eq!(v["choices"][1]["drop_chance"], 0.6);
     }
 
     #[test]
@@ -1162,7 +1170,8 @@ fallback = "LADDER"
             v["quest"],
             serde_json::json!({
                 "offer_id": 9, "tier_label": "Gold", "goal": "push → pr_opened", "minutes": 15, "xp": 400,
-                "multiplier": 1.5, "next_multiplier": 2.0, "reward": 600, "passes_left": 2, "offer_seconds": 90
+                "multiplier": 1.5, "next_multiplier": 2.0, "reward": 600, "passes_left": 2, "offer_seconds": 90,
+                "can_pass": false, "drop_chance": 0.6
             })
         );
         let mut p = Presenter::new();

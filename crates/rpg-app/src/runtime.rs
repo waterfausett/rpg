@@ -1208,6 +1208,8 @@ pub(crate) mod tests {
         pub(crate) blocked: bool,
         pub(crate) dnd: bool,
         pub(crate) offers: Mutex<Vec<(u64, String)>>,
+        /// `can_pass` of each offer, in the same order.
+        pub(crate) can_pass: Mutex<Vec<bool>>,
         pub(crate) choices: Mutex<Vec<(u64, Vec<String>)>>,
         pub(crate) updates: Mutex<Vec<QuestStatus>>,
         pub(crate) withdrawn: Mutex<Vec<u64>>,
@@ -1231,6 +1233,7 @@ pub(crate) mod tests {
             !self.blocked
         }
         fn quest_offer(&self, id: u64, offer: Offer) {
+            self.can_pass.lock().unwrap().push(offer.can_pass);
             self.offers.lock().unwrap().push((id, offer.quest_id));
         }
         fn quest_update(&self, view: QuestView) {
@@ -1467,6 +1470,20 @@ fallback = "Commit more."
         assert_ne!(*new_quest, old_quest);
         assert_eq!(q.pending.as_ref().map(|p| p.0), Some(*new));
         assert_eq!(passes(&f), 0, "a reroll is not a pass");
+    }
+
+    #[test]
+    fn jinxed_horn_offer_cannot_be_passed() {
+        let f = quest_fixture();
+        add_item(&f, JINXED);
+        let sink = RecSink::default();
+        let mut q = quiet();
+        f.state.store.mark_known("item", "jinxed_horn", Utc::now()).unwrap();
+        let row = f.state.store.insert_item("jinxed_horn", Utc::now()).unwrap();
+        stored_commit(&f);
+        let LootReply::Ok(_) = use_row(&f, &sink, &mut q, row) else { panic!("jinxed horn refused") };
+        assert_eq!(sink.offers().len(), 1);
+        assert_eq!(*sink.can_pass.lock().unwrap(), vec![false]);
     }
 
     #[test]

@@ -135,6 +135,8 @@ body { user-select: none; -webkit-user-select: none; }
                -webkit-box-orient: vertical; overflow: hidden; }
 .ach-b .desc:empty, .ach-b .rew:empty { display: none; }
 .ach-b .rew { margin-top: 10px; font-family: system-ui, sans-serif; font-size: 13px; color: var(--tier); }
+/* A no_pass curse hides Pass (and the empty button row on a choice). */
+.ach-b .acts[hidden], .ach-b .acts button[hidden] { display: none !important; }
 /* The quest-only parts stay hidden on every other banner. */
 .ach-b .goal, .ach-b .acts, .ach-b .stakes, .ach-b .fuse, .ach-b .spark, .ach-b .choices { display: none; }
 
