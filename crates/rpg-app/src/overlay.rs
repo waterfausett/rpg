@@ -2,12 +2,14 @@
 //! the quest timer pill in the same corner, and a top-center window for the Gold Banner.
 //! Drives the `Presenter` and resolves banner flavor text lazily.
 use crate::presenter::{Banner, BannerKind, Presenter, Toast};
+use crate::loot_cmd::LootReply;
 use crate::runtime::{local_offset, log, panic_message, AppState, OutcomeSink, Runtime};
 use crate::tray::Toggles;
 use crate::{platform, sound};
 use rpg_core::engine::{Outcome, Unlock};
 use rpg_core::event::Event;
 use rpg_core::flavor;
+use rpg_core::loot::view::{self as loot_view, Tool, TOOL_EFFECTS};
 use rpg_core::paths::Paths;
 use rpg_core::quests::state::{Offer, QuestStatus, QuestView};
 use rpg_core::rules::{Announce, Tier};
@@ -101,6 +103,13 @@ struct QuestOfferPayload {
     /// False under a no_pass curse: the page hides Pass (running out still counts as one).
     can_pass: bool,
     drop_chance: f64,
+    /// The shown name of a Reroll item in the bag (the page offers a Reroll button), else `None`.
+    reroll: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ToolUsePayload {
+    effect: String,
 }
 
 #[derive(Deserialize)]
@@ -137,7 +146,20 @@ struct QuestPayload {
     steps: Vec<StepPayload>,
     reward: u64,
     multiplier: f64,
+    /// The open card's tool buttons (Hourglass, Shortcut, Ward), in `TOOL_EFFECTS` order.
+    tools: Vec<ToolPayload>,
 }
+
+/// One tool button on the pill card.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+struct ToolPayload {
+    effect: &'static str,
+    name: String,
+    count: u32,
+}
+
+/// The effects the pill card has buttons for (a reroll goes on the offer banner instead).
+const PILL_TOOLS: [&str; 3] = ["quest_time", "shortcut", "chain_ward"];
 
 #[derive(Serialize, Clone)]
 struct StepPayload {
@@ -373,6 +395,30 @@ impl OverlaySink {
             }
         });
 
+        // A tool button (the offer's Reroll or the pill card's). Used off the UI thread: it
+        // waits on the inbox thread, which then sends the new offer, pill or curse banner.
+        let i = inner.clone();
+        app.listen_any("quest-tool", move |e| {
+            let Ok(p) = serde_json::from_str::<ToolUsePayload>(e.payload()) else { return };
+            let Some(effect) = TOOL_EFFECTS.into_iter().find(|t| *t == p.effect) else { return };
+            let Some(rt) = runtime(&i) else { return };
+            let inner = i.clone();
+            let spawned = std::thread::Builder::new().name("rpg-tool".into()).spawn(move || {
+                match rt.use_tool(effect) {
+                    LootReply::Refused(t) | LootReply::Failed(t) => {
+                        // The page disabled the button: send the pill again to bring it back.
+                        refresh_pill_tools(&inner, true);
+                        inner.flow().presenter.notice(false, "Couldn't use it", &t);
+                        pump(&inner);
+                    }
+                    LootReply::Ok(_) => {}
+                }
+            });
+            if let Err(e) = spawned {
+                log(&i.state.paths, &format!("tool thread failed: {e}"));
+            }
+        });
+
         // The pill page reports the pill's size when it settles, and ahead of a change that grows
         // it; `null` once it is gone. The pill window follows it; the exp toasts stack above it.
         let i = inner.clone();
@@ -524,12 +570,17 @@ impl OutcomeSink for OverlaySink {
     /// Show the timer pill (any status). Not held by Do not disturb: it only drops toasts.
     fn quest_update(&self, view: QuestView) {
         log(&self.0.state.paths, &format!("quest {} is {:?}", view.quest_id, view.status));
-        let q = quest_payload(&view);
+        let q = quest_payload(&view, &current_tools(&self.0.state));
         let mut f = self.0.flow();
         f.quest = Some(q.clone());
         if f.pill_ready {
             emit_quest(&self.0, q);
         }
+    }
+
+    /// The bag changed: refresh a live pill's tool buttons.
+    fn inventory_changed(&self) {
+        refresh_pill_tools(&self.0, false);
     }
 
     /// The runtime no longer wants an answer: unqueue or hide it, without calling back.
@@ -706,7 +757,43 @@ fn is_live(status: &str) -> bool {
     matches!(status, "active" | "checking")
 }
 
-fn quest_payload(v: &QuestView) -> QuestPayload {
+/// The bag's tools now (see `view::tools`); none, logged, if the store can't be read.
+/// Takes the rules and store locks: never call it with the flow lock held.
+fn current_tools(state: &AppState) -> Vec<Tool> {
+    let rules = state.rules.read().unwrap_or_else(|p| p.into_inner());
+    loot_view::tools(&state.store, &rules).unwrap_or_else(|e| {
+        log(&state.paths, &format!("listing tools failed: {e:#}"));
+        Vec::new()
+    })
+}
+
+/// Recompute the bag's tools and, while the pill is live, store them on it and send it to the
+/// page: only when they changed, unless `force`.
+fn refresh_pill_tools(inner: &Inner, force: bool) {
+    let tools = pill_tools(&current_tools(&inner.state));
+    let mut f = inner.flow();
+    let ready = f.pill_ready;
+    let Some(q) = f.quest.as_mut().filter(|q| is_live(q.status)) else { return };
+    if q.tools == tools && !force {
+        return;
+    }
+    q.tools = tools;
+    let q = q.clone();
+    if ready {
+        emit_quest(inner, q);
+    }
+}
+
+/// The tools the pill card shows.
+fn pill_tools(tools: &[Tool]) -> Vec<ToolPayload> {
+    tools
+        .iter()
+        .filter(|t| PILL_TOOLS.contains(&t.effect))
+        .map(|t| ToolPayload { effect: t.effect, name: t.name.clone(), count: t.count })
+        .collect()
+}
+
+fn quest_payload(v: &QuestView, tools: &[Tool]) -> QuestPayload {
     QuestPayload {
         row_id: v.row_id,
         status: match v.status {
@@ -722,6 +809,7 @@ fn quest_payload(v: &QuestView) -> QuestPayload {
         steps: v.steps.iter().map(|s| StepPayload { label: s.label.clone(), have: s.have, need: s.need }).collect(),
         reward: v.reward,
         multiplier: v.multiplier,
+        tools: pill_tools(tools),
     }
 }
 
@@ -811,6 +899,8 @@ fn show_banner(inner: &Arc<Inner>, id: u64, mut b: Banner) {
     let offer_id = b.offer.as_ref().map(|(oid, _)| *oid);
     // The offer's own window: `offer_seconds` plus its `offer_time` charms, fixed when it was made.
     let offer_seconds = b.offer.as_ref().map_or(0, |(_, o)| o.offer_seconds);
+    // For an offer's Reroll button; read here, before the flow lock.
+    let tools = if b.kind == BannerKind::QuestOffer { current_tools(&inner.state) } else { Vec::new() };
     {
         let mut f = inner.flow();
         if f.current_id() != Some(id) {
@@ -836,7 +926,7 @@ fn show_banner(inner: &Arc<Inner>, id: u64, mut b: Banner) {
         let paths = inner.state.paths.clone();
         sound::play(&b.sound_key, &sound_cfg, &paths.sounds(), muted, move |msg| log(&paths, &msg));
         let _ = win.show();
-        if let Err(e) = inner.app.emit_to(BANNER, "banner", payload(id, &b)) {
+        if let Err(e) = inner.app.emit_to(BANNER, "banner", payload(id, &b, &tools)) {
             log(&inner.state.paths, &format!("emitting banner failed: {e}"));
         }
         f.banner_hovered = false;
@@ -892,7 +982,12 @@ fn pass_clicks_outside_banner(inner: &Arc<Inner>, id: u64) {
     }
 }
 
-fn payload(id: u64, b: &Banner) -> BannerPayload {
+/// Banner `id`'s page payload. `tools` are the bag's (only an offer looks at them: its Reroll).
+fn payload(id: u64, b: &Banner, tools: &[Tool]) -> BannerPayload {
+    let reroll = match b.kind {
+        BannerKind::QuestOffer => tools.iter().find(|t| t.effect == "reroll").map(|t| t.name.clone()),
+        _ => None,
+    };
     BannerPayload {
         id,
         kind: match b.kind {
@@ -923,6 +1018,7 @@ fn payload(id: u64, b: &Banner) -> BannerPayload {
             offer_seconds: o.offer_seconds,
             can_pass: o.can_pass,
             drop_chance: o.drop_chance,
+            reroll: reroll.clone(),
         }),
         choices: b
             .choices
@@ -1149,7 +1245,7 @@ fallback = "LADDER"
         let mut p = Presenter::new();
         p.choice(7, vec![test_offer("a", "A"), test_offer("b", "B"), test_offer("c", "C")]);
         let b = p.next_banner().unwrap();
-        let v = serde_json::to_value(payload(3, &b)).unwrap();
+        let v = serde_json::to_value(payload(3, &b, &[])).unwrap();
         assert_eq!(v["kind"], "quest_choice");
         assert_eq!(v["quest"]["offer_id"], 7);
         let ids: Vec<_> = v["choices"].as_array().unwrap().iter().map(|c| c["quest_id"].as_str().unwrap()).collect();
@@ -1167,7 +1263,7 @@ fallback = "LADDER"
         let mut p = Presenter::new();
         p.offer(9, offer);
         let b = p.next_banner().unwrap();
-        let v = serde_json::to_value(payload(3, &b)).unwrap();
+        let v = serde_json::to_value(payload(3, &b, &[])).unwrap();
         assert_eq!(v["kind"], "quest_offer");
         assert_eq!(v["tier"], "Gold");
         assert_eq!(
@@ -1175,12 +1271,12 @@ fallback = "LADDER"
             serde_json::json!({
                 "offer_id": 9, "tier_label": "Gold", "goal": "push → pr_opened", "minutes": 15, "xp": 400,
                 "multiplier": 1.5, "next_multiplier": 2.0, "reward": 600, "passes_left": 2, "offer_seconds": 90,
-                "can_pass": false, "drop_chance": 0.6
+                "can_pass": false, "drop_chance": 0.6, "reroll": null
             })
         );
         let mut p = Presenter::new();
         p.notice(false, "x", "y");
-        let v = serde_json::to_value(payload(4, &p.next_banner().unwrap())).unwrap();
+        let v = serde_json::to_value(payload(4, &p.next_banner().unwrap(), &[])).unwrap();
         assert!(v["quest"].is_null(), "other banners carry no quest");
         assert!(v["choices"].as_array().unwrap().is_empty());
     }
@@ -1258,12 +1354,12 @@ fallback = "LADDER"
             status: QuestStatus::Checking,
             has_github_step: true,
         };
-        let v = serde_json::to_value(quest_payload(&view)).unwrap();
+        let v = serde_json::to_value(quest_payload(&view, &[])).unwrap();
         assert_eq!(
             v,
             serde_json::json!({
                 "row_id": 7, "status": "checking", "name": "Ship It", "tier_label": "Platinum",
-                "deadline_ms": 1_800_000_000_123_i64, "reward": 1200, "multiplier": 1.5,
+                "deadline_ms": 1_800_000_000_123_i64, "reward": 1200, "multiplier": 1.5, "tools": [],
                 "steps": [{ "label": "Push", "have": 1, "need": 1 }, { "label": "Open a PR", "have": 0, "need": 1 }]
             })
         );
@@ -1273,8 +1369,56 @@ fallback = "LADDER"
             (QuestStatus::Failed, "failed"),
             (QuestStatus::Cancelled, "cancelled"),
         ] {
-            assert_eq!(quest_payload(&QuestView { status: s, ..view.clone() }).status, want);
+            assert_eq!(quest_payload(&QuestView { status: s, ..view.clone() }, &[]).status, want);
         }
+    }
+
+    fn tool(effect: &'static str, name: &str, count: u32) -> Tool {
+        Tool { effect, name: name.into(), count }
+    }
+
+    #[test]
+    fn quest_payload_carries_tools() {
+        use rpg_core::quests::state::{QuestStatus, StepView};
+        let view = QuestView {
+            row_id: 1,
+            quest_id: "q".into(),
+            name: "Q".into(),
+            tier: Tier::Bronze,
+            deadline: chrono::DateTime::from_timestamp_millis(0).unwrap(),
+            steps: vec![StepView { label: "Push".into(), have: 0, need: 1 }],
+            reward: 10,
+            multiplier: 1.0,
+            status: QuestStatus::Active,
+            has_github_step: false,
+        };
+        let tools = [tool("reroll", "Reroll Die", 1), tool("quest_time", "Hourglass", 2), tool("chain_ward", "Ward of the Chain", 1)];
+        let v = serde_json::to_value(quest_payload(&view, &tools)).unwrap();
+        assert_eq!(
+            v["tools"],
+            serde_json::json!([
+                { "effect": "quest_time", "name": "Hourglass", "count": 2 },
+                { "effect": "chain_ward", "name": "Ward of the Chain", "count": 1 }
+            ]),
+            "the pill has no use for a reroll"
+        );
+    }
+
+    #[test]
+    fn offer_payload_carries_reroll() {
+        let tools = [tool("reroll", "Reroll Die", 2), tool("quest_time", "Hourglass", 1)];
+        let mut p = Presenter::new();
+        p.offer(9, test_offer("ship_it", "Ship It"));
+        let v = serde_json::to_value(payload(3, &p.next_banner().unwrap(), &tools)).unwrap();
+        assert_eq!(v["quest"]["reroll"], "Reroll Die");
+        let mut p = Presenter::new();
+        p.offer(9, test_offer("ship_it", "Ship It"));
+        let v = serde_json::to_value(payload(3, &p.next_banner().unwrap(), &tools[1..])).unwrap();
+        assert!(v["quest"]["reroll"].is_null(), "no die, no button");
+        let mut p = Presenter::new();
+        p.choice(7, vec![test_offer("a", "A"), test_offer("b", "B")]);
+        let v = serde_json::to_value(payload(3, &p.next_banner().unwrap(), &tools)).unwrap();
+        assert!(v["quest"]["reroll"].is_null(), "a choice has no reroll");
     }
 
     #[test]

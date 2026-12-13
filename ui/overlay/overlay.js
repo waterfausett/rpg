@@ -208,7 +208,9 @@
     const foot = document.createElement("div");
     foot.className = "foot";
     foot.append(span("rw"), span("ch"));
-    inner.append(document.createElement("ul"), meter, foot);
+    const tools = document.createElement("div");
+    tools.className = "tools";
+    inner.append(document.createElement("ul"), meter, foot, tools);
     more.appendChild(inner);
     el.append(bar, more);
     el.addEventListener("click", () => { if (pill && pill.el === el && !pill.ending) setOpen(!pill.open); });
@@ -249,6 +251,24 @@
     });
     el.querySelector(".rw").textContent = num(q.reward) + " exp";
     el.querySelector(".ch").textContent = "chain " + mult(q.multiplier) + " at stake";
+    fillTools(el.querySelector(".tools"), q.status === "active" ? q.tools || [] : []);
+  }
+
+  // One button per tool in the bag: "Hourglass ×2". Inside `.more`, so `targetSize` counts it.
+  function fillTools(row, tools) {
+    row.textContent = "";
+    tools.forEach((t) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = t.count > 1 ? t.name + " ×" + t.count : t.name;
+      b.addEventListener("click", (e) => {
+        e.stopPropagation(); // the card toggles on a click
+        if (b.disabled) return;
+        b.disabled = true;
+        ev.emit("quest-tool", { effect: t.effect });
+      });
+      row.appendChild(b);
+    });
   }
 
   // Completed / failed: hold the final look, then fade and go. Cancelled: just fade.
@@ -403,6 +423,13 @@
     });
   }
 
+  // Reroll: the app swaps this offer for another (withdrawing this banner) or says why not.
+  function reroll() {
+    if (!offer || offer.choice || offer.answered || current !== offer.id || $("reroll").disabled) return;
+    $("reroll").disabled = true;
+    ev.emit("quest-tool", { effect: "reroll" });
+  }
+
   // Accept / Pass / the fuse burned out (accept = false).
   function answer(accept) {
     if (!offer || offer.answered || current !== offer.id) return;
@@ -488,6 +515,9 @@
       }
       set("stakes", stakesText(q));
       $("pass").hidden = q.can_pass === false;
+      $("reroll").hidden = !q.reroll || offer.choice;
+      $("reroll").disabled = false;
+      $("reroll").title = q.reroll || "";
       $("acts").hidden = q.can_pass === false && offer.choice; // nothing left in it
       $("fuse").style.transform = "scaleX(1)";
       $("spark").style.left = "100%";
@@ -543,6 +573,7 @@
       banner.addEventListener("click", () => { if (!offer) dismiss(current); });
       $("accept").addEventListener("click", (e) => { e.stopPropagation(); answer(true); });
       $("pass").addEventListener("click", (e) => { e.stopPropagation(); answer(false); });
+      $("reroll").addEventListener("click", (e) => { e.stopPropagation(); reroll(); });
       // Hovering holds the banner so it can be read; leaving starts a short grace.
       // Not for offers: the fuse decides.
       const hover = (hovering) => {

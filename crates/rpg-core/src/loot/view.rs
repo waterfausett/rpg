@@ -151,6 +151,58 @@ pub fn inventory(store: &Store, rules: &Rules, cfg: &Config, ctx: &UseCtx, now: 
     })
 }
 
+/// The effects the overlay offers a one-click Use for, in the order it lists them.
+pub const TOOL_EFFECTS: [&str; 4] = ["reroll", "quest_time", "shortcut", "chain_ward"];
+
+/// Bag consumables that do one of [`TOOL_EFFECTS`], as the overlay shows them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Tool {
+    pub effect: &'static str,
+    /// The shown name of the oldest copy.
+    pub name: String,
+    pub count: u32,
+}
+
+/// Whether `def` does `effect` (one of [`TOOL_EFFECTS`]); an Hourglass only with time to give.
+fn does_tool(def: &ItemDef, effect: &str) -> bool {
+    def.effects.iter().any(|e| match e {
+        Effect::QuestTime { minutes } => effect == "quest_time" && *minutes > 0,
+        other => other.type_name() == effect,
+    })
+}
+
+/// The bag's tools, in [`TOOL_EFFECTS`] order, each as its shown face so an unknown curse
+/// stays disguised. Reads only.
+pub fn tools(store: &Store, rules: &Rules) -> Result<Vec<Tool>> {
+    let shown = shown_consumables(store, rules)?;
+    let mut out = Vec::new();
+    for effect in TOOL_EFFECTS {
+        let mut matching = shown.iter().filter(|(_, d)| does_tool(d, effect));
+        if let Some((_, first)) = matching.next() {
+            out.push(Tool { effect, name: first.name.clone(), count: 1 + matching.count() as u32 });
+        }
+    }
+    Ok(out)
+}
+
+/// The oldest bag row whose shown face does `effect`: what a tool button uses. Reads only.
+pub fn tool_row(store: &Store, rules: &Rules, effect: &str) -> Result<Option<i64>> {
+    Ok(shown_consumables(store, rules)?.into_iter().find(|(_, d)| does_tool(d, effect)).map(|(row, _)| row))
+}
+
+/// Bag consumables by row id, lowest first, each with the definition it shows as.
+fn shown_consumables<'a>(store: &Store, rules: &'a Rules) -> Result<Vec<(i64, &'a ItemDef)>> {
+    let mut bag = store.items_in(ItemState::Bag)?;
+    bag.sort_by_key(|r| r.id);
+    let mut out = Vec::with_capacity(bag.len());
+    for r in &bag {
+        if let Some(def) = shown_as(store, &rules.items, &r.item_id)?.filter(|d| d.category == Category::Consumable) {
+            out.push((r.id, def));
+        }
+    }
+    Ok(out)
+}
+
 /// Charm slots there can be at most (`slots_for_level` caps at this).
 const MAX_SLOTS: u32 = 5;
 const UNKNOWN_NAME: &str = "Unknown relic";
@@ -650,5 +702,37 @@ mod tests {
         assert_eq!(format!("{:?}", store.effects_with(&all).unwrap()), before, "the effects table is unchanged");
         let got: Vec<(&str, bool)> = v.active.iter().map(|e| (e.summary.as_str(), e.queued)).collect();
         assert_eq!(got, [("×2 exp (queued)", true)], "the expired one is left out");
+    }
+
+    const SAND: &str = include_str!("../../assets/items/sand_in_the_glass.toml");
+    const REROLL: &str = include_str!("../../assets/items/reroll_die.toml");
+
+    fn tool_list(store: &Store, rules: &Rules) -> Vec<(&'static str, String, u32)> {
+        tools(store, rules).unwrap().into_iter().map(|t| (t.effect, t.name, t.count)).collect()
+    }
+
+    #[test]
+    fn tools_use_the_shown_face() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = rules_with(&[HOURGLASS, SAND]);
+        bag(&store, "sand_in_the_glass");
+        assert_eq!(tool_list(&store, &rules), [("quest_time", "Hourglass".to_string(), 1)]);
+        let json = serde_json::to_string(&tools(&store, &rules).unwrap()).unwrap();
+        assert!(!json.contains("Sand") && !json.contains("sand_in"), "{json}");
+    }
+
+    #[test]
+    fn tools_count_and_order() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = rules_with(&[HOURGLASS, REROLL, TONIC]);
+        bag(&store, "hourglass");
+        bag(&store, "tonic_of_focus");
+        bag(&store, "hourglass");
+        bag(&store, "reroll_die");
+        assert_eq!(
+            tool_list(&store, &rules),
+            [("reroll", "Reroll Die".to_string(), 1), ("quest_time", "Hourglass".to_string(), 2)]
+        );
+        assert_eq!(TOOL_EFFECTS, ["reroll", "quest_time", "shortcut", "chain_ward"]);
     }
 }

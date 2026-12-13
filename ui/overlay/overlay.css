@@ -54,6 +54,13 @@ body { user-select: none; -webkit-user-select: none; }
 .qp .meter { height: 3px; background: #3a1418; border-radius: 2px; }
 .qp .meter i { display: block; height: 100%; background: linear-gradient(90deg, var(--q2), var(--q)); border-radius: 2px; }
 .qp .foot { font-size: 11px; color: #ffb3ab; margin: 6px 0 10px; display: flex; justify-content: space-between; gap: 8px; }
+/* The open card's tool buttons (Hourglass, Shortcut, Ward), while the quest is active. */
+.qp .tools { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 10px; }
+.qp .tools:empty { display: none; }
+.qp .tools button { padding: 3px 9px; border-radius: 6px; border: 1px solid var(--q2); background: transparent; color: var(--q2);
+  font: 600 11px system-ui, sans-serif; cursor: pointer; }
+.qp .tools button:hover:not(:disabled) { background: color-mix(in srgb, var(--q2) 18%, transparent); }
+.qp .tools button:disabled { opacity: .5; cursor: default; }
 /* The last 2 minutes. */
 .qp.hurry { animation: qp-hurry 1s ease-in-out infinite; }
 .qp:is(.won, .lost) { cursor: default; }
@@ -165,12 +172,16 @@ body { user-select: none; -webkit-user-select: none; }
 .ach-b.quest-b .acc:hover { filter: brightness(1.15); }
 .ach-b.quest-b .pas { background: transparent; border-color: #ffe9e655; color: #ffe9e6aa; }
 .ach-b.quest-b .pas:hover { border-color: #ffe9e6aa; color: #ffe9e6; }
+/* Holding a Reroll item: swap this offer for another. */
+.ach-b.quest-b .rer { background: transparent; border-color: var(--q2); color: var(--q2); }
+.ach-b.quest-b .rer:hover:not(:disabled) { background: color-mix(in srgb, var(--q2) 18%, transparent); }
+.ach-b.quest-b .rer:disabled { opacity: .5; cursor: default; }
 .ach-b.quest-b .stakes { display: block; margin-top: 6px; font: 12px system-ui, sans-serif; color: #ffb3ab; }
 /* Quest choice (Crossroads Horn): rows replace the goal line and Accept; each row wears its own tier color. */
 .ach-b.choice-b { padding-top: 10px; padding-bottom: 12px; }
 .ach-b.choice-b .name { font-size: 20px; margin: 2px 0; }
 .ach-b.choice-b .desc { -webkit-line-clamp: 1; }
-.ach-b.choice-b .goal, .ach-b.choice-b .acc { display: none; }
+.ach-b.choice-b .goal, .ach-b.choice-b .acc, .ach-b.choice-b .rer { display: none; }
 .ach-b.choice-b .acts { margin-top: 6px; }
 .ach-b.choice-b .acts button { padding: 4px 14px; }
 .ach-b.choice-b .stakes { margin-top: 4px; }

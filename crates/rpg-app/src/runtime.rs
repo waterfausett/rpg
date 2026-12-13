@@ -86,6 +86,8 @@ pub trait OutcomeSink: Send + Sync {
     fn dnd(&self) -> bool {
         false
     }
+    /// A loot command changed the bag: refresh what shows it (the pill's tools).
+    fn inventory_changed(&self) {}
 }
 
 /// Append one line to `<data>/rpg.log`. Never fails.
@@ -240,6 +242,9 @@ enum Msg {
     ReconcileSlots,
     /// A character sheet loot command, answered on the oneshot.
     Loot(LootCmd, oneshot::Sender<LootReply>),
+    /// An overlay tool button: use the oldest bag row doing this effect (one of
+    /// `view::TOOL_EFFECTS`), answered on the oneshot.
+    UseTool(&'static str, oneshot::Sender<LootReply>),
 }
 
 /// How long `Runtime::loot` waits for the inbox thread.
@@ -297,6 +302,27 @@ impl Runtime {
         match tokio::time::timeout(LOOT_TIMEOUT, rx).await {
             Ok(Ok(reply)) => reply,
             _ => LootReply::Failed(BUSY.into()),
+        }
+    }
+
+    /// Use the oldest bag item doing `effect` (one of `view::TOOL_EFFECTS`) and wait for the
+    /// reply, blocking this thread: `Failed` if it takes longer than 5 seconds or the thread is
+    /// gone. Call it off the UI thread.
+    pub fn use_tool(&self, effect: &'static str) -> LootReply {
+        let (tx, mut rx) = oneshot::channel();
+        if self.tx.send(Msg::UseTool(effect, tx)).is_err() {
+            return LootReply::Failed(BUSY.into());
+        }
+        let deadline = std::time::Instant::now() + LOOT_TIMEOUT;
+        loop {
+            match rx.try_recv() {
+                Ok(reply) => return reply,
+                Err(oneshot::error::TryRecvError::Closed) => return LootReply::Failed(BUSY.into()),
+                Err(oneshot::error::TryRecvError::Empty) if std::time::Instant::now() >= deadline => {
+                    return LootReply::Failed(BUSY.into())
+                }
+                Err(oneshot::error::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(10)),
+            }
         }
     }
 
@@ -736,8 +762,27 @@ fn handle(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, ms
             let r = loot_cmd::run(state, sink, quest, cmd, now);
             let _ = reply.send(r);
         }
+        Msg::UseTool(effect, reply) => {
+            if reply.is_closed() {
+                log(&state.paths, &format!("tool {effect} skipped: its request timed out"));
+                return;
+            }
+            let rules = read(&state.rules);
+            let r = match store_call(state, || loot::view::tool_row(&state.store, &rules, effect)) {
+                Ok(Some(row)) => loot_cmd::run(state, sink, quest, LootCmd::Use { row, target: loot::actions::Target::None }, now),
+                Ok(None) => LootReply::Refused(NO_TOOL.into()),
+                Err(e) => {
+                    log(&state.paths, &format!("finding a {effect} tool failed: {e:#}"));
+                    LootReply::Failed(loot_cmd::FAILED.into())
+                }
+            };
+            let _ = reply.send(r);
+        }
     }
 }
+
+/// The reply to a tool button when the bag has none left.
+const NO_TOOL: &str = "You don't have one.";
 
 /// Take the pending offer if it is `id`.
 fn take_pending(quest: &mut QuestRuntime, id: u64) -> Option<Offer> {
@@ -1216,8 +1261,13 @@ pub(crate) mod tests {
         pub(crate) presented: Mutex<Vec<(usize, bool)>>,
         /// The rule keys of every presented unlock.
         pub(crate) unlocked: Mutex<Vec<String>>,
+        /// How many times the bag changed (`inventory_changed`).
+        pub(crate) inv_changed: AtomicUsize,
     }
     impl OutcomeSink for RecSink {
+        fn inventory_changed(&self) {
+            self.inv_changed.fetch_add(1, SeqCst);
+        }
         fn present(&self, batch: Vec<(Event, Outcome)>, away: bool) {
             self.presented.lock().unwrap().push((batch.len(), away));
             let keys = batch.iter().flat_map(|(_, o)| o.unlocks.iter().map(|u| u.rule_id.clone()));
@@ -1512,6 +1562,72 @@ fallback = "Commit more."
         q.pending = None;
         try_forced_summon(&f.state, &sink, &mut q, late);
         assert_eq!(sink.offers().len(), 2, "fires only once");
+    }
+
+    const WARD: &str = include_str!("../../rpg-core/assets/items/ward_of_the_chain.toml");
+
+    /// Send `Msg::UseTool(effect)` through `handle` and take its reply.
+    fn use_tool_msg(f: &Fixture, sink: &RecSink, q: &mut QuestRuntime, effect: &'static str) -> LootReply {
+        let (tx, mut rx) = oneshot::channel();
+        handle(&f.state, sink, q, Msg::UseTool(effect, tx), Utc::now());
+        rx.try_recv().expect("a reply")
+    }
+
+    fn in_bag(f: &Fixture, row: i64) -> bool {
+        f.state.store.item_row(row).unwrap().unwrap().state == loot::ItemState::Bag
+    }
+
+    #[test]
+    fn use_tool_uses_the_oldest_matching_row() {
+        let f = quest_fixture();
+        add_item(&f, WARD);
+        let sink = RecSink::default();
+        let mut q = quiet();
+        let first = f.state.store.insert_item("ward_of_the_chain", Utc::now()).unwrap();
+        let second = f.state.store.insert_item("ward_of_the_chain", Utc::now()).unwrap();
+        let r = use_tool_msg(&f, &sink, &mut q, "chain_ward");
+        assert!(matches!(r, LootReply::Ok(_)), "{r:?}");
+        assert!(!in_bag(&f, first), "the oldest was used");
+        assert!(in_bag(&f, second));
+    }
+
+    #[test]
+    fn reroll_tool_without_offer_is_refused_and_keeps_item() {
+        let f = quest_fixture();
+        add_item(&f, REROLL);
+        let sink = RecSink::default();
+        let mut q = quiet();
+        let row = f.state.store.insert_item("reroll_die", Utc::now()).unwrap();
+        assert!(matches!(use_tool_msg(&f, &sink, &mut q, "reroll"), LootReply::Refused(_)));
+        assert!(in_bag(&f, row));
+    }
+
+    #[test]
+    fn use_tool_without_item_is_refused() {
+        let f = quest_fixture();
+        add_item(&f, WARD);
+        let r = use_tool_msg(&f, &RecSink::default(), &mut quiet(), "chain_ward");
+        assert_eq!(r, LootReply::Refused("You don't have one.".into()));
+    }
+
+    #[test]
+    fn timed_out_tool_is_skipped() {
+        let f = quest_fixture();
+        add_item(&f, WARD);
+        let row = f.state.store.insert_item("ward_of_the_chain", Utc::now()).unwrap();
+        let (tx, rx) = oneshot::channel();
+        drop(rx);
+        handle(&f.state, &RecSink::default(), &mut quiet(), Msg::UseTool("chain_ward", tx), Utc::now());
+        assert!(in_bag(&f, row), "nothing used");
+    }
+
+    #[test]
+    fn use_tool_fails_when_runtime_gone() {
+        let (tx, rx) = mpsc::channel();
+        let (poll_wake, _poll_rx) = mpsc::channel();
+        drop(rx);
+        let rt = Runtime { tx, poll_wake };
+        assert_eq!(rt.use_tool("reroll"), LootReply::Failed(BUSY.into()));
     }
 
     #[test]

@@ -63,6 +63,10 @@ pub(crate) fn run(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRun
     let reply = match runtime::store_call(state, || exec(state, &rules, &cfg, &ctx, cmd, now, tz)) {
         Ok(done) => {
             after(state, sink, quest, done.outcome, done.quest, &done.side, now);
+            // Inventory only reads; every other command may have changed the bag.
+            if cmd != LootCmd::Inventory {
+                runtime::guarded(state, "inventory changed", || sink.inventory_changed());
+            }
             LootReply::Ok(done.reply)
         }
         Err(e) => {
@@ -325,6 +329,19 @@ mod tests {
         // Nothing left: Open all opens nothing.
         let v = ok(go(&f, &sink, &mut quiet(), LootCmd::OpenAll));
         assert_eq!(v["opened"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn loot_command_refreshes_tools() {
+        let f = fixture(Rules::default(), None);
+        add_item(&f, HOURGLASS);
+        let sink = RecSink::default();
+        let row = f.state.store.insert_item("hourglass", Utc::now()).unwrap();
+        assert!(matches!(go(&f, &sink, &mut quiet(), use_cmd(row)), LootReply::Refused(_)));
+        assert_eq!(sink.inv_changed.load(std::sync::atomic::Ordering::SeqCst), 0, "a refused use changes nothing");
+        let id = f.state.store.insert_box(Tier::Bronze, "achievement", "x", Utc::now()).unwrap();
+        ok(go(&f, &sink, &mut quiet(), LootCmd::OpenBox(id)));
+        assert_eq!(sink.inv_changed.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
