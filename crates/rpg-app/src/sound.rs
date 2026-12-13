@@ -5,13 +5,14 @@ use std::path::{Path, PathBuf};
 
 const ACHIEVEMENTS: &str = "achievements";
 const LEVELS: &str = "levels";
+const LOOT: &str = "loot";
 
 /// Pick the sound for `key` among `files` (every file under `root`, the `sounds/` folder).
 ///
 /// Achievements look, most specific first, at: a `by_rule` pin, a random file in
 /// `achievements/<rule_id>/`, a `by_tier` pin, `achievements/<tier>/`, the `achievement`
 /// pin, then a random file from `achievements/` plus the root. Level-ups use `level_up`,
-/// then `levels/` plus the root. Summary banners use the achievement pin and pool. A pin
+/// then `levels/` plus the root; box drops use `loot`, then `loot/` plus the root. Summary banners use the achievement pin and pool. A pin
 /// is found in its own folder, then the type's folder, then the root; names that aren't
 /// found are skipped. Files in the root belong to every pool.
 pub fn resolve_sound(key: &SoundKey, cfg: &SoundConfig, root: &Path, files: &[PathBuf]) -> Option<PathBuf> {
@@ -31,6 +32,7 @@ pub fn resolve_sound(key: &SoundKey, cfg: &SoundConfig, root: &Path, files: &[Pa
     const ROOT: &[&str] = &[];
     const ACH: &[&str] = &[ACHIEVEMENTS];
     const LVL: &[&str] = &[LEVELS];
+    const LOOT_DIR: &[&str] = &[LOOT];
     match key {
         SoundKey::Achievement { rule_id, tier } => {
             let rule_dir = [ACHIEVEMENTS, rule_id.as_str()];
@@ -48,6 +50,7 @@ pub fn resolve_sound(key: &SoundKey, cfg: &SoundConfig, root: &Path, files: &[Pa
         }
         SoundKey::Summary => pin(cfg.achievement.as_ref(), &[ACH, ROOT]).or_else(|| random(&[ACH, ROOT])),
         SoundKey::LevelUp => pin(cfg.level_up.as_ref(), &[LVL, ROOT]).or_else(|| random(&[LVL, ROOT])),
+        SoundKey::Loot => pin(cfg.loot.as_ref(), &[LOOT_DIR, ROOT]).or_else(|| random(&[LOOT_DIR, ROOT])),
         SoundKey::Silent => None,
     }
 }
@@ -217,5 +220,16 @@ mod tests {
         assert_eq!(name(&ach("other", Tier::Gold), &no_tier, &fs).as_deref(), Some("achievements/gold/g.mp3"));
         // Other tiers are unaffected.
         assert_eq!(name(&ach("other", Tier::Bronze), &c, &fs).as_deref(), Some("ach.wav"));
+    }
+
+    #[test]
+    fn loot_uses_pin_then_pool() {
+        let mut c = SoundConfig { loot: Some("l.mp3".into()), ..Default::default() };
+        let fs = files(&["loot/l.mp3", "loot/m.mp3", "other.mp3", "levels/x.mp3"]);
+        assert_eq!(name(&SoundKey::Loot, &c, &fs).as_deref(), Some("loot/l.mp3"));
+        c.loot = None;
+        let got: HashSet<String> = (0..200).filter_map(|_| name(&SoundKey::Loot, &c, &fs)).collect();
+        assert_eq!(got, set(&["loot/l.mp3", "loot/m.mp3", "other.mp3"]));
+        assert_eq!(name(&SoundKey::Silent, &c, &fs), None);
     }
 }

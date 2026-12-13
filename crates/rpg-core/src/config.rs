@@ -306,6 +306,7 @@ pub struct SoundConfig {
     pub muted: bool,
     pub achievement: Option<String>,
     pub level_up: Option<String>,
+    pub loot: Option<String>,
     pub by_tier: HashMap<String, String>,
     pub by_rule: HashMap<String, String>,
 }
@@ -317,6 +318,7 @@ impl Default for SoundConfig {
             muted: false,
             achievement: None,
             level_up: None,
+            loot: None,
             by_tier: HashMap::new(),
             by_rule: HashMap::new(),
         }

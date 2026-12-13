@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 const ACHIEVEMENTS: &str = "achievements";
 const LEVELS: &str = "levels";
+const LOOT: &str = "loot";
 
 const TIERS: [Tier; 6] = [Tier::Bronze, Tier::Silver, Tier::Gold, Tier::Platinum, Tier::Legendary, Tier::Celestial];
 
@@ -15,6 +16,7 @@ const TIERS: [Tier; 6] = [Tier::Bronze, Tier::Silver, Tier::Gold, Tier::Platinum
 pub enum Slot {
     Achievement,
     LevelUp,
+    Loot,
     Tier(Tier),
 }
 
@@ -23,6 +25,7 @@ impl Slot {
         match s {
             "achievement" => Some(Slot::Achievement),
             "level_up" => Some(Slot::LevelUp),
+            "loot" => Some(Slot::Loot),
             _ => {
                 let t = s.strip_prefix("tier:")?;
                 TIERS.iter().find(|x| x.as_str() == t).map(|x| Slot::Tier(*x))
@@ -34,6 +37,7 @@ impl Slot {
         match self {
             Slot::Achievement => "achievement".into(),
             Slot::LevelUp => "level_up".into(),
+            Slot::Loot => "loot".into(),
             Slot::Tier(t) => format!("tier:{}", t.as_str()),
         }
     }
@@ -42,13 +46,14 @@ impl Slot {
         match self {
             Slot::Achievement => "sound.achievement".into(),
             Slot::LevelUp => "sound.level_up".into(),
+            Slot::Loot => "sound.loot".into(),
             Slot::Tier(t) => format!("sound.by_tier.{}", t.as_str()),
         }
     }
 
-    /// The 8 slots in UI order.
+    /// The 9 slots in UI order.
     pub fn all() -> Vec<Slot> {
-        let mut v = vec![Slot::Achievement, Slot::LevelUp];
+        let mut v = vec![Slot::Achievement, Slot::LevelUp, Slot::Loot];
         v.extend(TIERS.iter().map(|t| Slot::Tier(*t)));
         v
     }
@@ -57,6 +62,7 @@ impl Slot {
         match self {
             Slot::Achievement => root.join(ACHIEVEMENTS),
             Slot::LevelUp => root.join(LEVELS),
+            Slot::Loot => root.join(LOOT),
             Slot::Tier(t) => root.join(ACHIEVEMENTS).join(t.as_str()),
         }
     }
@@ -65,6 +71,7 @@ impl Slot {
         match self {
             Slot::Achievement => SoundKey::Summary,
             Slot::LevelUp => SoundKey::LevelUp,
+            Slot::Loot => SoundKey::Loot,
             Slot::Tier(t) => SoundKey::Achievement { rule_id: String::new(), tier: *t },
         }
     }
@@ -73,6 +80,7 @@ impl Slot {
         match self {
             Slot::Achievement => cfg.achievement.as_ref(),
             Slot::LevelUp => cfg.level_up.as_ref(),
+            Slot::Loot => cfg.loot.as_ref(),
             Slot::Tier(t) => cfg.by_tier.get(t.as_str()),
         }
     }
@@ -184,7 +192,7 @@ mod tests {
 
     #[test]
     fn slot_ids_round_trip_and_keys() {
-        assert_eq!(Slot::all().len(), 8);
+        assert_eq!(Slot::all().len(), 9);
         for s in Slot::all() {
             assert_eq!(Slot::parse(&s.id()), Some(s));
         }
@@ -261,5 +269,15 @@ mod tests {
         std::fs::write(&src, b"same").unwrap();
         assert_eq!(copy_into(slot, &src, tmp.path()).unwrap(), Copied { name: "Ding.wav".into(), created: false });
         assert_eq!(std::fs::read(dir.join("Ding.wav")).unwrap(), b"same");
+    }
+
+    #[test]
+    fn loot_slot_round_trips() {
+        assert_eq!(Slot::parse("loot"), Some(Slot::Loot));
+        assert_eq!(Slot::Loot.id(), "loot");
+        assert_eq!(Slot::Loot.config_key(), "sound.loot");
+        assert_eq!(Slot::Loot.folder(Path::new("/s")), Path::new("/s").join("loot"));
+        assert_eq!(Slot::all().len(), 9);
+        assert_eq!(Slot::all()[2], Slot::Loot);
     }
 }

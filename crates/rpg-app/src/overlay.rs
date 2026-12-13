@@ -472,7 +472,9 @@ impl OverlaySink {
 
 impl OutcomeSink for OverlaySink {
     fn present(&self, batch: Vec<(Event, Outcome)>, away: bool) {
-        self.0.flow().presenter.push(&batch, away);
+        // Cloned before taking the flow lock: the rules lock is never held across it.
+        let items = self.0.state.rules.read().unwrap_or_else(|p| p.into_inner()).items.clone();
+        self.0.flow().presenter.push(&batch, away, &items);
         pump(&self.0);
     }
 
@@ -896,6 +898,8 @@ fn payload(id: u64, b: &Banner) -> BannerPayload {
         kind: match b.kind {
             BannerKind::Achievement | BannerKind::TestAchievement => "achievement",
             BannerKind::LevelUp => "level_up",
+            BannerKind::Drop => "drop",
+            BannerKind::Curse => "curse",
             BannerKind::AwaySummary => "summary",
             BannerKind::Notice => "notice",
             BannerKind::QuestOffer => "quest_offer",

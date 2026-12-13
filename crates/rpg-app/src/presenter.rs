@@ -1,7 +1,8 @@
 //! What to show, and when: XP toasts, the one-at-a-time banner queue, Do Not
 //! Disturb, and collapsing of achievement storms / away batches. Pure (no Tauri).
 use rpg_core::engine::{Outcome, SkillLevelUp, Unlock};
-use rpg_core::event::Event;
+use rpg_core::event::{Event, EventKind};
+use rpg_core::loot::ItemDef;
 use rpg_core::quests::state::Offer;
 use rpg_core::rules::{Announce, Tier};
 use std::collections::VecDeque;
@@ -11,6 +12,8 @@ pub const STORM_CAP: usize = 3;
 
 pub const ACHIEVEMENT_TITLE: &str = "✦ NEW ACHIEVEMENT ✦";
 pub const LEVEL_UP_TITLE: &str = "✦ LEVEL UP ✦";
+pub const LOOT_TITLE: &str = "✦ LOOT ✦";
+pub const CURSE_TITLE: &str = "✦ CURSED ✦";
 pub const AWAY_TITLE: &str = "✦ WHILE YOU WERE AWAY ✦";
 pub const STORM_TITLE: &str = "✦ ACHIEVEMENT STORM ✦";
 pub const NOTICE_TITLE: &str = "✦ RPG ✦";
@@ -33,6 +36,10 @@ pub struct Toast {
 pub enum BannerKind {
     Achievement,
     LevelUp,
+    /// Loot boxes dropped: one banner per batch, in the highest box's tier colors.
+    Drop,
+    /// A curse revealed its true item. Queued like an achievement.
+    Curse,
     AwaySummary,
     /// The result of something the user asked for (tray install/uninstall failed).
     Notice,
@@ -49,6 +56,7 @@ pub enum BannerKind {
 pub enum SoundKey {
     Achievement { rule_id: String, tier: Tier },
     LevelUp,
+    Loot,
     Summary,
     Silent,
 }
@@ -99,10 +107,33 @@ impl Presenter {
     /// the app was closed) and live storms (more than `STORM_CAP` unlocks)
     /// collapse: one toast, the 3 biggest unlocks, a summary, one level-up.
     /// Skill level-ups are toasts after the exp toasts, one per skill (its highest level).
-    pub fn push(&mut self, batch: &[(Event, Outcome)], away: bool) {
+    pub fn push(&mut self, batch: &[(Event, Outcome)], away: bool, items: &[ItemDef]) {
         self.push_xp(batch, away);
+        self.push_loot(batch, items);
         if !self.dnd {
             self.toasts.extend(skill_toasts(batch.iter().flat_map(|(_, o)| &o.skill_level_ups)));
+        }
+    }
+
+    /// A drop banner (one for all the boxes; none under DND) and a curse banner per reveal.
+    fn push_loot(&mut self, batch: &[(Event, Outcome)], items: &[ItemDef]) {
+        let events = batch.iter().flat_map(|(_, o)| &o.loot_events);
+        let mut boxes: Vec<Tier> = vec![];
+        for e in events {
+            match e.kind {
+                EventKind::LootDropped => {
+                    let tier = e.data["box_tier"].as_str().and_then(tier_from_str);
+                    boxes.extend(tier);
+                }
+                EventKind::CurseRevealed => {
+                    let def = e.data["item_id"].as_str().and_then(|id| items.iter().find(|i| i.id == id));
+                    self.banners.push_back(curse(def));
+                }
+                _ => {}
+            }
+        }
+        if let (false, Some(&top)) = (self.dnd, boxes.iter().max_by_key(|t| t.rank())) {
+            self.banners.push_back(drop_banner(boxes.len(), top));
         }
     }
 
@@ -246,7 +277,7 @@ impl Presenter {
         if on {
             self.toasts.clear();
             let withdrawn = self.banners.iter().filter_map(offer_id).collect();
-            self.banners.retain(|b| !is_offer(b.kind));
+            self.banners.retain(|b| !is_offer(b.kind) && b.kind != BannerKind::Drop);
             return withdrawn;
         } else if was {
             self.collapse_backlog();
@@ -263,10 +294,12 @@ impl Presenter {
         let mut carried = (0, 0);
         let mut last_level_up = None;
         let mut notices = vec![];
+        let mut loot = vec![];
         for b in self.banners.drain(..) {
             match b.kind {
                 BannerKind::Notice | BannerKind::QuestOffer | BannerKind::QuestChoice | BannerKind::TestAchievement => notices.push(b),
                 BannerKind::Achievement => achievements.push(b),
+                BannerKind::Drop | BannerKind::Curse => loot.push(b),
                 BannerKind::AwaySummary => {
                     let (n, xp) = b.more.unwrap_or_default();
                     carried = (carried.0 + n, carried.1 + xp);
@@ -278,6 +311,7 @@ impl Presenter {
         self.banners.extend(notices);
         self.banners.extend(collapse(achievements, carried, false));
         self.banners.extend(last_level_up);
+        self.banners.extend(loot);
     }
 
     /// Take all pending toasts.
@@ -409,6 +443,45 @@ fn achievement(ev: &Event, u: &Unlock) -> Banner {
     }
 }
 
+fn tier_from_str(s: &str) -> Option<Tier> {
+    [Tier::Bronze, Tier::Silver, Tier::Gold, Tier::Platinum, Tier::Legendary, Tier::Celestial].into_iter().find(|t| t.as_str() == s)
+}
+
+fn drop_banner(n: usize, top: Tier) -> Banner {
+    Banner {
+        kind: BannerKind::Drop,
+        title: LOOT_TITLE.into(),
+        name: if n == 1 { format!("A {} Box drops!", top.label()) } else { format!("{n} boxes drop!") },
+        text: "It's in your inventory. Open it on the character sheet.".into(),
+        text_ready: true,
+        reward: String::new(),
+        tier: Some(top),
+        sound_key: SoundKey::Loot,
+        flavor: None,
+        more: None,
+        offer: None,
+        choices: vec![],
+    }
+}
+
+/// The reveal of a cursed item's true self. Static text only: no LLM flavor here.
+fn curse(def: Option<&ItemDef>) -> Banner {
+    Banner {
+        kind: BannerKind::Curse,
+        title: CURSE_TITLE.into(),
+        name: def.map_or("Unknown relic", |d| d.name.as_str()).into(),
+        text: def.and_then(|d| d.curse_fallback.clone()).unwrap_or_default(),
+        text_ready: true,
+        reward: String::new(),
+        tier: None,
+        sound_key: SoundKey::Silent,
+        flavor: None,
+        more: None,
+        offer: None,
+        choices: vec![],
+    }
+}
+
 fn level_up(level: u32) -> Banner {
     Banner {
         kind: BannerKind::LevelUp,
@@ -507,13 +580,13 @@ mod tests {
         let mut a = Outcome { xp_gains: vec![XpGain { amount: 10, label: "commit".into(), achievement: None }], ..Default::default() };
         a.skill_level_ups = vec![skill_up("ts", 2), skill_up("ts", 3), skill_up("yaml", 4)];
         let b = Outcome { skill_level_ups: vec![skill_up("ts", 4)], ..Default::default() };
-        p.push(&[(ev(0), a), (ev(1), b)], false);
+        p.push(&[(ev(0), a), (ev(1), b)], false, &[]);
         let labels: Vec<(String, bool)> = p.next_toasts().into_iter().map(|t| (t.label, t.skill)).collect();
         assert_eq!(labels, vec![("commit".into(), false), ("TS Lv 4".into(), true), ("YAML Lv 4".into(), true)]);
         assert!(p.next_banner().is_none(), "skills never get a banner");
 
         p.set_dnd(true);
-        p.push(&[(ev(2), Outcome { skill_level_ups: vec![skill_up("ts", 5)], ..Default::default() })], true);
+        p.push(&[(ev(2), Outcome { skill_level_ups: vec![skill_up("ts", 5)], ..Default::default() })], true, &[]);
         assert!(p.next_toasts().is_empty(), "DND drops skill toasts like other toasts");
     }
 
@@ -521,7 +594,7 @@ mod tests {
     fn ladder_banner_name_leaves_the_tier_to_its_color() {
         let mut p = Presenter::new();
         let u = Unlock { name: "Ach 1 (Silver)".into(), title: "Ach 1".into(), ..unlock(1, Tier::Silver, 100) };
-        p.push(&batch(vec![u]), false);
+        p.push(&batch(vec![u]), false, &[]);
         let b = p.next_banner().expect("banner");
         assert_eq!((b.name.as_str(), b.reward.as_str(), b.tier), ("Ach 1", "+100 exp", Some(Tier::Silver)));
     }
@@ -529,7 +602,7 @@ mod tests {
     #[test]
     fn live_batch_toasts_and_queued_banners() {
         let mut p = Presenter::new();
-        p.push(&batch(vec![unlock(1, Tier::Bronze, 250), unlock(2, Tier::Silver, 500)]), false);
+        p.push(&batch(vec![unlock(1, Tier::Bronze, 250), unlock(2, Tier::Silver, 500)]), false, &[]);
         let toasts = p.next_toasts();
         assert_eq!(toasts.len(), 4, "every xp gain is a toast: {toasts:?}");
         assert_eq!(toasts[0], Toast { amount: 10, label: "commit".into(), notice: false, skill: false, tier: None });
@@ -553,7 +626,7 @@ mod tests {
     #[test]
     fn toast_announced_unlock_is_a_toast_not_a_banner() {
         let mut p = Presenter::new();
-        p.push(&batch(vec![toast_unlock(1, Tier::Silver, 250)]), false);
+        p.push(&batch(vec![toast_unlock(1, Tier::Silver, 250)]), false, &[]);
         let toasts = p.next_toasts();
         assert_eq!(toasts.len(), 2);
         assert_eq!(toasts[0].tier, None);
@@ -561,7 +634,7 @@ mod tests {
         assert!(p.next_banner().is_none(), "a toast unlock gets no banner");
 
         p.set_dnd(true);
-        p.push(&batch(vec![toast_unlock(2, Tier::Bronze, 100)]), false);
+        p.push(&batch(vec![toast_unlock(2, Tier::Bronze, 100)]), false, &[]);
         assert!(p.next_toasts().is_empty(), "DND drops achievement toasts");
     }
 
@@ -570,7 +643,7 @@ mod tests {
         let mut p = Presenter::new();
         let mut us: Vec<Unlock> = (1..=5).map(|i| toast_unlock(i, Tier::Bronze, 100)).collect();
         us.extend([unlock(6, Tier::Silver, 500), unlock(7, Tier::Silver, 500)]);
-        p.push(&batch(us), false);
+        p.push(&batch(us), false, &[]);
         let toasts = p.next_toasts();
         assert_eq!(toasts.len(), 14, "no storm summary toast: every gain stays a toast");
         assert_eq!(toasts.iter().filter(|t| t.tier == Some(Tier::Bronze)).count(), 5);
@@ -591,7 +664,7 @@ mod tests {
             unlock(6, Tier::Legendary, 50),
             unlock(7, Tier::Celestial, 10),
         ];
-        p.push(&batch(us), false);
+        p.push(&batch(us), false, &[]);
         let bs = drain(&mut p);
         let got: Vec<&str> = bs.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(&got[..3], &["Ach 7", "Ach 6", "Ach 5"]);
@@ -611,7 +684,7 @@ mod tests {
             unlock(6, Tier::Silver, 500),
             unlock(7, Tier::Gold, 1000),
         ];
-        p.push(&batch(us), true);
+        p.push(&batch(us), true, &[]);
         let toasts = p.next_toasts();
         let total = 7 * 10 + 100 + 200 + 250 + 400 + 500 + 500 + 1000;
         assert_eq!(toasts, vec![Toast { amount: total, label: AWAY_LABEL.into(), notice: false, skill: false, tier: None }]);
@@ -632,7 +705,7 @@ mod tests {
     #[test]
     fn away_batch_without_overflow_has_no_summary() {
         let mut p = Presenter::new();
-        p.push(&batch(vec![unlock(1, Tier::Bronze, 100), unlock(2, Tier::Gold, 1000)]), true);
+        p.push(&batch(vec![unlock(1, Tier::Bronze, 100), unlock(2, Tier::Gold, 1000)]), true, &[]);
         assert_eq!(names(&mut p), vec!["Ach 2", "Ach 1"], "sorted, no summary");
         assert_eq!(p.next_toasts(), vec![Toast { amount: 20 + 1100, label: AWAY_LABEL.into(), notice: false, skill: false, tier: None }]);
     }
@@ -647,7 +720,7 @@ mod tests {
             unlock(4, Tier::Gold, 1000),
             unlock(5, Tier::Bronze, 250),
         ];
-        p.push(&batch(us), false);
+        p.push(&batch(us), false, &[]);
         let toasts = p.next_toasts();
         assert_eq!(toasts, vec![Toast { amount: 50 + 100 + 500 + 300 + 1000 + 250, label: String::new(), notice: false, skill: false, tier: None }]);
         let bs = drain(&mut p);
@@ -683,13 +756,13 @@ mod tests {
             vec![(e, o)]
         };
         let mut p = Presenter::new();
-        p.push(&run(0), false);
+        p.push(&run(0), false, &[]);
         let not_level_up = |bs: Vec<Banner>| bs.into_iter().filter(|b| b.kind != BannerKind::LevelUp).collect::<Vec<_>>();
         let bs = not_level_up(drain(&mut p));
         assert_eq!(bs.len(), 4, "3 biggest and a summary");
         assert_eq!(bs[3].title, STORM_TITLE);
         // The same five again are repeats: toasts, no banners.
-        p.push(&run(60), false);
+        p.push(&run(60), false, &[]);
         assert!(not_level_up(drain(&mut p)).is_empty());
     }
 
@@ -697,7 +770,7 @@ mod tests {
     fn small_live_batch_not_collapsed() {
         let mut p = Presenter::new();
         let us = vec![unlock(1, Tier::Bronze, 100), unlock(2, Tier::Gold, 1000), unlock(3, Tier::Silver, 500)];
-        p.push(&batch(us), false);
+        p.push(&batch(us), false, &[]);
         assert_eq!(p.next_toasts().len(), 6);
         let bs = drain(&mut p);
         assert_eq!(bs.len(), 3, "no summary");
@@ -709,7 +782,7 @@ mod tests {
     fn dnd_queues_banners_and_drops_toasts() {
         let mut p = Presenter::new();
         p.set_dnd(true);
-        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false);
+        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false, &[]);
         assert!(p.next_toasts().is_empty(), "toasts dropped under DND");
         assert!(p.next_banner().is_none(), "banners held under DND");
         p.set_dnd(false);
@@ -720,7 +793,7 @@ mod tests {
     #[test]
     fn dnd_on_drops_pending_toasts() {
         let mut p = Presenter::new();
-        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false);
+        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false, &[]);
         p.set_dnd(true);
         assert!(p.next_toasts().is_empty());
     }
@@ -732,7 +805,7 @@ mod tests {
         // The level-up comes from the same event, listed before the unlock is shown.
         b[0].1.level_ups = vec![2];
         b.push((ev(5), Outcome { unlocks: vec![unlock(2, Tier::Bronze, 250)], ..Default::default() }));
-        p.push(&b, false);
+        p.push(&b, false, &[]);
         let bs = drain(&mut p);
         let got: Vec<(BannerKind, &str)> = bs.iter().map(|b| (b.kind, b.name.as_str())).collect();
         assert_eq!(
@@ -749,7 +822,7 @@ mod tests {
         let mut b = batch(vec![unlock(1, Tier::Bronze, 250), unlock(2, Tier::Bronze, 250)]);
         b[0].1.level_ups = vec![2, 3];
         b[1].1.level_ups = vec![4];
-        p.push(&b, true);
+        p.push(&b, true, &[]);
         let level_ups: Vec<String> =
             drain(&mut p).into_iter().filter(|b| b.kind == BannerKind::LevelUp).map(|b| b.name).collect();
         assert_eq!(level_ups, vec!["Level 4"]);
@@ -758,7 +831,7 @@ mod tests {
     #[test]
     fn empty_outcomes_produce_nothing() {
         let mut p = Presenter::new();
-        p.push(&[(ev(0), Outcome::default()), (ev(1), Outcome::default())], true);
+        p.push(&[(ev(0), Outcome::default()), (ev(1), Outcome::default())], true, &[]);
         assert!(p.next_toasts().is_empty());
         assert!(p.next_banner().is_none());
     }
@@ -766,7 +839,7 @@ mod tests {
     #[test]
     fn requeue_front_shows_again_first_with_its_text() {
         let mut p = Presenter::new();
-        p.push(&batch(vec![unlock(1, Tier::Bronze, 100), unlock(2, Tier::Bronze, 100)]), false);
+        p.push(&batch(vec![unlock(1, Tier::Bronze, 100), unlock(2, Tier::Bronze, 100)]), false, &[]);
         let mut b = p.next_banner().unwrap();
         b.text = "RESOLVED".into();
         b.text_ready = true;
@@ -780,7 +853,7 @@ mod tests {
     #[test]
     fn confirm_show_requeues_when_dnd_came_on() {
         let mut p = Presenter::new();
-        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false);
+        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false, &[]);
         let b = p.next_banner().unwrap();
         p.set_dnd(true); // while the banner's text was resolving
         assert!(p.confirm_show(b).is_none(), "not shown under DND");
@@ -803,7 +876,7 @@ mod tests {
     #[test]
     fn failed_notice_banner_jumps_queue_and_ignores_dnd() {
         let mut p = Presenter::new();
-        p.push(&batch(vec![unlock(1, Tier::Bronze, 100), unlock(2, Tier::Bronze, 100)]), false);
+        p.push(&batch(vec![unlock(1, Tier::Bronze, 100), unlock(2, Tier::Bronze, 100)]), false, &[]);
         p.set_dnd(true);
         p.notice(false, "Hooks not installed", "includeIf sets core.hooksPath");
         let b = p.next_banner().expect("notice shows despite DND");
@@ -819,7 +892,7 @@ mod tests {
     #[test]
     fn test_achievement_jumps_queue_and_ignores_dnd() {
         let mut p = Presenter::new();
-        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false);
+        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false, &[]);
         p.set_dnd(true);
         p.test_achievement(Tier::Gold, Announce::Banner);
         let b = p.next_banner().expect("test shows despite DND");
@@ -846,7 +919,7 @@ mod tests {
     fn dnd_backlog_collapse_keeps_test_achievement() {
         let mut p = Presenter::new();
         p.set_dnd(true);
-        p.push(&batch((1..=5).map(|i| unlock(i, Tier::Bronze, 100)).collect()), false);
+        p.push(&batch((1..=5).map(|i| unlock(i, Tier::Bronze, 100)).collect()), false, &[]);
         p.test_achievement(Tier::Silver, Announce::Banner);
         p.set_dnd(false);
         assert_eq!(drain(&mut p)[0].kind, BannerKind::TestAchievement, "kept out of the storm");
@@ -857,7 +930,7 @@ mod tests {
         let mut p = Presenter::new();
         p.set_dnd(true);
         let us = vec![unlock(1, Tier::Bronze, 100), unlock(2, Tier::Bronze, 200), unlock(3, Tier::Bronze, 300), unlock(4, Tier::Bronze, 400)];
-        p.push(&batch(us), false);
+        p.push(&batch(us), false, &[]);
         p.notice(false, "Hooks not removed", "not rpg's");
         // Queued behind a showing notice is fine too: take it, then release DND.
         let n = p.next_banner().expect("notice");
@@ -875,10 +948,10 @@ mod tests {
         p.set_dnd(true);
         let mut b1 = batch(vec![unlock(1, Tier::Bronze, 100), unlock(2, Tier::Silver, 500)]);
         b1[1].1.level_ups = vec![2];
-        p.push(&b1, false);
+        p.push(&b1, false, &[]);
         let mut b2 = batch(vec![unlock(3, Tier::Gold, 1000), unlock(4, Tier::Bronze, 300), unlock(5, Tier::Bronze, 250)]);
         b2[2].1.level_ups = vec![3];
-        p.push(&b2, false);
+        p.push(&b2, false, &[]);
         p.set_dnd(false);
         let bs = drain(&mut p);
         let got: Vec<&str> = bs.iter().map(|b| b.name.as_str()).collect();
@@ -896,9 +969,9 @@ mod tests {
         p.set_dnd(true);
         // An away batch already collapsed to 3 + "…and 1 more" (100 exp)...
         let us = vec![unlock(1, Tier::Bronze, 100), unlock(2, Tier::Bronze, 200), unlock(3, Tier::Bronze, 300), unlock(4, Tier::Bronze, 400)];
-        p.push(&batch(us), true);
+        p.push(&batch(us), true, &[]);
         // ...plus one live unlock: 4 achievement banners queued.
-        p.push(&batch(vec![unlock(5, Tier::Gold, 1000)]), false);
+        p.push(&batch(vec![unlock(5, Tier::Gold, 1000)]), false, &[]);
         p.set_dnd(false);
         let bs = drain(&mut p);
         let got: Vec<&str> = bs.iter().map(|b| b.name.as_str()).collect();
@@ -935,7 +1008,7 @@ mod tests {
     #[test]
     fn offer_jumps_the_banner_queue() {
         let mut p = Presenter::new();
-        p.push(&batch(vec![unlock(1, Tier::Bronze, 100), unlock(2, Tier::Bronze, 100)]), false);
+        p.push(&batch(vec![unlock(1, Tier::Bronze, 100), unlock(2, Tier::Bronze, 100)]), false, &[]);
         p.offer(7, offer("Ship It"));
         let b = p.next_banner().expect("offer first");
         assert_eq!((b.kind, b.name.as_str()), (BannerKind::QuestOffer, "Ship It"));
@@ -950,7 +1023,7 @@ mod tests {
     #[test]
     fn choice_jumps_queue_with_every_offer() {
         let mut p = Presenter::new();
-        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false);
+        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false, &[]);
         let mut low = offer("Low");
         low.tier = Tier::Bronze;
         p.choice(7, vec![low, offer("Mid"), offer("High")]);
@@ -984,9 +1057,9 @@ mod tests {
     #[test]
     fn dnd_withdraws_queued_offer() {
         let mut p = Presenter::new();
-        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false);
+        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false, &[]);
         let shown = p.next_banner().unwrap(); // something is showing, so the rest wait
-        p.push(&batch(vec![unlock(2, Tier::Bronze, 100)]), false);
+        p.push(&batch(vec![unlock(2, Tier::Bronze, 100)]), false, &[]);
         p.offer(7, offer("Ship It"));
         assert_eq!(p.set_dnd(true), vec![7], "the queued offer is reported withdrawn");
         p.requeue_front(shown);
@@ -997,7 +1070,7 @@ mod tests {
     #[test]
     fn withdraw_offer_removes_only_that_offer() {
         let mut p = Presenter::new();
-        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false);
+        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false, &[]);
         p.offer(7, offer("Ship It"));
         assert!(!p.withdraw_offer(8), "not queued");
         assert!(p.withdraw_offer(7));
@@ -1022,7 +1095,7 @@ mod tests {
     fn confirm_show_drops_an_offer_when_dnd_came_on() {
         let mut p = Presenter::new();
         p.offer(7, offer("Ship It"));
-        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false);
+        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false, &[]);
         let b = p.next_banner().unwrap();
         assert!(p.set_dnd(true).is_empty(), "the offer was taken, not queued");
         assert!(p.confirm_show(b).is_none());
@@ -1034,9 +1107,129 @@ mod tests {
     fn dnd_backlog_of_three_not_collapsed() {
         let mut p = Presenter::new();
         p.set_dnd(true);
-        p.push(&batch(vec![unlock(1, Tier::Bronze, 100), unlock(2, Tier::Gold, 1000)]), false);
-        p.push(&batch(vec![unlock(3, Tier::Silver, 500)]), false);
+        p.push(&batch(vec![unlock(1, Tier::Bronze, 100), unlock(2, Tier::Gold, 1000)]), false, &[]);
+        p.push(&batch(vec![unlock(3, Tier::Silver, 500)]), false, &[]);
         p.set_dnd(false);
         assert_eq!(names(&mut p), vec!["Ach 1", "Ach 2", "Ach 3"], "FIFO kept");
+    }
+
+    fn loot_ev(kind: EventKind, data: serde_json::Value) -> Event {
+        Event::new(kind, Source::Git, None, data)
+    }
+
+    fn drop_ev(tier: &str) -> Event {
+        loot_ev(EventKind::LootDropped, serde_json::json!({ "box_tier": tier, "source": "commit", "source_id": "x" }))
+    }
+
+    fn with_loot(events: Vec<Event>) -> Outcome {
+        Outcome { loot_events: events, ..Default::default() }
+    }
+
+    fn item(id: &str, name: &str, fallback: Option<&str>) -> rpg_core::loot::ItemDef {
+        rpg_core::loot::ItemDef {
+            id: id.into(),
+            name: name.into(),
+            category: rpg_core::loot::Category::Consumable,
+            tier: Tier::Bronze,
+            flavor: String::new(),
+            drops: vec![],
+            effects: vec![],
+            curse: vec![],
+            curse_fallback: fallback.map(String::from),
+            curse_flavor: rpg_core::rules::Flavor::Static,
+            looks_like: None,
+            upgrades_to: None,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn drops_fold_into_one_banner_after_achievements() {
+        let mut p = Presenter::new();
+        let mut b = batch(vec![unlock(1, Tier::Bronze, 100)]);
+        b.push((ev(5), with_loot(vec![drop_ev("gold"), drop_ev("silver")])));
+        p.push(&b, false, &[]);
+        let banners = drain(&mut p);
+        let kinds: Vec<_> = banners.iter().map(|b| b.kind).collect();
+        assert_eq!(kinds, vec![BannerKind::Achievement, BannerKind::Drop]);
+        let d = &banners[1];
+        assert_eq!(d.name, "2 boxes drop!");
+        assert_eq!(d.tier, Some(Tier::Gold));
+        assert_eq!(d.title, "✦ LOOT ✦");
+        assert_eq!(d.sound_key, SoundKey::Loot);
+        assert!(d.text_ready);
+    }
+
+    #[test]
+    fn one_drop_names_its_box() {
+        let mut p = Presenter::new();
+        p.push(&[(ev(0), with_loot(vec![drop_ev("silver")]))], false, &[]);
+        let b = drain(&mut p);
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].name, "A Silver Box drops!");
+        assert_eq!(b[0].text, "It's in your inventory. Open it on the character sheet.");
+    }
+
+    #[test]
+    fn no_drop_banner_under_dnd() {
+        let mut p = Presenter::new();
+        p.set_dnd(true);
+        p.push(&[(ev(0), with_loot(vec![drop_ev("gold")]))], false, &[]);
+        p.set_dnd(false);
+        assert!(drain(&mut p).is_empty());
+    }
+
+    #[test]
+    fn dnd_removes_queued_drops() {
+        let mut p = Presenter::new();
+        p.push(&[(ev(0), with_loot(vec![drop_ev("gold")]))], false, &[]);
+        p.set_dnd(true);
+        p.set_dnd(false);
+        assert!(drain(&mut p).is_empty());
+    }
+
+    #[test]
+    fn curse_banner_names_true_item() {
+        let mut p = Presenter::new();
+        let e = loot_ev(EventKind::CurseRevealed, serde_json::json!({ "item_id": "jinxed_horn", "how": "used" }));
+        let items = [item("jinxed_horn", "Jinxed Horn", Some("It was cursed all along."))];
+        p.push(&[(ev(0), with_loot(vec![e]))], false, &items);
+        let b = drain(&mut p);
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].kind, BannerKind::Curse);
+        assert_eq!(b[0].title, "✦ CURSED ✦");
+        assert_eq!(b[0].name, "Jinxed Horn");
+        assert_eq!(b[0].text, "It was cursed all along.");
+        assert_eq!(b[0].tier, None);
+        assert_eq!(b[0].sound_key, SoundKey::Silent);
+    }
+
+    #[test]
+    fn curse_with_missing_def_is_unknown_relic() {
+        let mut p = Presenter::new();
+        let e = loot_ev(EventKind::CurseRevealed, serde_json::json!({ "item_id": "gone", "how": "used" }));
+        p.push(&[(ev(0), with_loot(vec![e]))], false, &[]);
+        let b = drain(&mut p);
+        assert_eq!((b[0].name.as_str(), b[0].text.as_str()), ("Unknown relic", ""));
+    }
+
+    #[test]
+    fn curse_waits_out_dnd_and_backlog_keeps_loot() {
+        let mut p = Presenter::new();
+        p.set_dnd(true);
+        let e = loot_ev(EventKind::CurseRevealed, serde_json::json!({ "item_id": "gone", "how": "used" }));
+        p.push(&[(ev(0), with_loot(vec![e]))], false, &[]);
+        assert!(p.next_banner().is_none());
+        p.set_dnd(false);
+        assert_eq!(drain(&mut p).len(), 1);
+
+        // A backlog collapse keeps curse banners.
+        p.set_dnd(true);
+        let mut b = batch((1..=5).map(|i| unlock(i, Tier::Bronze, 100)).collect());
+        let e = loot_ev(EventKind::CurseRevealed, serde_json::json!({ "item_id": "gone", "how": "used" }));
+        b.push((ev(9), with_loot(vec![e])));
+        p.push(&b, false, &[]);
+        p.set_dnd(false);
+        assert!(drain(&mut p).iter().any(|b| b.kind == BannerKind::Curse));
     }
 }

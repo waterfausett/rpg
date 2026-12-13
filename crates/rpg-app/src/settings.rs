@@ -52,6 +52,7 @@ fn label(slot: Slot) -> &'static str {
     match slot {
         Slot::Achievement => "Achievements",
         Slot::LevelUp => "Level-ups",
+        Slot::Loot => "Loot drop",
         Slot::Tier(Tier::Bronze) => "Bronze",
         Slot::Tier(Tier::Silver) => "Silver",
         Slot::Tier(Tier::Gold) => "Gold",
@@ -308,7 +309,7 @@ mod tests {
         let s = snapshot(None, Path::new("/s"), &[]);
         assert!(s["invalid"].is_null(), "{s}");
         assert_eq!(s["sounds"]["volume"], 0.8);
-        assert_eq!(s["sounds"]["slots"].as_array().unwrap().len(), 8);
+        assert_eq!(s["sounds"]["slots"].as_array().unwrap().len(), 9);
         assert_eq!(slot(&s, "tier:silver")["fallback"], "none");
         assert_eq!(slot(&s, "tier:silver")["label"], "Silver");
         assert_eq!(s["notifications"]["tiers"]["bronze"], "toast");

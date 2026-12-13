@@ -54,7 +54,7 @@ fn kind_of(key: &str) -> Option<Kind> {
         | "llm.enabled" | "quests.enabled" => Kind::Bool,
         "announce.all" => Kind::Announce,
         "sound.volume" => Kind::Volume,
-        "sound.achievement" | "sound.level_up" => Kind::FileName,
+        "sound.achievement" | "sound.level_up" | "sound.loot" => Kind::FileName,
         "github.poll_minutes" => Kind::IntRange(1, 1440),
         "llm.timeout_secs" => Kind::IntRange(1, 600),
         "updates.check_hours" => Kind::IntRange(0, 8760),
@@ -238,6 +238,11 @@ mod tests {
         assert_eq!(c.sound.achievement.as_deref(), Some("Wait...what.mp3"));
         assert!(apply_edit(SAMPLE, "sound.achievement", &json!("..")).is_err());
         assert!(apply_edit(SAMPLE, "sound.achievement", &json!(".")).is_err());
+    }
+    #[test] fn loot_sound_is_a_file_name() {
+        let (_, c) = apply_edit(SAMPLE, "sound.loot", &json!("clink.wav")).unwrap();
+        assert_eq!(c.sound.loot.as_deref(), Some("clink.wav"));
+        assert!(apply_edit(SAMPLE, "sound.loot", &json!("..")).is_err());
     }
     #[test] fn huge_intervals_are_rejected() {
         assert!(apply_edit(SAMPLE, "github.poll_minutes", &json!(1441)).is_err());

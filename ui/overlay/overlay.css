@@ -140,6 +140,10 @@ body { user-select: none; -webkit-user-select: none; }
 /* The quest-only parts stay hidden on every other banner. */
 .ach-b .goal, .ach-b .acts, .ach-b .stakes, .ach-b .fuse, .ach-b .spark, .ach-b .choices { display: none; }
 
+/* A revealed curse: the same frame in crimson (it has no tier). A drop uses the tier colors. */
+.ach-b[data-kind="curse"] { --tier: #ff4d5e; --tint: #4a0f18; --glow: 28px; --glow-a: 60%; color: #ffe9e6;
+  background: radial-gradient(circle at 50% 0%, var(--tint), #140406 70%); }
+
 /* ---- Quest offer (style A, "Blood Contract") ----
    The same frame, recolored crimson; the tier rides on top through the [data-tier] rules
    (header color, glow size, pop/flash, sweep, pulse, stars and aurora name).
