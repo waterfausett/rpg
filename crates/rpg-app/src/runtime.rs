@@ -75,8 +75,8 @@ pub trait OutcomeSink: Send + Sync {
     fn quest_update(&self, view: QuestView);
     /// Offer `id` is no longer pending (quests turned off, or it went stale); stop showing it.
     fn quest_offer_withdrawn(&self, id: u64);
-    /// Several summoned offers under one id, to pick from. Until a pick exists (plan 3),
-    /// answering `id` accepts the first, so by default only the first is shown.
+    /// Several summoned offers under one id, to pick from with `Runtime::pick_offer`. By
+    /// default only the first is shown (answering `id` accepts it).
     fn quest_choice(&self, id: u64, offers: Vec<Offer>) {
         if let Some(first) = offers.into_iter().next() {
             self.quest_offer(id, first);
@@ -229,6 +229,8 @@ enum Msg {
     Polled(u64),
     /// The user answered offer `id`: accept (`true`) or pass.
     Answer(u64, bool),
+    /// The user picked quest `.1` from the several offered under choice `.0`.
+    Pick(u64, String),
     /// Offer `id` went away unanswered (not a pass).
     DropOffer(u64),
     /// Tray "Quests" toggle.
@@ -256,6 +258,12 @@ impl Runtime {
     /// Accept or pass offer `id`. Ignored unless `id` is the pending offer.
     pub fn answer_offer(&self, id: u64, accept: bool) {
         let _ = self.tx.send(Msg::Answer(id, accept));
+    }
+
+    /// Accept `quest_id` from the several offered under choice `id`. Ignored unless `id` is
+    /// pending and `quest_id` is one of its offers.
+    pub fn pick_offer(&self, id: u64, quest_id: String) {
+        let _ = self.tx.send(Msg::Pick(id, quest_id));
     }
 
     /// Forget offer `id` without counting a pass.
@@ -315,6 +323,8 @@ pub(crate) struct QuestRuntime {
     next_id: u64,
     /// The offer waiting for an answer: id, offer, when it was raised.
     pending: Option<(u64, Offer, DateTime<Utc>)>,
+    /// The offers of a pending choice (summoned several at once); empty otherwise.
+    choices: Vec<Offer>,
     /// Row id of the quest that already had its deadline GitHub check.
     checked: Option<i64>,
     /// When the running GitHub check started.
@@ -335,6 +345,7 @@ impl QuestRuntime {
             enabled,
             next_id: 0,
             pending: None,
+            choices: Vec::new(),
             checked: None,
             checking_since: None,
             check_poke: 0,
@@ -582,6 +593,7 @@ fn raise(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, off
     quest.next_id += 1;
     let id = quest.next_id;
     quest.pending = Some((id, offer.clone(), now));
+    quest.choices.clear();
     guarded(state, "quest offer", || sink.quest_offer(id, offer));
 }
 
@@ -595,7 +607,7 @@ fn summoned(state: &AppState, quests_on: bool, n: u32, exclude: Option<&str>, no
 }
 
 /// A summon item's side: one offer is raised like any other; several go to `quest_choice`
-/// under one id, and until a pick exists (plan 3) answering it accepts the first.
+/// under one id, to pick from (answering `true` accepts the first).
 pub(crate) fn summon(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, n: u32, now: DateTime<Utc>) {
     let mut offers = match store_call(state, || summoned(state, quest.enabled, n, None, now)) {
         Ok(o) => o,
@@ -611,6 +623,7 @@ pub(crate) fn summon(state: &AppState, sink: &dyn OutcomeSink, quest: &mut Quest
             quest.next_id += 1;
             let id = quest.next_id;
             quest.pending = Some((id, offers[0].clone(), now));
+            quest.choices = offers.clone();
             guarded(state, "quest choice", || sink.quest_choice(id, offers));
         }
     }
@@ -634,6 +647,7 @@ pub(crate) fn reroll(state: &AppState, sink: &dyn OutcomeSink, quest: &mut Quest
             return;
         }
     };
+    quest.choices.clear();
     if let Some((old, _, _)) = quest.pending.take() {
         guarded(state, "quest offer withdrawal", || sink.quest_offer_withdrawn(old));
     }
@@ -698,6 +712,7 @@ fn handle(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, ms
             }
         }
         Msg::Answer(id, yes) => answer(state, sink, quest, id, yes, now),
+        Msg::Pick(id, quest_id) => pick(state, sink, quest, id, &quest_id, now),
         Msg::DropOffer(id) => {
             if take_pending(quest, id).is_some() {
                 log(&state.paths, &format!("quest offer {id} dropped unanswered"));
@@ -726,6 +741,14 @@ fn handle(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, ms
 
 /// Take the pending offer if it is `id`.
 fn take_pending(quest: &mut QuestRuntime, id: u64) -> Option<Offer> {
+    let taken = pending_if(quest, id);
+    if taken.is_some() {
+        quest.choices.clear();
+    }
+    taken
+}
+
+fn pending_if(quest: &mut QuestRuntime, id: u64) -> Option<Offer> {
     match &quest.pending {
         Some((p, _, _)) if *p == id => quest.pending.take().map(|(_, o, _)| o),
         _ => None,
@@ -737,16 +760,40 @@ fn answer(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, id
         log(&state.paths, &format!("quest offer {id} answered but not pending; ignored"));
         return;
     };
-    let cfg = read(&state.cfg);
-    if !yes {
-        let rules = state.rules.read().unwrap_or_else(|p| p.into_inner());
-        match store_call(state, || quests::state::pass(&state.store, &cfg.quests, &rules.items)) {
-            Ok(true) => log(&state.paths, &format!("quest {} passed; chain broken", offer.quest_id)),
-            Ok(false) => {}
-            Err(e) => log(&state.paths, &format!("quest pass failed: {e:#}")),
-        }
-        return;
+    if yes {
+        accept(state, sink, quest, offer, now);
+    } else {
+        pass(state, offer);
     }
+}
+
+/// Take the chosen offer of pending choice `id`. A wrong id or quest leaves the choice pending.
+fn pick(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, id: u64, quest_id: &str, now: DateTime<Utc>) {
+    let chosen = match &quest.pending {
+        Some((p, _, _)) if *p == id => quest.choices.iter().find(|o| o.quest_id == quest_id).cloned(),
+        _ => None,
+    };
+    let Some(offer) = chosen else {
+        log(&state.paths, &format!("quest pick {quest_id} of {id} is not pending; ignored"));
+        return;
+    };
+    quest.pending = None;
+    quest.choices.clear();
+    accept(state, sink, quest, offer, now);
+}
+
+fn pass(state: &AppState, offer: Offer) {
+    let cfg = read(&state.cfg);
+    let rules = state.rules.read().unwrap_or_else(|p| p.into_inner());
+    match store_call(state, || quests::state::pass(&state.store, &cfg.quests, &rules.items)) {
+        Ok(true) => log(&state.paths, &format!("quest {} passed; chain broken", offer.quest_id)),
+        Ok(false) => {}
+        Err(e) => log(&state.paths, &format!("quest pass failed: {e:#}")),
+    }
+}
+
+fn accept(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, offer: Offer, now: DateTime<Utc>) {
+    let cfg = read(&state.cfg);
     match state.store.active_quest() {
         Ok(None) => {}
         Ok(Some(row)) => {
@@ -777,6 +824,7 @@ fn set_quests(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime
     if on {
         return;
     }
+    quest.choices.clear();
     if let Some((id, _, _)) = quest.pending.take() {
         guarded(state, "quest offer withdrawal", || sink.quest_offer_withdrawn(id));
     }
@@ -814,6 +862,7 @@ fn deadline_check_with(state: &AppState, sink: &dyn OutcomeSink, quest: &mut Que
         if now - *at > offer_ttl(offer) {
             let id = *id;
             quest.pending = None;
+            quest.choices.clear();
             log(&state.paths, &format!("quest offer {id} went stale; dropped"));
             guarded(state, "quest offer withdrawal", || sink.quest_offer_withdrawn(id));
         }
@@ -1324,10 +1373,77 @@ fallback = "Commit more."
         let mut sorted = ids.clone();
         sorted.sort();
         assert_eq!(sorted, ["second", "sure_thing", "third"]);
-        // Until plan 3 adds a pick, answering accepts the first.
+        // Answering `true` still accepts the first.
         handle(&f.state, &sink, &mut q, Msg::Answer(*id, true), Utc::now());
         assert_eq!(sink.updates(), vec![QuestStatus::Active]);
         assert_eq!(f.state.store.active_quest().unwrap().unwrap().quest_id, ids[0]);
+    }
+
+    /// Summon three quests with a crossroads horn; returns the choice's id and quest ids.
+    fn crossroads(f: &Fixture, sink: &RecSink, q: &mut QuestRuntime) -> (u64, Vec<String>) {
+        add_quest(f, "second");
+        add_quest(f, "third");
+        add_item(f, CROSSROADS);
+        stored_commit(f);
+        let row = f.state.store.insert_item("crossroads_horn", Utc::now()).unwrap();
+        let r = use_row(f, sink, q, row);
+        assert!(matches!(r, LootReply::Ok(_)), "{r:?}");
+        sink.choices.lock().unwrap()[0].clone()
+    }
+
+    #[test]
+    fn pick_accepts_the_chosen_quest() {
+        let f = quest_fixture();
+        let sink = RecSink::default();
+        let mut q = quiet();
+        let (id, ids) = crossroads(&f, &sink, &mut q);
+        assert_eq!(q.choices.len(), 3);
+        handle(&f.state, &sink, &mut q, Msg::Pick(id, ids[2].clone()), Utc::now());
+        assert_eq!(f.state.store.active_quest().unwrap().unwrap().quest_id, ids[2]);
+        assert!(q.pending.is_none() && q.choices.is_empty());
+    }
+
+    #[test]
+    fn pick_of_unknown_quest_is_ignored() {
+        let f = quest_fixture();
+        let sink = RecSink::default();
+        let mut q = quiet();
+        let (id, _) = crossroads(&f, &sink, &mut q);
+        handle(&f.state, &sink, &mut q, Msg::Pick(id, "nope".into()), Utc::now());
+        assert!(f.state.store.active_quest().unwrap().is_none());
+        assert_eq!(q.pending.as_ref().map(|p| p.0), Some(id));
+        assert_eq!(q.choices.len(), 3);
+    }
+
+    #[test]
+    fn pick_after_answer_is_ignored() {
+        let f = quest_fixture();
+        let sink = RecSink::default();
+        let mut q = quiet();
+        let (id, ids) = crossroads(&f, &sink, &mut q);
+        handle(&f.state, &sink, &mut q, Msg::Answer(id, false), Utc::now());
+        handle(&f.state, &sink, &mut q, Msg::Pick(id, ids[1].clone()), Utc::now());
+        assert!(f.state.store.active_quest().unwrap().is_none());
+    }
+
+    #[test]
+    fn pass_on_choice_counts_one_pass() {
+        let f = quest_fixture();
+        let sink = RecSink::default();
+        let mut q = quiet();
+        add_item(&f, include_str!("../../rpg-core/assets/items/hex_of_the_hasty_hand.toml"));
+        let hex = loot::parse_item(include_str!("../../rpg-core/assets/items/hex_of_the_hasty_hand.toml")).unwrap();
+        let row = f.state.store.insert_item("hex_of_the_hasty_hand", Utc::now()).unwrap();
+        for e in &hex.curse {
+            loot::effects::start(&f.state.store, row, "hex_of_the_hasty_hand", e, true, Utc::now()).unwrap();
+        }
+        assert!(loot::effects::armed(&f.state.store, "no_pass", true).unwrap().is_some());
+        let (id, _) = crossroads(&f, &sink, &mut q);
+        let before = passes(&f);
+        handle(&f.state, &sink, &mut q, Msg::Answer(id, false), Utc::now());
+        assert_eq!(passes(&f), before + 1);
+        assert!(loot::effects::armed(&f.state.store, "no_pass", true).unwrap().is_none());
+        assert!(q.choices.is_empty());
     }
 
     #[test]

@@ -136,7 +136,7 @@ body { user-select: none; -webkit-user-select: none; }
 .ach-b .desc:empty, .ach-b .rew:empty { display: none; }
 .ach-b .rew { margin-top: 10px; font-family: system-ui, sans-serif; font-size: 13px; color: var(--tier); }
 /* The quest-only parts stay hidden on every other banner. */
-.ach-b .goal, .ach-b .acts, .ach-b .stakes, .ach-b .fuse, .ach-b .spark { display: none; }
+.ach-b .goal, .ach-b .acts, .ach-b .stakes, .ach-b .fuse, .ach-b .spark, .ach-b .choices { display: none; }
 
 /* ---- Quest offer (style A, "Blood Contract") ----
    The same frame, recolored crimson; the tier rides on top through the [data-tier] rules
@@ -160,6 +160,32 @@ body { user-select: none; -webkit-user-select: none; }
 .ach-b.quest-b .pas { background: transparent; border-color: #ffe9e655; color: #ffe9e6aa; }
 .ach-b.quest-b .pas:hover { border-color: #ffe9e6aa; color: #ffe9e6; }
 .ach-b.quest-b .stakes { display: block; margin-top: 6px; font: 12px system-ui, sans-serif; color: #ffb3ab; }
+/* Quest choice (Crossroads Horn): rows replace the goal line and Accept; each row wears its own tier color. */
+.ach-b.choice-b { padding-top: 10px; padding-bottom: 12px; }
+.ach-b.choice-b .name { font-size: 20px; margin: 2px 0; }
+.ach-b.choice-b .desc { -webkit-line-clamp: 1; }
+.ach-b.choice-b .goal, .ach-b.choice-b .acc { display: none; }
+.ach-b.choice-b .acts { margin-top: 6px; }
+.ach-b.choice-b .acts button { padding: 4px 14px; }
+.ach-b.choice-b .stakes { margin-top: 4px; }
+.ach-b.choice-b .choices { display: block; list-style: none; margin: 6px 0 0; padding: 0; text-align: left; }
+.ach-b.choice-b .choices li { --rt: var(--gold); display: flex; align-items: center; gap: 10px; padding: 5px 10px; margin-top: 5px;
+  border: 1px solid var(--rt); border-left-width: 4px; border-radius: 6px; font-family: system-ui, sans-serif;
+  background: color-mix(in srgb, var(--rt) 12%, transparent); }
+.ach-b.choice-b .choices li[data-tier="Bronze"]    { --rt: var(--bronze); }
+.ach-b.choice-b .choices li[data-tier="Silver"]    { --rt: var(--silver); }
+.ach-b.choice-b .choices li[data-tier="Gold"]      { --rt: var(--gold); }
+.ach-b.choice-b .choices li[data-tier="Platinum"]  { --rt: var(--platinum); }
+.ach-b.choice-b .choices li[data-tier="Legendary"] { --rt: var(--legendary); }
+.ach-b.choice-b .choices li[data-tier="Celestial"] { --rt: var(--celestial); }
+.ach-b.choice-b .ci { flex: 1; min-width: 0; font-size: 11px; line-height: 1.25; }
+.ach-b.choice-b .cn { font-size: 13px; font-weight: 700; color: var(--rt); }
+.ach-b.choice-b .cg, .ach-b.choice-b .cm { display: inline; opacity: .85; }
+.ach-b.choice-b .cg::after { content: " · "; }
+.ach-b.choice-b .ct { font-style: italic; opacity: .75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ach-b.choice-b .take { flex: none; padding: 5px 12px; border-radius: 6px; font: 700 12px system-ui, sans-serif; cursor: pointer;
+  border: 1px solid transparent; background: var(--rt); color: #1a0306; }
+.ach-b.choice-b .take:hover { filter: brightness(1.15); }
 /* The burning fuse along the bottom edge (overlay.js shrinks it), its spark and smoke. */
 .ach-b.quest-b .fuse { display: block; position: absolute; left: 0; bottom: 0; height: 4px; width: 100%;
   transform-origin: left; background: linear-gradient(90deg, var(--q2), var(--q)); }

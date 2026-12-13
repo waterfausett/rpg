@@ -327,7 +327,7 @@
   }
 
   const $ = (id) => document.getElementById(id);
-  const bannerClass = (state) => "ach-b" + (offer ? " quest-b" : "") + (state ? " " + state : "");
+  const bannerClass = (state) => "ach-b" + (offer ? " quest-b" + (offer.choice ? " choice-b" : "") : "") + (state ? " " + state : "");
 
   function stopFuse() {
     if (offer && offer.raf) cancelAnimationFrame(offer.raf);
@@ -365,6 +365,42 @@
       reset();
       ev.emit("banner-done", { id: id });
     }, exit === "take" && !reducedMotion.matches ? TAKE_MS : FADE_MS));
+  }
+
+  // "Take it" on one of a choice's rows: pick that quest, then the accept exit.
+  function pick(questId) {
+    if (!offer || !offer.choice || offer.answered || current !== offer.id) return;
+    offer.answered = true;
+    ev.emit("quest-pick", { offer_id: offer.offerId, quest_id: questId });
+    dismiss(offer.id, "take");
+  }
+
+  // One <li> per choice, in its tier color: name, goal, "15 min · 600 exp", its text, "Take it".
+  function setChoices(list) {
+    const ul = $("choices");
+    ul.textContent = "";
+    const el = (tag, cls, text) => {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text !== undefined) e.textContent = text;
+      return e;
+    };
+    list.forEach((c) => {
+      const li = el("li");
+      li.dataset.tier = c.tier_label;
+      const info = el("div", "ci");
+      info.append(
+        el("div", "cn", c.name),
+        el("div", "cg", c.goal),
+        el("div", "cm", c.minutes + " min · " + num(c.reward) + " exp"),
+        el("div", "ct", c.text),
+      );
+      const btn = el("button", "take", "Take it");
+      btn.type = "button";
+      btn.addEventListener("click", (e) => { e.stopPropagation(); pick(c.quest_id); });
+      li.append(info, btn);
+      ul.append(li);
+    });
   }
 
   // Accept / Pass / the fuse burned out (accept = false).
@@ -428,14 +464,21 @@
     stopFuse();
     current = b.id;
     const q = b.quest;
-    offer = q ? { id: b.id, offerId: q.offer_id, secs: Math.max(1, q.offer_seconds), answered: false } : null;
+    offer = q ? { id: b.id, offerId: q.offer_id, secs: Math.max(1, q.offer_seconds), answered: false,
+                  choice: b.kind === "quest_choice" } : null;
     const set = (id, v) => { $(id).textContent = v || ""; };
     set("title", b.title);
     set("name", b.name);
     set("text", b.text);
     set("reward", b.reward); // the tier shows as the banner's color, not as text
     if (q) {
-      setGoal(q);
+      if (offer.choice) {
+        setChoices(b.choices || []);
+        $("goal").textContent = "";
+      } else {
+        setGoal(q);
+        $("choices").textContent = "";
+      }
       set("stakes", stakesText(q));
       $("fuse").style.transform = "scaleX(1)";
       $("spark").style.left = "100%";

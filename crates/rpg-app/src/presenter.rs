@@ -38,6 +38,8 @@ pub enum BannerKind {
     Notice,
     /// A quest offer with Accept / Pass; it jumps the queue and never waits out DND.
     QuestOffer,
+    /// Several summoned quests to pick one from (Crossroads Horn); queued and dropped like an offer.
+    QuestChoice,
     /// A sample achievement the user asked for (Settings → Notifications → Test): looks
     /// like an achievement banner, but jumps the queue like a notice and ignores DND.
     TestAchievement,
@@ -76,6 +78,8 @@ pub struct Banner {
     pub more: Option<(usize, u64)>,
     /// Quest offers: the runtime's offer id and the offer. `text` starts as its fallback.
     pub offer: Option<(u64, Offer)>,
+    /// Quest choices: every offer to pick from (`offer` holds the first). Empty otherwise.
+    pub choices: Vec<Offer>,
 }
 
 #[derive(Default)]
@@ -157,6 +161,7 @@ impl Presenter {
             flavor: None,
             more: None,
             offer: None,
+            choices: vec![],
         });
     }
 
@@ -181,6 +186,7 @@ impl Presenter {
             flavor: None,
             more: None,
             offer: None,
+            choices: vec![],
         });
     }
 
@@ -199,6 +205,27 @@ impl Presenter {
             flavor: None,
             more: None,
             offer: Some((id, offer)),
+            choices: vec![],
+        });
+    }
+
+    /// Queue a choice of several summoned quests under `id`, at the head like `offer`.
+    pub fn choice(&mut self, id: u64, offers: Vec<Offer>) {
+        let Some(first) = offers.first().cloned() else { return };
+        let tier = offers.iter().map(|o| o.tier).max_by_key(|t| t.rank());
+        self.banners.push_front(Banner {
+            kind: BannerKind::QuestChoice,
+            title: "◆ CHOOSE YOUR QUEST ◆".into(),
+            name: "The Crossroads".into(),
+            text: format!("{} roads, one horn. Pick fast.", offers.len()),
+            text_ready: true,
+            reward: String::new(),
+            tier,
+            sound_key: SoundKey::Silent,
+            flavor: None,
+            more: None,
+            offer: Some((id, first)),
+            choices: offers,
         });
     }
 
@@ -219,7 +246,7 @@ impl Presenter {
         if on {
             self.toasts.clear();
             let withdrawn = self.banners.iter().filter_map(offer_id).collect();
-            self.banners.retain(|b| b.kind != BannerKind::QuestOffer);
+            self.banners.retain(|b| !is_offer(b.kind));
             return withdrawn;
         } else if was {
             self.collapse_backlog();
@@ -238,7 +265,7 @@ impl Presenter {
         let mut notices = vec![];
         for b in self.banners.drain(..) {
             match b.kind {
-                BannerKind::Notice | BannerKind::QuestOffer | BannerKind::TestAchievement => notices.push(b),
+                BannerKind::Notice | BannerKind::QuestOffer | BannerKind::QuestChoice | BannerKind::TestAchievement => notices.push(b),
                 BannerKind::Achievement => achievements.push(b),
                 BannerKind::AwaySummary => {
                     let (n, xp) = b.more.unwrap_or_default();
@@ -289,7 +316,7 @@ impl Presenter {
         match b.kind {
             k if ignores_dnd(k) => Some(b),
             _ if !self.dnd => Some(b),
-            BannerKind::QuestOffer => {
+            k if is_offer(k) => {
                 self.showing = false;
                 None
             }
@@ -304,6 +331,11 @@ impl Presenter {
 /// Banners the user just asked for: they show even under DND.
 fn ignores_dnd(kind: BannerKind) -> bool {
     matches!(kind, BannerKind::Notice | BannerKind::TestAchievement)
+}
+
+/// Banners with an offer id: they are dropped, not requeued, when DND comes on.
+fn is_offer(kind: BannerKind) -> bool {
+    matches!(kind, BannerKind::QuestOffer | BannerKind::QuestChoice)
 }
 
 fn offer_id(b: &Banner) -> Option<u64> {
@@ -354,6 +386,7 @@ fn collapse(mut achs: Vec<Banner>, carried: (usize, u64), away: bool) -> Vec<Ban
             flavor: None,
             more: Some((n, xp)),
             offer: None,
+            choices: vec![],
         });
     }
     achs
@@ -372,6 +405,7 @@ fn achievement(ev: &Event, u: &Unlock) -> Banner {
         text_ready: false,
         more: None,
         offer: None,
+        choices: vec![],
     }
 }
 
@@ -388,6 +422,7 @@ fn level_up(level: u32) -> Banner {
         text_ready: true,
         more: None,
         offer: None,
+        choices: vec![],
     }
 }
 
@@ -910,6 +945,40 @@ mod tests {
         assert_eq!(b.sound_key, SoundKey::Silent, "offers make no sound");
         p.banner_done();
         assert_eq!(names(&mut p), vec!["Ach 1", "Ach 2"]);
+    }
+
+    #[test]
+    fn choice_jumps_queue_with_every_offer() {
+        let mut p = Presenter::new();
+        p.push(&batch(vec![unlock(1, Tier::Bronze, 100)]), false);
+        let mut low = offer("Low");
+        low.tier = Tier::Bronze;
+        p.choice(7, vec![low, offer("Mid"), offer("High")]);
+        let b = p.next_banner().unwrap();
+        assert_eq!(b.kind, BannerKind::QuestChoice);
+        assert_eq!(b.choices.len(), 3);
+        assert_eq!(b.offer.as_ref().unwrap().0, 7);
+        assert_eq!(b.name, "The Crossroads");
+        assert_eq!(b.text, "3 roads, one horn. Pick fast.");
+        assert_eq!(b.tier, Some(Tier::Gold));
+        assert_eq!(b.sound_key, SoundKey::Silent);
+        assert_eq!(p.confirm_show(b).map(|b| b.kind), Some(BannerKind::QuestChoice));
+    }
+
+    #[test]
+    fn choice_dropped_under_dnd() {
+        let mut p = Presenter::new();
+        p.choice(7, vec![offer("A"), offer("B")]);
+        assert_eq!(p.set_dnd(true), vec![7]);
+        assert!(p.next_banner().is_none());
+        p.set_dnd(false);
+        assert!(p.next_banner().is_none());
+        p.choice(8, vec![offer("A"), offer("B")]);
+        let b = p.next_banner().unwrap();
+        p.banner_done();
+        p.set_dnd(true);
+        assert!(p.confirm_show(b).is_none(), "dropped, not requeued");
+        assert!(p.next_banner().is_none());
     }
 
     #[test]

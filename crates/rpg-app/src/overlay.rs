@@ -66,6 +66,20 @@ struct BannerPayload {
     reward: String,
     tier: Option<&'static str>,
     quest: Option<QuestOfferPayload>,
+    /// A quest choice: every quest to pick from (empty otherwise). `quest` describes the first.
+    choices: Vec<ChoicePayload>,
+}
+
+/// One row of a quest choice banner.
+#[derive(Serialize, Clone)]
+struct ChoicePayload {
+    quest_id: String,
+    name: String,
+    tier_label: &'static str,
+    goal: String,
+    minutes: u32,
+    reward: u64,
+    text: String,
 }
 
 /// What the offer banner shows beyond the common fields. The page runs the fuse.
@@ -83,6 +97,12 @@ struct QuestOfferPayload {
     /// Passes (or ignored offers) left before the chain breaks, counting this one.
     passes_left: u32,
     offer_seconds: u64,
+}
+
+#[derive(Deserialize)]
+struct PickPayload {
+    offer_id: u64,
+    quest_id: String,
 }
 
 #[derive(Deserialize)]
@@ -331,6 +351,24 @@ impl OverlaySink {
             }
         });
 
+        // A quest choice's "Take it": the same freshness guard as an answer.
+        let i = inner.clone();
+        app.listen_any("quest-pick", move |e| {
+            let Ok(p) = serde_json::from_str::<PickPayload>(e.payload()) else { return };
+            let fresh = match i.flow().current.as_mut() {
+                Some(c) if c.offer == Some(p.offer_id) && c.shown.is_some() && !c.answered => {
+                    c.answered = true;
+                    true
+                }
+                _ => false,
+            };
+            if fresh {
+                if let Some(rt) = runtime(&i) {
+                    rt.pick_offer(p.offer_id, p.quest_id);
+                }
+            }
+        });
+
         // The pill page reports the pill's size when it settles, and ahead of a change that grows
         // it; `null` once it is gone. The pill window follows it; the exp toasts stack above it.
         let i = inner.clone();
@@ -456,10 +494,20 @@ impl OutcomeSink for OverlaySink {
         }
     }
 
-    /// Until the banner can show a pick (plan 3), the first offer shows; answering `id` accepts it.
+    /// Jumps the banner queue like an offer; under DND it is dropped at once.
     fn quest_choice(&self, id: u64, offers: Vec<Offer>) {
-        if let Some(first) = offers.into_iter().next() {
-            self.quest_offer(id, first);
+        let queued = {
+            let mut f = self.0.flow();
+            let dnd = self.0.toggles.dnd.load(Ordering::Relaxed);
+            if !dnd {
+                f.presenter.choice(id, offers);
+            }
+            !dnd
+        };
+        if queued {
+            pump(&self.0);
+        } else {
+            drop_offer(&self.0, id);
         }
     }
 
@@ -847,6 +895,7 @@ fn payload(id: u64, b: &Banner) -> BannerPayload {
             BannerKind::AwaySummary => "summary",
             BannerKind::Notice => "notice",
             BannerKind::QuestOffer => "quest_offer",
+            BannerKind::QuestChoice => "quest_choice",
         },
         title: b.title.clone(),
         name: b.name.clone(),
@@ -865,6 +914,19 @@ fn payload(id: u64, b: &Banner) -> BannerPayload {
             passes_left: o.max_passes.saturating_sub(o.passes),
             offer_seconds: o.offer_seconds,
         }),
+        choices: b
+            .choices
+            .iter()
+            .map(|o| ChoicePayload {
+                quest_id: o.quest_id.clone(),
+                name: o.name.clone(),
+                tier_label: o.tier.label(),
+                goal: o.step_labels.join(" → "),
+                minutes: o.minutes,
+                reward: o.reward,
+                text: o.fallback.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -1045,12 +1107,11 @@ fallback = "LADDER"
         assert_eq!(st.store.list_unlocks().unwrap()[0].flavor_text.as_deref(), Some("LADDER"));
     }
 
-    #[test]
-    fn offer_payload_carries_the_quest_fields() {
+    fn test_offer(quest_id: &str, name: &str) -> Offer {
         let ev = Event::new(EventKind::Commit, Source::Git, Some("r".into()), serde_json::json!({}));
-        let offer = Offer {
-            quest_id: "ship_it".into(),
-            name: "Ship It".into(),
+        Offer {
+            quest_id: quest_id.into(),
+            name: name.into(),
             tier: Tier::Gold,
             fallback: "Go.".into(),
             flavor: rpg_core::rules::Flavor::Static,
@@ -1069,7 +1130,28 @@ fallback = "LADDER"
             can_pass: true,
             drop_chance: 0.6,
             offer_seconds: 90,
-        };
+        }
+    }
+
+    #[test]
+    fn choice_payload_lists_every_offer() {
+        let mut p = Presenter::new();
+        p.choice(7, vec![test_offer("a", "A"), test_offer("b", "B"), test_offer("c", "C")]);
+        let b = p.next_banner().unwrap();
+        let v = serde_json::to_value(payload(3, &b)).unwrap();
+        assert_eq!(v["kind"], "quest_choice");
+        assert_eq!(v["quest"]["offer_id"], 7);
+        let ids: Vec<_> = v["choices"].as_array().unwrap().iter().map(|c| c["quest_id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(v["choices"][1]["goal"], "push → pr_opened");
+        assert_eq!(v["choices"][1]["text"], "Go.");
+        assert_eq!(v["choices"][1]["tier_label"], "Gold");
+        assert_eq!((v["choices"][1]["minutes"].as_u64(), v["choices"][1]["reward"].as_u64()), (Some(15), Some(600)));
+    }
+
+    #[test]
+    fn offer_payload_carries_the_quest_fields() {
+        let offer = test_offer("ship_it", "Ship It");
         let mut p = Presenter::new();
         p.offer(9, offer);
         let b = p.next_banner().unwrap();
@@ -1087,6 +1169,7 @@ fallback = "LADDER"
         p.notice(false, "x", "y");
         let v = serde_json::to_value(payload(4, &p.next_banner().unwrap())).unwrap();
         assert!(v["quest"].is_null(), "other banners carry no quest");
+        assert!(v["choices"].as_array().unwrap().is_empty());
     }
 
     #[test]
