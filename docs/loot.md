@@ -114,8 +114,8 @@ A cursed item is its own file with a `curse` list. Its upside is in `effects` an
 
 - **Disguise.** Until revealed, the item shows as the item it `looks_like`: that name, tier and icon, but its own `flavor`, which is written to hint that something is off. Everywhere the app shows it (sheet, banners), it is the disguise. A disguised item doesn't stack with the real one. It is its own stack, which is a small tell.
 - **Reveal by use.** Using a disguised item runs `effects` and `curse` together and shows a crimson **CURSED** banner with the item's `curse_fallback`. On the sheet, a card shows the disguise struck through, then the true item and its curse. A `curse_revealed` event is recorded (`how = "used"`).
-- **Reveal by Identify.** A Scroll of Identify on a disguised item shows its true name and curse without using it (`how = "identified"`). On a real item it says so: it's exactly what it looks like.
-- **Reveal by equip.** Equipping a cursed charm reveals it (`how = "equipped"`).
+- **Reveal by Identify.** A Scroll of Identify on a disguised item shows its true name and curse without using it (`how = "identified"`). It also shows the overlay CURSED banner. On a real item it says so: it's exactly what it looks like.
+- **Reveal by equip.** Equipping a cursed charm reveals it (`how = "equipped"`) and shows the overlay CURSED banner.
 - **Known for good.** Once a cursed item is revealed, its item id is known: every copy you hold or find later shows under its true name. It is remembered per item id, not per copy. A known cursed item is still usable. You just know what you're drinking.
 - **Sticky charms.** A cursed charm **can't be unequipped until its curse ends**. When it ends, that copy is clean for good and keeps its upside. The curse's length counts while the charm is worn, so a stuck charm always comes off in the end.
 - A curse never takes exp you already earned, and every lasting curse effect has a length.

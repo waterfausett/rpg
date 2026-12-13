@@ -430,6 +430,13 @@
     ev.emit("quest-tool", { effect: "reroll" });
   }
 
+  // The app refused the Reroll: if that offer is still up and unanswered, drop the button and say why.
+  function rerollRefused(p) {
+    if (!offer || offer.choice || offer.answered || current !== offer.id || p.offer_id !== offer.offerId) return;
+    $("reroll").hidden = true;
+    $("rerollwhy").textContent = p.reason || "";
+  }
+
   // Accept / Pass / the fuse burned out (accept = false).
   function answer(accept) {
     if (!offer || offer.answered || current !== offer.id) return;
@@ -447,12 +454,14 @@
     return chance > 0 ? " · may drop loot (" + Math.round(chance * 100) + "%)" : "";
   }
 
-  function stakesText(q) {
-    if (q.can_pass === false) return "No passing this one. Running out still counts." + dropText(q.drop_chance);
+  // A choice's `can_pass` is global (read from the first offer), and each row shows its own drop
+  // chance, so a choice's stakes line carries no drop suffix.
+  function stakesText(q, choice) {
+    const drop = choice ? "" : dropText(q.drop_chance);
+    if (q.can_pass === false) return "No passing this one. Running out still counts." + drop;
     const n = q.passes_left;
     const breaks = n > 1 ? n + " more passes breaks it" : "passing breaks it";
-    return "Chain " + mult(q.multiplier) + " → " + mult(q.next_multiplier) + " on success · " + breaks
-      + dropText(q.drop_chance);
+    return "Chain " + mult(q.multiplier) + " → " + mult(q.next_multiplier) + " on success · " + breaks + drop;
   }
 
   // "<steps> · <b>15 min</b> · 400 exp × 1.5 = <b>600</b>", built without innerHTML.
@@ -513,7 +522,8 @@
         setGoal(q);
         $("choices").textContent = "";
       }
-      set("stakes", stakesText(q));
+      set("stakes", stakesText(q, offer.choice));
+      $("rerollwhy").textContent = "";
       $("pass").hidden = q.can_pass === false;
       $("reroll").hidden = !q.reroll || offer.choice;
       $("reroll").disabled = false;
@@ -573,6 +583,7 @@
       banner.addEventListener("click", () => { if (!offer) dismiss(current); });
       $("accept").addEventListener("click", (e) => { e.stopPropagation(); answer(true); });
       $("pass").addEventListener("click", (e) => { e.stopPropagation(); answer(false); });
+      await ev.listen("quest-reroll-refused", (e) => rerollRefused(e.payload));
       $("reroll").addEventListener("click", (e) => { e.stopPropagation(); reroll(); });
       // Hovering holds the banner so it can be read; leaving starts a short grace.
       // Not for offers: the fuse decides.

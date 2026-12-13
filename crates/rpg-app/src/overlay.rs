@@ -408,8 +408,19 @@ impl OverlaySink {
                     LootReply::Refused(t) | LootReply::Failed(t) => {
                         // The page disabled the button: send the pill again to bring it back.
                         refresh_pill_tools(&inner, true);
-                        inner.flow().presenter.notice(false, "Couldn't use it", &t);
-                        pump(&inner);
+                        let offer = inner.flow().current.as_ref().and_then(|c| c.offer);
+                        match refusal_route(effect, offer) {
+                            RefusalRoute::Banner(offer_id) => {
+                                let payload = serde_json::json!({ "offer_id": offer_id, "reason": t });
+                                if let Err(e) = inner.app.emit_to(BANNER, "quest-reroll-refused", payload) {
+                                    log(&inner.state.paths, &format!("reroll refusal event failed: {e}"));
+                                }
+                            }
+                            RefusalRoute::Notice => {
+                                inner.flow().presenter.notice(false, "Couldn't use it", &t);
+                                pump(&inner);
+                            }
+                        }
                     }
                     LootReply::Ok(_) => {}
                 }
@@ -518,7 +529,8 @@ impl OverlaySink {
 
 impl OutcomeSink for OverlaySink {
     fn present(&self, batch: Vec<(Event, Outcome)>, away: bool) {
-        // Cloned before taking the flow lock: the rules lock is never held across it.
+        // Cloned before taking the flow lock: the rules lock is never held across it. Callers
+        // must not hold the rules lock either (a queued writer would block this read).
         let items = self.0.state.rules.read().unwrap_or_else(|p| p.into_inner()).items.clone();
         self.0.flow().presenter.push(&batch, away, &items);
         pump(&self.0);
@@ -765,6 +777,23 @@ fn current_tools(state: &AppState) -> Vec<Tool> {
         log(&state.paths, &format!("listing tools failed: {e:#}"));
         Vec::new()
     })
+}
+
+/// Where a refused tool use is reported.
+#[derive(Debug, PartialEq)]
+enum RefusalRoute {
+    /// To the offer banner (it hides its Reroll and says why), for the offer with this id.
+    Banner(u64),
+    /// As a "Couldn't use it" notice.
+    Notice,
+}
+
+/// A refused Reroll goes to the banner showing offer `offer`; any other refusal is a notice.
+fn refusal_route(effect: &str, offer: Option<u64>) -> RefusalRoute {
+    match (effect, offer) {
+        ("reroll", Some(id)) => RefusalRoute::Banner(id),
+        _ => RefusalRoute::Notice,
+    }
 }
 
 /// Recompute the bag's tools and, while the pill is live, store them on it and send it to the
@@ -1124,6 +1153,14 @@ pub fn resolve_flavor(state: &AppState, unlock: &Unlock, ev: &Event) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reroll_refusals_go_to_the_banner_others_to_a_notice() {
+        assert_eq!(refusal_route("reroll", Some(7)), RefusalRoute::Banner(7));
+        assert_eq!(refusal_route("reroll", None), RefusalRoute::Notice, "no offer showing");
+        assert_eq!(refusal_route("quest_time", Some(7)), RefusalRoute::Notice);
+        assert_eq!(refusal_route("chain_ward", None), RefusalRoute::Notice);
+    }
     use anyhow::Result;
     use rpg_core::config::Config;
     use rpg_core::engine;

@@ -65,6 +65,9 @@ pub fn make_gen(llm: &LlmConfig, paths: &Paths) -> Option<Arc<dyn TextGen>> {
 
 /// Receives processed batches. `away` is true for the startup batch (events
 /// that arrived while the app was closed).
+///
+/// Sink methods may read `state.rules` themselves, so callers must not hold a rules guard
+/// (clone with `read` or scope the guard) while calling one.
 pub trait OutcomeSink: Send + Sync {
     fn present(&self, batch: Vec<(Event, Outcome)>, away: bool);
     /// Whether an offer could be shown right now (not in DND, quests on).
@@ -564,10 +567,14 @@ pub(crate) fn drop_loot(state: &AppState, sink: &dyn OutcomeSink, sources: &[Dro
     if sources.is_empty() {
         return;
     }
-    let rules = state.rules.read().unwrap_or_else(|p| p.into_inner());
     let cfg = read(&state.cfg);
     let tz = local_offset(now);
-    match store_call(state, || loot::drops::roll_drops(&state.store, &rules, &cfg, sources, now, tz, &mut || fastrand::f64())) {
+    // The rules guard covers the roll only: the sink may read `state.rules` itself.
+    let rolled = {
+        let rules = state.rules.read().unwrap_or_else(|p| p.into_inner());
+        store_call(state, || loot::drops::roll_drops(&state.store, &rules, &cfg, sources, now, tz, &mut || fastrand::f64()))
+    };
+    match rolled {
         Ok(drops) if !drops.is_empty() => guarded(state, "presenting drops", || sink.present(drops, false)),
         Ok(_) => {}
         Err(e) => log(&state.paths, &format!("loot drop failed: {e:#}")),
@@ -579,20 +586,28 @@ fn maybe_offer(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntim
     if !quest.enabled || quest.pending.is_some() || events.is_empty() || !sink.offers_allowed() {
         return;
     }
-    let rules = state.rules.read().unwrap_or_else(|p| p.into_inner());
     let mut cfg = read(&state.cfg);
     // The session toggle, not the file, decides (they start equal).
     cfg.quests.enabled = true;
     let tz = local_offset(now);
-    for ev in events {
-        match store_call(state, || quests::state::offer_for(&state.store, &rules.quests, &rules.items, &cfg, ev, now, tz, &mut || fastrand::f64())) {
-            Ok(Some(offer)) => {
-                raise(state, sink, quest, offer, now);
-                return;
+    // The rules guard is released before raising: the sink may read `state.rules` itself.
+    let found = {
+        let rules = state.rules.read().unwrap_or_else(|p| p.into_inner());
+        let mut found = None;
+        for ev in events {
+            match store_call(state, || quests::state::offer_for(&state.store, &rules.quests, &rules.items, &cfg, ev, now, tz, &mut || fastrand::f64())) {
+                Ok(Some(offer)) => {
+                    found = Some(offer);
+                    break;
+                }
+                Ok(None) => {}
+                Err(e) => log(&state.paths, &format!("quest offer for {} failed: {e:#}", ev.id)),
             }
-            Ok(None) => {}
-            Err(e) => log(&state.paths, &format!("quest offer for {} failed: {e:#}", ev.id)),
         }
+        found
+    };
+    if let Some(offer) = found {
+        raise(state, sink, quest, offer, now);
     }
 }
 

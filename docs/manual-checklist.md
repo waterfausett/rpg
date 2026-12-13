@@ -150,10 +150,10 @@ With that seeded, open the character sheet's **Inventory** tab (after Quests):
 - [ ] **Use** on the real Tonic of Focus: it leaves the list and Active effects shows `Tonic of Focus ×1.5 exp on commit · 5 left`.
 - [ ] With no active quest, the Hourglass's **Use** is disabled and reads `No active quest.` beside it. Accept a quest and, within 5 seconds, it turns on.
 - [ ] Crossroads Horn: a banner lists 3 quests; Take it starts that one; Pass counts one pass.
-- [ ] Scroll of Identify: **Use** opens a picker with "A hidden achievement" and your other bag stacks. Pick the Hex's Tonic of Focus: a crimson "Identified" card shows Tonic of Focus struck through, then Hex of the Hasty Hand and its curse, and the stack now shows its true name. Identify the real tonic instead: the card reads `It's exactly what it looks like.` With a hidden achievement left, "A hidden achievement" names it on the card, with its hint.
+- [ ] Scroll of Identify: **Use** opens a picker with "A hidden achievement" and your other bag stacks. Pick the Hex's Tonic of Focus: a crimson "Identified" card shows Tonic of Focus struck through, then Hex of the Hasty Hand and its curse, and the stack now shows its true name. Identify the real tonic instead: the card reads `It's exactly what it looks like.` With a hidden achievement left, "A hidden achievement" names it on the card, with its hint, and **Show on Achievements** switches tabs.
 - [ ] Use the disguised Hex (before identifying it): a crimson "Cursed!" card shows the disguise struck through, then the true item and its curse text, and Active effects lists the curse line in crimson.
 - [ ] A box drop shows a banner in its tier colors with the loot sound; none under DND (the box still lands in the inventory).
-- [ ] Using an unknown cursed item shows a crimson CURSED banner.
+- [ ] Using an unknown cursed item shows a crimson CURSED overlay banner (besides the sheet's Cursed! card).
 - [ ] Settings lists a Loot drop sound.
 - [ ] A refused action (e.g. **Use** something whose reason only just appeared, or **Equip** with every slot full) shows the reason in crimson next to the button for about 4 seconds.
 - [ ] Charms heading reads `Charms (0 of 1 slots; next at Lv 5)` at level 1 (the "next at" part is gone at level 35). Empty slots show `◇ empty` and locked ones `🔒 Lv N`.

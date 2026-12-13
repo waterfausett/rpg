@@ -145,7 +145,7 @@ body { user-select: none; -webkit-user-select: none; }
 /* A no_pass curse hides Pass (and the empty button row on a choice). */
 .ach-b .acts[hidden], .ach-b .acts button[hidden] { display: none !important; }
 /* The quest-only parts stay hidden on every other banner. */
-.ach-b .goal, .ach-b .acts, .ach-b .stakes, .ach-b .fuse, .ach-b .spark, .ach-b .choices { display: none; }
+.ach-b .rerollwhy, .ach-b .goal, .ach-b .acts, .ach-b .stakes, .ach-b .fuse, .ach-b .spark, .ach-b .choices { display: none; }
 
 /* A revealed curse: the same frame in crimson (it has no tier). A drop uses the tier colors. */
 .ach-b[data-kind="curse"] { --tier: #ff4d5e; --tint: #4a0f18; --glow: 28px; --glow-a: 60%; color: #ffe9e6;
@@ -184,6 +184,8 @@ body { user-select: none; -webkit-user-select: none; }
 .ach-b.choice-b .goal, .ach-b.choice-b .acc, .ach-b.choice-b .rer { display: none; }
 .ach-b.choice-b .acts { margin-top: 6px; }
 .ach-b.choice-b .acts button { padding: 4px 14px; }
+.ach-b.quest-b .rerollwhy:empty { display: none; }
+.ach-b.quest-b .rerollwhy { display: block; margin-top: 4px; font: 12px system-ui, sans-serif; color: #ffd9a8; }
 .ach-b.choice-b .stakes { margin-top: 4px; }
 .ach-b.choice-b .choices { display: block; list-style: none; margin: 6px 0 0; padding: 0; text-align: left; }
 .ach-b.choice-b .choices li { --rt: var(--gold); display: flex; align-items: center; gap: 10px; padding: 5px 10px; margin-top: 5px;
