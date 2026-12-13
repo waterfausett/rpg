@@ -121,7 +121,7 @@ body { user-select: none; -webkit-user-select: none; }
 .ach-b { --tier: var(--gold); --tint: #4a3500; --glow: 18px; --glow-a: 33%;
          /* inset leaves room in the window for the full glow; keep in sync with BANNER_INSET in overlay.rs.
             The frame grows with its text; the window fits the tallest (BANNER_SIZE). */
-         position: fixed; inset: 40px 40px auto; min-height: 200px; max-height: 320px; box-sizing: border-box; display: flex; flex-direction: column;
+         position: fixed; inset: 40px 40px auto; min-height: 200px; max-height: 380px; box-sizing: border-box; display: flex; flex-direction: column;
          justify-content: center; background: radial-gradient(circle at 50% 0%, var(--tint), #140e00 70%);
          border: 2px solid var(--tier); color: #fff3cf; text-align: center; padding: 16px 22px; border-radius: 12px;
          font-family: Georgia, serif; cursor: pointer; overflow: hidden;

@@ -25,10 +25,10 @@ const TOAST_SIZE: (f64, f64) = (360.0, 400.0);
 /// The closed pill (270x34) plus `PILL_MARGIN` all round: the pill window's size until the
 /// page reports the real one.
 const PILL_SIZE: (f64, f64) = (286.0, 50.0);
-/// The banner frame is 540 wide and grows with its text from 200 to 320 tall (CSS
+/// The banner frame is 540 wide and grows with its text from 200 to 380 tall (CSS
 /// `min-height` / `max-height`); the window fits the tallest frame plus BANNER_INSET on every
 /// side so the tier glow (up to 32px, plus the flash) is not cut off at the window edge.
-const BANNER_SIZE: (f64, f64) = (620.0, 400.0);
+const BANNER_SIZE: (f64, f64) = (620.0, 460.0);
 /// The frame before the page reports its real rect (`banner-rect`): the smallest one.
 const BANNER_FRAME: Rect = Rect { x: BANNER_INSET, y: BANNER_INSET, w: 540.0, h: 200.0 };
 /// Must match the `.ach-b` `inset` in `ui/overlay/overlay.css`.
@@ -1176,9 +1176,9 @@ fallback = "LADDER"
     fn banner_window_leaves_room_for_the_glow() {
         let css = include_str!("../../../ui/overlay/overlay.css");
         assert!(css.contains(&format!("inset: {BANNER_INSET}px")), "overlay.css .ach-b inset != BANNER_INSET");
-        assert!(css.contains("min-height: 200px") && css.contains("max-height: 320px"), "overlay.css .ach-b height range");
-        // The frame is 540 wide and at most 320 tall, with room for the strongest glow (32px) around it.
-        assert_eq!((BANNER_SIZE.0 - 2.0 * BANNER_INSET, BANNER_SIZE.1 - 2.0 * BANNER_INSET), (540.0, 320.0));
+        assert!(css.contains("min-height: 200px") && css.contains("max-height: 380px"), "overlay.css .ach-b height range");
+        // The frame is 540 wide and at most 380 tall, with room for the strongest glow (32px) around it.
+        assert_eq!((BANNER_SIZE.0 - 2.0 * BANNER_INSET, BANNER_SIZE.1 - 2.0 * BANNER_INSET), (540.0, 380.0));
         assert_eq!((BANNER_FRAME.x, BANNER_FRAME.y, BANNER_FRAME.w, BANNER_FRAME.h), (BANNER_INSET, BANNER_INSET, 540.0, 200.0));
     }
 
