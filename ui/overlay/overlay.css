@@ -69,7 +69,9 @@ body { user-select: none; -webkit-user-select: none; }
 .qp .tconfirm ul { margin: 0 0 8px; }
 .qp .tconfirm li { opacity: 1; padding: 1px 0; font-size: 12px; line-height: 1.35; white-space: normal; }
 .qp .tconfirm .tbtns { display: flex; gap: 6px; }
+/* Solid, so it stays solid on hover (the generic button hover is a translucent wash). */
 .qp .tools .tconfirm .tuse { background: var(--q2); color: #1a0b05; }
+.qp .tools .tconfirm .tuse:hover:not(:disabled) { background: color-mix(in srgb, var(--q2) 82%, #fff); }
 /* The last 2 minutes. */
 .qp.hurry { animation: qp-hurry 1s ease-in-out infinite; }
 .qp:is(.won, .lost) { cursor: default; }
