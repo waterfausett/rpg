@@ -1482,7 +1482,7 @@ fallback = "Commit more."
         f.state.store.mark_known("item", "jinxed_horn", Utc::now()).unwrap();
         let row = f.state.store.insert_item("jinxed_horn", Utc::now()).unwrap();
         let LootReply::Ok(v) = use_row(&f, &sink, &mut q, row) else { panic!("jinxed horn refused") };
-        assert_eq!(v["curse"]["name"], "Jinxed Horn");
+        assert_eq!(v["curse"]["face"]["name"], "Jinxed Horn");
         assert!(loot::effects::armed(&f.state.store, "forced_summon", true).unwrap().is_some());
         try_forced_summon(&f.state, &sink, &mut q, Utc::now());
         assert_eq!(sink.offers().len(), 1, "a quest is active: nothing yet");

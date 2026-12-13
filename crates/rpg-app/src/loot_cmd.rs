@@ -96,19 +96,31 @@ fn exec(state: &AppState, rules: &Rules, cfg: &Config, ctx: &UseCtx, cmd: LootCm
             Ok(Done { reply: json!({ "opened": opened }), outcome: Some(out), ..Done::default() })
         }
         LootCmd::Use { row, target } => {
+            // Faces before the action: what the used item and an Identify target looked like.
+            let was_used = face_before(store, rules, row)?;
+            let was_target = match target {
+                Target::Item(t) => face_before(store, rules, t)?,
+                _ => None,
+            };
             let r = actions::use_item(store, rules, cfg, row, &target, ctx, now, tz, roll)?;
             let used = view::face_of(store, rules, &r.item_id, Category::Consumable)?;
-            let curse = if r.cursed { curse_json(rules, &r.item_id) } else { Value::Null };
+            let curse = match (r.cursed, was_used) {
+                (true, Some(was)) => curse_json(store, rules, was, &r.item_id, Category::Consumable)?,
+                _ => Value::Null,
+            };
             let identified = match &r.identified {
                 None => Value::Null,
                 Some(Identified::Rule(id)) => {
-                    let name = rules.list.iter().find(|x| &x.id == id).map_or(id.as_str(), |x| x.name.as_str());
-                    json!({ "kind": "rule", "name": name })
+                    let rule = rules.list.iter().find(|x| &x.id == id);
+                    let name = rule.map_or(id.as_str(), |x| x.name.as_str());
+                    json!({ "kind": "rule", "id": id, "name": name, "hint": rule.and_then(|x| x.hint.clone()) })
                 }
                 Some(Identified::Item { item_id, cursed }) => {
                     // An item with no definition shows as an Unknown relic, never its raw id.
-                    let name = view::face_of(store, rules, item_id, Category::Consumable)?.name;
-                    json!({ "kind": "item", "name": name, "cursed": cursed })
+                    let category = was_target.as_ref().map_or(Category::Consumable, |w| w.category);
+                    let face = view::face_of(store, rules, item_id, category)?;
+                    let was = was_target.unwrap_or_else(|| face.clone());
+                    json!({ "kind": "item", "was": was, "face": face, "cursed": cursed })
                 }
             };
             let reply = json!({ "used": used, "curse": curse, "identified": identified });
@@ -119,10 +131,14 @@ fn exec(state: &AppState, rules: &Rules, cfg: &Config, ctx: &UseCtx, cmd: LootCm
             let item = store.item_row(row)?.filter(|r| r.state == ItemState::Bag);
             let def = item.as_ref().and_then(|i| rules.items.iter().find(|d| d.id == i.item_id).map(|d| (i, d)));
             let cursing = def.is_some_and(|(i, d)| d.is_cursed() && !i.clean);
+            let was = match def {
+                Some((i, d)) if cursing => Some((view::face_of(store, rules, &i.item_id, d.category)?, d.id.clone(), d.category)),
+                _ => None,
+            };
             let out = actions::equip(store, rules, cfg, row, now, tz)?;
-            let curse = match def {
-                Some((_, d)) if cursing => curse_json(rules, &d.id),
-                _ => Value::Null,
+            let curse = match was {
+                Some((was, id, category)) => curse_json(store, rules, was, &id, category)?,
+                None => Value::Null,
             };
             Ok(Done { reply: json!({ "curse": curse }), outcome: Some(out), ..Done::default() })
         }
@@ -151,12 +167,19 @@ fn opened_json(state: &AppState, rules: &Rules, o: &boxes::Opened) -> Result<Val
     Ok(json!({ "box_id": o.box_id, "tier": o.tier, "items": items }))
 }
 
-/// A revealed curse: the item's true name and its curse text.
-fn curse_json(rules: &Rules, item_id: &str) -> Value {
-    match rules.items.iter().find(|d| d.id == item_id) {
-        Some(d) => json!({ "name": d.name, "text": d.curse_fallback.clone().unwrap_or_default() }),
-        None => Value::Null,
+/// What bag row `row` shows as now (its disguise while unknown), or `None` if it's gone.
+fn face_before(store: &rpg_core::store::Store, rules: &Rules, row: i64) -> Result<Option<view::ItemFace>> {
+    match store.item_row(row)? {
+        Some(r) => Ok(Some(view::face_of(store, rules, &r.item_id, Category::Consumable)?)),
+        None => Ok(None),
     }
+}
+
+/// A revealed curse: the face it had (`was`), the true face now, and the curse text.
+fn curse_json(store: &rpg_core::store::Store, rules: &Rules, was: view::ItemFace, item_id: &str, category: Category) -> Result<Value> {
+    let text = rules.items.iter().find(|d| d.id == item_id).and_then(|d| d.curse_fallback.clone()).unwrap_or_default();
+    let face = view::face_of(store, rules, item_id, category)?;
+    Ok(json!({ "was": was, "face": face, "text": text }))
 }
 
 /// After a successful command: present its unlocks, roll its drop sources, send the quest
@@ -338,7 +361,7 @@ mod tests {
         assert_eq!(ok(go(&f, &sink, &mut q, LootCmd::Unequip(clean))), serde_json::json!({}));
         let cursed = f.state.store.insert_item("cursed_rabbits_foot", Utc::now()).unwrap();
         let v = ok(go(&f, &sink, &mut q, LootCmd::Equip(cursed)));
-        assert_eq!(v["curse"]["name"], "Cursed Rabbit's Foot");
+        assert_eq!(v["curse"]["face"]["name"], "Cursed Rabbit's Foot");
         assert!(v["curse"]["text"].as_str().unwrap().starts_with("More quests, sure."), "{v}");
         assert_eq!(*sink.presented.lock().unwrap(), [(1, false)], "the curse_revealed event");
         assert_eq!(go(&f, &sink, &mut q, LootCmd::Unequip(cursed)), LootReply::Refused(loot::STUCK.into()));
@@ -366,5 +389,65 @@ mod tests {
         assert_eq!(actions::worn_title(&f.state.store, &rules).unwrap().as_deref(), Some("Merger of Branches"));
         assert_eq!(ok(go(&f, &sink, &mut q, LootCmd::WearTitle(None))), serde_json::json!({}));
         assert_eq!(actions::worn_title(&f.state.store, &rules).unwrap(), None);
+    }
+
+    const JINXED: &str = include_str!("../../rpg-core/assets/items/jinxed_horn.toml");
+    const HORN: &str = include_str!("../../rpg-core/assets/items/summoning_horn.toml");
+    const IDENTIFY: &str = include_str!("../../rpg-core/assets/items/scroll_of_identify.toml");
+
+    #[test]
+    fn cursed_use_reply_has_was_and_true_face() {
+        let f = quest_fixture();
+        add_item(&f, HORN);
+        add_item(&f, JINXED);
+        crate::runtime::tests::stored_commit(&f);
+        let row = f.state.store.insert_item("jinxed_horn", Utc::now()).unwrap();
+        let v = ok(go(&f, &RecSink::default(), &mut quiet(), use_cmd(row)));
+        assert_eq!(v["curse"]["was"]["name"], "Summoning Horn");
+        assert_eq!(v["curse"]["face"]["name"], "Jinxed Horn");
+        assert!(!v["curse"]["face"]["curse"].as_array().unwrap().is_empty(), "{v}");
+        assert!(!v["curse"]["text"].as_str().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cursed_equip_reply_has_was_and_true_face() {
+        let f = fixture(Rules::default(), None);
+        add_item(&f, FOOT);
+        add_item(&f, CURSED_FOOT);
+        let row = f.state.store.insert_item("cursed_rabbits_foot", Utc::now()).unwrap();
+        let v = ok(go(&f, &RecSink::default(), &mut quiet(), LootCmd::Equip(row)));
+        assert_eq!(v["curse"]["was"]["name"], "Rabbit's Foot");
+        assert_eq!(v["curse"]["face"]["name"], "Cursed Rabbit's Foot");
+        assert!(!v["curse"]["face"]["curse"].as_array().unwrap().is_empty(), "{v}");
+    }
+
+    #[test]
+    fn identify_item_reply_has_faces() {
+        let f = quest_fixture();
+        for t in [HORN, JINXED, IDENTIFY] {
+            add_item(&f, t);
+        }
+        let horn = f.state.store.insert_item("jinxed_horn", Utc::now()).unwrap();
+        let scroll = f.state.store.insert_item("scroll_of_identify", Utc::now()).unwrap();
+        let v = ok(go(&f, &RecSink::default(), &mut quiet(), LootCmd::Use { row: scroll, target: Target::Item(horn) }));
+        assert_eq!(v["identified"]["kind"], "item");
+        assert_eq!(v["identified"]["was"]["name"], "Summoning Horn");
+        assert_eq!(v["identified"]["face"]["name"], "Jinxed Horn");
+        assert_eq!(v["identified"]["cursed"], true);
+    }
+
+    #[test]
+    fn identify_rule_reply_has_hint() {
+        let hidden = rpg_core::rules::parse_rule(
+            "id = \"secret\"\nname = \"Secret\"\ntier = \"bronze\"\nxp = 5\nfallback = \"f\"\ntrigger = [\"pr_merged\"]\nhidden = true\nhint = \"Push it.\"\n",
+        )
+        .unwrap();
+        let f = fixture(Rules { list: vec![hidden], ..Rules::default() }, None);
+        add_item(&f, IDENTIFY);
+        let scroll = f.state.store.insert_item("scroll_of_identify", Utc::now()).unwrap();
+        let v = ok(go(&f, &RecSink::default(), &mut quiet(), LootCmd::Use { row: scroll, target: Target::Achievement }));
+        assert_eq!(v["identified"]["kind"], "rule");
+        assert_eq!(v["identified"]["id"], "secret");
+        assert_eq!(v["identified"]["hint"], "Push it.");
     }
 }

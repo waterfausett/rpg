@@ -514,24 +514,6 @@
     }
   }
 
-  // The card at the top of the tab: a curse revealed, or what an Identify found.
-  function result(text, curse) {
-    const box = $("invresult");
-    box.replaceChildren();
-    box.classList.toggle("curse", !!curse);
-    box.appendChild(el("span", null, text));
-    const x = el("button", "rx", "✕");
-    x.type = "button";
-    x.setAttribute("aria-label", "Dismiss");
-    x.addEventListener("click", () => { box.hidden = true; });
-    box.appendChild(x);
-    box.hidden = false;
-  }
-
-  function curseResult(c) {
-    if (c) result(c.text ? c.name + ": " + c.text : c.name, true);
-  }
-
   function faceEl(face, cls) {
     const wrap = el("span", (cls || "iname") + (face.unknown ? " unknown" : ""));
     wrap.style.setProperty("--tier", tierVar(face.tier));
@@ -554,14 +536,8 @@
 
   const WHEN = { consumable: "When used", charm: "While equipped", title: "When worn" };
 
-  // What an item is and what it does, in plain words.
-  function inspect(face, back) {
-    const nodes = [];
-    const head = el("div", "ihead");
-    head.appendChild(faceEl(face, "iname big"));
-    head.appendChild(el("div", "psub", cap(face.tier) + " " + face.category));
-    nodes.push(head);
-    if (face.flavor) nodes.push(el("p", "iflavor", face.flavor));
+  // What an item does (and its curse), in the Inspect markup.
+  function itemBody(face) {
     const sec = el("div", "does");
     if (face.unknown) sec.appendChild(el("p", "why", "Its item file is gone, so nothing more is known about it."));
     else {
@@ -574,13 +550,67 @@
         face.curse.forEach((l) => cl.appendChild(el("li", null, l)));
       }
     }
-    nodes.push(sec);
+    return sec;
+  }
+
+  // What an item is and what it does, in plain words.
+  function inspect(face, back) {
+    const nodes = [];
+    const head = el("div", "ihead");
+    head.appendChild(faceEl(face, "iname big"));
+    head.appendChild(el("div", "psub", cap(face.tier) + " " + face.category));
+    nodes.push(head);
+    if (face.flavor) nodes.push(el("p", "iflavor", face.flavor));
+    nodes.push(itemBody(face));
     const done = el("button", "btn", back ? "Back" : "Close");
     done.type = "button";
     done.addEventListener("click", back || closeModal);
     nodes.push(done);
     openModal(face.name, ...nodes);
     $("mtitle").hidden = true;
+  }
+
+  function closeBtn(label, fn) {
+    const b = el("button", "btn", label);
+    b.type = "button";
+    b.addEventListener("click", fn || closeModal);
+    return b;
+  }
+
+  // A card for a curse revealed or an Identify result: kind is "curse", "item" or "rule".
+  function revealCard(kind, d) {
+    const cursed = kind === "curse" || (kind === "item" && d.cursed);
+    const nodes = [el("h3", "rhead" + (cursed ? " curse" : ""), kind === "curse" ? "Cursed!" : "Identified")];
+    if (kind === "rule") {
+      nodes.push(el("p", "rname", d.name));
+      nodes.push(el("p", "rhint", d.hint || "No hint. You'll know it when you see it."));
+      nodes.push(closeBtn("Show on Achievements", () => { closeModal(); show("achievements"); }));
+      nodes.push(closeBtn("Close"));
+    } else {
+      const face = d.face;
+      if (cursed) {
+        const pair = el("div", "flip");
+        const was = el("span", "was");
+        was.appendChild(faceEl(d.was));
+        pair.appendChild(was);
+        pair.appendChild(el("span", "arrow", "→"));
+        const now = el("span", "now");
+        now.appendChild(faceEl(face, "iname big"));
+        pair.appendChild(now);
+        nodes.push(pair);
+        if (kind === "curse" && d.text) nodes.push(el("p", "rtext", d.text));
+      } else {
+        const one = el("div", "ihead");
+        one.appendChild(faceEl(face, "iname big"));
+        nodes.push(one);
+        nodes.push(el("p", "rtext", "It's exactly what it looks like."));
+      }
+      nodes.push(itemBody(face));
+      nodes.push(closeBtn("Close"));
+    }
+    openModal("", ...nodes);
+    $("mtitle").hidden = true;
+    $("mbox").classList.toggle("cursed", cursed);
   }
 
   // A stack: its face, ×count and its flavor on a second line, then its buttons.
@@ -611,6 +641,7 @@
   function openModal(title, ...nodes) {
     const box = $("mbox");
     box.replaceChildren();
+    box.classList.remove("cursed");
     const h = el("h3", "mtitle", title);
     h.id = "mtitle";
     h.hidden = false;
@@ -655,12 +686,8 @@
   function useStack(s, inv) {
     const key = "use:" + s.key;
     const use = (target) => act(key, "/api/loot/use", { row: s.key, target: target }, (r) => {
-      if (r.curse) curseResult(r.curse);
-      const id = r.identified;
-      if (!id) return;
-      if (id.kind === "rule") result("The hidden achievement is " + id.name + ".", false);
-      else if (id.cursed) result("It's really " + id.name + ". Cursed.", true);
-      else result("It's exactly what it looks like.", false);
+      if (r.curse) revealCard("curse", r.curse);
+      else if (r.identified) revealCard(r.identified.kind, r.identified);
     });
     if (s.target === "identify") {
       const opts = [{ label: "A hidden achievement", target: { kind: "achievement" } }];
@@ -778,7 +805,7 @@
     if (!c.bag.length) emptyRow(bag, "No spare charms.");
     c.bag.forEach((s) => {
       const key = "charm:" + s.key;
-      const buttons = [btn("Equip", key, () => act(key, "/api/loot/equip", { row: s.key }, (r) => curseResult(r.curse)))];
+      const buttons = [btn("Equip", key, () => act(key, "/api/loot/equip", { row: s.key }, (r) => { if (r.curse) revealCard("curse", r.curse); }))];
       if (s.can_combine) buttons.push(btn("Combine", key, () => act(key, "/api/loot/combine", { row: s.key })));
       bag.appendChild(stackRow(s, acts(key, ...buttons)));
     });

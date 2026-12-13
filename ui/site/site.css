@@ -303,12 +303,12 @@ h2::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg
 /* ---- Inventory. Item names take their face's tier through --tier ---- */
 .effline { margin: 0 0 18px; color: var(--dim); font-size: 15px; }
 .effline .curse, .inv .eff.curse, .inv .eff.curse b { color: var(--crimson); }
-#effline[hidden], #invbody[hidden], #invresult[hidden], .modal[hidden] { display: none; }
+#effline[hidden], #invbody[hidden], .modal[hidden] { display: none; }
 .btn { font: 500 15px/1 var(--body); padding: 6px 12px 5px; border-radius: 2px; cursor: pointer; white-space: nowrap;
   background: transparent; border: 1px solid var(--frame); color: var(--gold); }
 .btn:hover:not(:disabled) { background: rgba(255, 200, 61, .1); border-color: var(--gold); }
 .btn:disabled { cursor: default; color: var(--faint); border-color: var(--line); }
-.btn:focus-visible, .pick:focus-visible, .rx:focus-visible { outline: 1px solid var(--gold); outline-offset: 2px; }
+.btn:focus-visible, .pick:focus-visible { outline: 1px solid var(--gold); outline-offset: 2px; }
 .iacts { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 10px; }
 .inote { color: var(--crimson); font-size: 14px; }
 .why { color: var(--faint); font-size: 14px; font-style: italic; }
@@ -344,14 +344,6 @@ h2::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg
 .inv .eff span { color: var(--dim); }
 .titleslot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
 .iname.wtitle { font-size: 22px; }
-
-.invresult { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin: 0 0 24px; padding: 14px 18px;
-  border: 1px solid var(--frame); border-left: 2px solid var(--gold); background: linear-gradient(180deg, var(--panel-hi), var(--panel)); }
-.invresult.curse { border-color: rgba(255, 77, 94, .45); border-left-color: var(--crimson); color: #ffd6da;
-  background: radial-gradient(ellipse 90% 120% at 0 0, rgba(255, 77, 94, .16), transparent 70%), #1d0a0b;
-  box-shadow: 0 0 22px -8px rgba(255, 77, 94, .6); }
-.rx { flex: none; background: none; border: 0; color: var(--faint); cursor: pointer; font-size: 15px; }
-.rx:hover { color: var(--text); }
 
 /* ---- Modal: pickers and the open-box reveal ---- */
 .modal { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 20px; background: rgba(6, 4, 0, .78); }
@@ -406,3 +398,18 @@ h2::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg
 .does h4 { margin: 12px 0 6px; font: 600 13px/1 var(--body); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
 .does h4.curse, .does ul.curse { color: var(--crimson); }
 .does ul { margin: 0; padding-left: 20px; display: grid; gap: 4px; line-height: 1.4; }
+
+/* Reveal card: a curse or an Identify result. */
+.mbox.cursed { border-color: rgba(255, 77, 94, .45); box-shadow: 0 24px 60px -20px #000, 0 0 26px -8px rgba(255, 77, 94, .6);
+  background: radial-gradient(ellipse 90% 70% at 50% 0, rgba(255, 77, 94, .16), transparent 70%), #1d0a0b; }
+.rhead { margin: 0 0 14px; font: 500 26px/1.1 var(--display); color: var(--gold); }
+.rhead.curse { color: var(--crimson); }
+.rname { margin: 0 0 8px; font: 500 22px/1.15 var(--display); color: var(--text); }
+.rhint, .rtext { margin: 0 0 16px; color: var(--dim); font-style: italic; line-height: 1.4; }
+.mbox .btn + .btn { margin-left: 8px; }
+.flip { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 14px; margin: 0 0 12px; }
+.flip .was .iname { text-decoration: line-through; opacity: .7; }
+.flip .arrow { color: var(--crimson); font-size: 22px; }
+.flip .now { animation: flip-in .5s ease-out .25s both; }
+@keyframes flip-in { from { opacity: 0; transform: rotateX(90deg) scale(.9); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .flip .now { animation: none; } }
