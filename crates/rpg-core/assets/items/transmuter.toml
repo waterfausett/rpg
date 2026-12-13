@@ -1,0 +1,7 @@
+id = "transmuter"
+name = "Transmuter"
+category = "consumable"
+tier = "gold"
+flavor = "Turns one item into another. Terms and conditions are written in lead."
+drops = [ { box = "gold", weight = 3 }, { box = "platinum", weight = 3 }, { box = "legendary", weight = 3 } ]
+effects = [ { type = "transmute" } ]

@@ -1244,3 +1244,32 @@ fn recurring_nightmare() {
         assert!(!fires(&r, &h, on("2026-11-24T11:00:00Z", b), "recurring_nightmare"), "{b}");
     }
 }
+
+#[test]
+fn starter_items_all_load() {
+    use rpg_core::loot::{Category, Effect};
+    use rpg_core::rules::Tier;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let (skills, e) = rpg_core::skills::load_dir(&root.join("skills"));
+    assert!(e.is_empty(), "{e:?}");
+    let files = std::fs::read_dir(root.join("items")).unwrap().filter(|f| f.as_ref().unwrap().path().extension().is_some_and(|x| x == "toml")).count();
+    let (items, errors) = rpg_core::loot::load_dir(&root.join("items"), &skills);
+    assert!(errors.is_empty(), "starter items failed to load: {errors:?}");
+    assert_eq!(items.len(), files);
+    let mut seen: Vec<&str> = Vec::new();
+    for i in items.iter().filter(|i| i.enabled) {
+        seen.extend(i.effects.iter().chain(&i.curse).map(Effect::type_name));
+    }
+    for ty in [
+        "xp_boost", "skill_boost", "first_of_day", "quest_chance", "offer_time", "pass_forgiveness", "chain_ward", "quest_time",
+        "quest_reward", "summon_quest", "summon_choice", "reroll", "shortcut", "identify", "loot_luck", "transmute", "bonus_roll",
+        "title", "no_pass", "forced_summon",
+    ] {
+        assert!(seen.contains(&ty), "no starter item uses `{ty}`");
+    }
+    for tier in [Tier::Bronze, Tier::Silver, Tier::Gold, Tier::Platinum, Tier::Legendary, Tier::Celestial] {
+        let n = items.iter().filter(|i| i.enabled && i.drops.iter().any(|d| d.box_tier == tier)).count();
+        assert!(n >= 3, "{tier:?} boxes have only {n} items");
+    }
+    assert!(items.iter().any(|i| i.category == Category::Title));
+}

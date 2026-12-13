@@ -1,0 +1,7 @@
+id = "summoning_horn"
+name = "Summoning Horn"
+category = "consumable"
+tier = "gold"
+flavor = "Blow it and a quest shows up. Nobody asked if you were ready."
+drops = [ { box = "silver", weight = 3 }, { box = "gold", weight = 5 }, { box = "platinum", weight = 3 } ]
+effects = [ { type = "summon_quest" } ]

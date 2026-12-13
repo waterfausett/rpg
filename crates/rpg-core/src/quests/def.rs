@@ -110,14 +110,20 @@ fn default_label(kind: EventKind) -> &'static str {
         EventKind::ClaudeSessionEnd => "Finish a Claude session",
         EventKind::QuestCompleted => "Complete a quest",
         EventKind::QuestFailed => "Fail a quest",
+        EventKind::LootDropped => "Loot dropped",
+        EventKind::BoxOpened => "Open a box",
+        EventKind::ItemUsed => "Use an item",
+        EventKind::ItemIdentified => "Identify an item",
+        EventKind::CurseRevealed => "Reveal a curse",
+        EventKind::CharmCombined => "Combine charms",
     }
 }
 
 fn parse_step(n: usize, source: toml::Value) -> Result<QuestStep, String> {
     let at = |e: String| format!("`steps[{n}]`: {e}");
     let raw: RawQuestStep = source.clone().try_into().map_err(|e: toml::de::Error| at(e.to_string()))?;
-    if raw.kind.is_quest() {
-        return Err(at("`kind` can't be a quest event (quest_completed, quest_failed)".into()));
+    if raw.kind.is_internal() {
+        return Err(at("`kind` can't be a quest or loot event (quest_completed, quest_failed, loot_dropped, ...)".into()));
     }
     let count = raw.count.unwrap_or(1);
     if count < 1 {
@@ -140,8 +146,8 @@ pub fn parse_quest(text: &str) -> Result<QuestDef, String> {
     if r.trigger.is_empty() {
         return Err("`trigger` is empty".into());
     }
-    if r.trigger.iter().any(|k| k.is_quest()) {
-        return Err("`trigger` can't include quest events (quest_completed, quest_failed)".into());
+    if r.trigger.iter().any(|k| k.is_internal()) {
+        return Err("`trigger` can't include quest or loot events (quest_completed, quest_failed, loot_dropped, ...)".into());
     }
     if !(r.chance > 0.0 && r.chance <= 1.0) {
         return Err(format!("`chance` must be above 0 and at most 1 (got {})", r.chance));
@@ -282,6 +288,18 @@ fallback = "You committed. Bold."
         for (text, frag) in cases {
             let e = parse_quest(&text).expect_err(frag);
             assert!(e.contains(frag), "{frag}: {e}");
+        }
+    }
+
+    #[test]
+    fn quest_rejects_loot_trigger_and_step() {
+        let with = |from: &str, to: &str| SHIP_IT.replace(from, to);
+        for text in [
+            with("trigger = [\"commit\"]", "trigger = [\"loot_dropped\"]"),
+            with("{ kind = \"push\" }", "{ kind = \"box_opened\" }"),
+        ] {
+            let e = parse_quest(&text).unwrap_err();
+            assert!(e.contains("loot"), "{e}");
         }
     }
 

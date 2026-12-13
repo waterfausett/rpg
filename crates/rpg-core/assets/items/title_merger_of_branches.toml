@@ -1,0 +1,7 @@
+id = "title_merger_of_branches"
+name = "Title: Merger of Branches"
+category = "title"
+tier = "legendary"
+flavor = "Engraved in a font nobody asked for. You earned the right to be insufferable."
+drops = [ { box = "legendary", weight = 3 }, { box = "celestial", weight = 4 } ]
+effects = [ { type = "title", text = "Merger of Branches" } ]

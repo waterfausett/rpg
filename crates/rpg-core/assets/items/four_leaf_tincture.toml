@@ -1,0 +1,7 @@
+id = "four_leaf_tincture"
+name = "Four-Leaf Tincture"
+category = "consumable"
+tier = "silver"
+flavor = "Distilled from a clover someone definitely did not steal from a lawn."
+drops = [ { box = "bronze", weight = 4 }, { box = "silver", weight = 5 }, { box = "gold", weight = 3 } ]
+effects = [ { type = "quest_chance", add = 0.1, events = 10 } ]

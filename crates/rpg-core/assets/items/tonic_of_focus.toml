@@ -1,0 +1,7 @@
+id = "tonic_of_focus"
+name = "Tonic of Focus"
+category = "consumable"
+tier = "silver"
+flavor = "Smells like cold brew and ambition."
+drops = [ { box = "bronze", weight = 10 }, { box = "silver", weight = 6 } ]
+effects = [ { type = "xp_boost", kinds = ["commit"], mult = 1.5, events = 5 } ]

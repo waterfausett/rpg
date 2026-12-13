@@ -1,0 +1,7 @@
+id = "scroll_of_identify"
+name = "Scroll of Identify"
+category = "consumable"
+tier = "silver"
+flavor = "Tells you what that suspicious thing in your pack really is. Prepare to be disappointed."
+drops = [ { box = "bronze", weight = 4 }, { box = "silver", weight = 5 }, { box = "gold", weight = 3 } ]
+effects = [ { type = "identify" } ]

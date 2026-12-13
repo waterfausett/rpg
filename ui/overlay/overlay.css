@@ -54,6 +54,24 @@ body { user-select: none; -webkit-user-select: none; }
 .qp .meter { height: 3px; background: #3a1418; border-radius: 2px; }
 .qp .meter i { display: block; height: 100%; background: linear-gradient(90deg, var(--q2), var(--q)); border-radius: 2px; }
 .qp .foot { font-size: 11px; color: #ffb3ab; margin: 6px 0 10px; display: flex; justify-content: space-between; gap: 8px; }
+/* The open card's tool buttons (Hourglass, Shortcut, Ward), while the quest is active. */
+.qp .tools { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 10px; }
+.qp .tools:empty { display: none; }
+.qp .tools button { padding: 3px 9px; border-radius: 6px; border: 1px solid var(--q2); background: transparent; color: var(--q2);
+  font: 600 11px system-ui, sans-serif; cursor: pointer; }
+.qp .tools button:hover:not(:disabled) { background: color-mix(in srgb, var(--q2) 18%, transparent); }
+.qp .tools button:disabled { opacity: .5; cursor: default; }
+.qp .tools button.on { background: color-mix(in srgb, var(--q2) 22%, transparent); }
+/* A tool's confirm panel: what it does, then Use / Cancel. */
+.qp .tconfirm { flex-basis: 100%; margin-top: 2px; padding: 8px 10px; border-radius: 8px; background: rgba(255, 154, 60, .08);
+  border: 1px solid color-mix(in srgb, var(--q2) 40%, transparent); cursor: default; }
+.qp .tconfirm b { display: block; color: var(--q2); font-size: 12px; margin-bottom: 4px; }
+.qp .tconfirm ul { margin: 0 0 8px; }
+.qp .tconfirm li { opacity: 1; padding: 1px 0; font-size: 12px; line-height: 1.35; white-space: normal; }
+.qp .tconfirm .tbtns { display: flex; gap: 6px; }
+/* Solid, so it stays solid on hover (the generic button hover is a translucent wash). */
+.qp .tools .tconfirm .tuse { background: var(--q2); color: #1a0b05; }
+.qp .tools .tconfirm .tuse:hover:not(:disabled) { background: color-mix(in srgb, var(--q2) 82%, #fff); }
 /* The last 2 minutes. */
 .qp.hurry { animation: qp-hurry 1s ease-in-out infinite; }
 .qp:is(.won, .lost) { cursor: default; }
@@ -121,7 +139,7 @@ body { user-select: none; -webkit-user-select: none; }
 .ach-b { --tier: var(--gold); --tint: #4a3500; --glow: 18px; --glow-a: 33%;
          /* inset leaves room in the window for the full glow; keep in sync with BANNER_INSET in overlay.rs.
             The frame grows with its text; the window fits the tallest (BANNER_SIZE). */
-         position: fixed; inset: 40px 40px auto; min-height: 200px; max-height: 320px; box-sizing: border-box; display: flex; flex-direction: column;
+         position: fixed; inset: 40px 40px auto; min-height: 200px; max-height: 380px; box-sizing: border-box; display: flex; flex-direction: column;
          justify-content: center; background: radial-gradient(circle at 50% 0%, var(--tint), #140e00 70%);
          border: 2px solid var(--tier); color: #fff3cf; text-align: center; padding: 16px 22px; border-radius: 12px;
          font-family: Georgia, serif; cursor: pointer; overflow: hidden;
@@ -135,8 +153,14 @@ body { user-select: none; -webkit-user-select: none; }
                -webkit-box-orient: vertical; overflow: hidden; }
 .ach-b .desc:empty, .ach-b .rew:empty { display: none; }
 .ach-b .rew { margin-top: 10px; font-family: system-ui, sans-serif; font-size: 13px; color: var(--tier); }
+/* A no_pass curse hides Pass (and the empty button row on a choice). */
+.ach-b .acts[hidden], .ach-b .acts button[hidden] { display: none !important; }
 /* The quest-only parts stay hidden on every other banner. */
-.ach-b .goal, .ach-b .acts, .ach-b .stakes, .ach-b .fuse, .ach-b .spark { display: none; }
+.ach-b .rerollwhy, .ach-b .goal, .ach-b .acts, .ach-b .stakes, .ach-b .fuse, .ach-b .spark, .ach-b .choices { display: none; }
+
+/* A revealed curse: the same frame in crimson (it has no tier). A drop uses the tier colors. */
+.ach-b[data-kind="curse"] { --tier: #ff4d5e; --tint: #4a0f18; --glow: 28px; --glow-a: 60%; color: #ffe9e6;
+  background: radial-gradient(circle at 50% 0%, var(--tint), #140406 70%); }
 
 /* ---- Quest offer (style A, "Blood Contract") ----
    The same frame, recolored crimson; the tier rides on top through the [data-tier] rules
@@ -159,7 +183,39 @@ body { user-select: none; -webkit-user-select: none; }
 .ach-b.quest-b .acc:hover { filter: brightness(1.15); }
 .ach-b.quest-b .pas { background: transparent; border-color: #ffe9e655; color: #ffe9e6aa; }
 .ach-b.quest-b .pas:hover { border-color: #ffe9e6aa; color: #ffe9e6; }
+/* Holding a Reroll item: swap this offer for another. */
+.ach-b.quest-b .rer { background: transparent; border-color: var(--q2); color: var(--q2); }
+.ach-b.quest-b .rer:hover:not(:disabled) { background: color-mix(in srgb, var(--q2) 18%, transparent); }
+.ach-b.quest-b .rer:disabled { opacity: .5; cursor: default; }
 .ach-b.quest-b .stakes { display: block; margin-top: 6px; font: 12px system-ui, sans-serif; color: #ffb3ab; }
+/* Quest choice (Crossroads Horn): rows replace the goal line and Accept; each row wears its own tier color. */
+.ach-b.choice-b { padding-top: 10px; padding-bottom: 12px; }
+.ach-b.choice-b .name { font-size: 20px; margin: 2px 0; }
+.ach-b.choice-b .desc { -webkit-line-clamp: 1; }
+.ach-b.choice-b .goal, .ach-b.choice-b .acc, .ach-b.choice-b .rer { display: none; }
+.ach-b.choice-b .acts { margin-top: 6px; }
+.ach-b.choice-b .acts button { padding: 4px 14px; }
+.ach-b.quest-b .rerollwhy:empty { display: none; }
+.ach-b.quest-b .rerollwhy { display: block; margin-top: 4px; font: 12px system-ui, sans-serif; color: #ffd9a8; }
+.ach-b.choice-b .stakes { margin-top: 4px; }
+.ach-b.choice-b .choices { display: block; list-style: none; margin: 6px 0 0; padding: 0; text-align: left; }
+.ach-b.choice-b .choices li { --rt: var(--gold); display: flex; align-items: center; gap: 10px; padding: 5px 10px; margin-top: 5px;
+  border: 1px solid var(--rt); border-left-width: 4px; border-radius: 6px; font-family: system-ui, sans-serif;
+  background: color-mix(in srgb, var(--rt) 12%, transparent); }
+.ach-b.choice-b .choices li[data-tier="Bronze"]    { --rt: var(--bronze); }
+.ach-b.choice-b .choices li[data-tier="Silver"]    { --rt: var(--silver); }
+.ach-b.choice-b .choices li[data-tier="Gold"]      { --rt: var(--gold); }
+.ach-b.choice-b .choices li[data-tier="Platinum"]  { --rt: var(--platinum); }
+.ach-b.choice-b .choices li[data-tier="Legendary"] { --rt: var(--legendary); }
+.ach-b.choice-b .choices li[data-tier="Celestial"] { --rt: var(--celestial); }
+.ach-b.choice-b .ci { flex: 1; min-width: 0; font-size: 11px; line-height: 1.25; }
+.ach-b.choice-b .cn { font-size: 13px; font-weight: 700; color: var(--rt); }
+.ach-b.choice-b .cg, .ach-b.choice-b .cm { display: inline; opacity: .85; }
+.ach-b.choice-b .cg::after { content: " · "; }
+.ach-b.choice-b .ct { font-style: italic; opacity: .75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ach-b.choice-b .take { flex: none; padding: 5px 12px; border-radius: 6px; font: 700 12px system-ui, sans-serif; cursor: pointer;
+  border: 1px solid transparent; background: var(--rt); color: #1a0306; }
+.ach-b.choice-b .take:hover { filter: brightness(1.15); }
 /* The burning fuse along the bottom edge (overlay.js shrinks it), its spark and smoke. */
 .ach-b.quest-b .fuse { display: block; position: absolute; left: 0; bottom: 0; height: 4px; width: 100%;
   transform-origin: left; background: linear-gradient(90deg, var(--q2), var(--q)); }

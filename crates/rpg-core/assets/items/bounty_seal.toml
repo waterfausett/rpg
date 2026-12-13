@@ -1,0 +1,7 @@
+id = "bounty_seal"
+name = "Bounty Seal"
+category = "consumable"
+tier = "gold"
+flavor = "Stamp it on a quest and the management pretends they always offered more."
+drops = [ { box = "gold", weight = 5 }, { box = "platinum", weight = 4 } ]
+effects = [ { type = "quest_reward", mult = 1.5 } ]

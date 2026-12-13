@@ -65,3 +65,11 @@ max_passes = 3           # passes (or ignored offers) in a row that break the ch
 chain_step = 0.5         # multiplier gained per completion: x1, x1.5, x2, ...
 chain_max = 5.0          # multiplier cap
 min_gap_minutes = 30     # min time between any two offers
+
+# Loot boxes: achievements and quests can drop one (live events only). false stops drops;
+# what you own stays, and the inventory still works. Chances are 0.0 to 1.0 per tier.
+[loot]
+enabled = true
+achievement_drop = { bronze = 0.10, silver = 0.20, gold = 0.35, platinum = 0.55, legendary = 0.80, celestial = 1.0 }
+quest_drop      = { bronze = 0.40, silver = 0.50, gold = 0.60, platinum = 0.75, legendary = 0.90, celestial = 1.0 }
+slot_levels = [1, 5, 10, 20, 35]   # character level that opens each charm slot (max 5)

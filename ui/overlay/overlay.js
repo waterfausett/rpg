@@ -160,6 +160,11 @@
     if (!pill || pill.open === open) return;
     const p = pill;
     p.open = open;
+    if (!open && p.armed) {
+      // Closing the card cancels a pending tool use.
+      p.armed = null;
+      fillTools(p.el.querySelector(".tools"), p.tools || []);
+    }
     growThen(targetSize(open, p.el.classList.contains("checking")), () => {
       if (p.el.classList.contains("open") === p.open) return;
       p.el.classList.toggle("open", p.open);
@@ -208,7 +213,9 @@
     const foot = document.createElement("div");
     foot.className = "foot";
     foot.append(span("rw"), span("ch"));
-    inner.append(document.createElement("ul"), meter, foot);
+    const tools = document.createElement("div");
+    tools.className = "tools";
+    inner.append(document.createElement("ul"), meter, foot, tools);
     more.appendChild(inner);
     el.append(bar, more);
     el.addEventListener("click", () => { if (pill && pill.el === el && !pill.ending) setOpen(!pill.open); });
@@ -216,7 +223,7 @@
     const left = q.deadline_ms - Date.now();
     pill = {
       el: el, id: q.row_id, status: q.status, deadline: q.deadline_ms, total: Math.max(1, left), timer: 0, timers: [],
-      ending: false, open: false, settling: false, settleId: 0, settleTimer: 0,
+      ending: false, open: false, settling: false, settleId: 0, settleTimer: 0, armed: null, tools: [],
     };
     // Size changes outside `settle` (text, steps) land at once.
     pill.ro = new ResizeObserver(() => reportRect());
@@ -249,6 +256,71 @@
     });
     el.querySelector(".rw").textContent = num(q.reward) + " exp";
     el.querySelector(".ch").textContent = "chain " + mult(q.multiplier) + " at stake";
+    fillTools(el.querySelector(".tools"), q.status === "active" ? q.tools || [] : []);
+  }
+
+  // One button per tool in the bag: "Hourglass ×2". Inside `.more`, so `targetSize` counts it.
+  // A click doesn't use it: it opens a panel under the buttons saying what the item does, with
+  // Use and Cancel, so nothing is used blind. `pill.armed` (an effect) survives refreshes.
+  function fillTools(row, tools) {
+    const p = pill;
+    p.tools = tools;
+    if (p.armed && !tools.some((t) => t.effect === p.armed)) p.armed = null;
+    row.textContent = "";
+    tools.forEach((t) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = t.count > 1 ? t.name + " ×" + t.count : t.name;
+      if (p.armed === t.effect) b.className = "on";
+      b.addEventListener("click", (e) => {
+        e.stopPropagation(); // the card toggles on a click
+        p.armed = p.armed === t.effect ? null : t.effect;
+        fillTools(row, p.tools);
+      });
+      row.appendChild(b);
+    });
+    const t = tools.find((x) => x.effect === p.armed);
+    if (t) row.appendChild(toolPanel(row, t));
+  }
+
+  // "Hourglass: Adds 10 minutes to your active quest." with Use / Cancel.
+  function toolPanel(row, t) {
+    const p = pill;
+    const panel = document.createElement("div");
+    panel.className = "tconfirm";
+    panel.addEventListener("click", (e) => e.stopPropagation());
+    const name = document.createElement("b");
+    name.textContent = t.name;
+    const ul = document.createElement("ul");
+    (t.does || []).forEach((line) => {
+      const li = document.createElement("li");
+      li.textContent = line;
+      ul.appendChild(li);
+    });
+    const btns = document.createElement("div");
+    btns.className = "tbtns";
+    const use = document.createElement("button");
+    use.type = "button";
+    use.className = "tuse";
+    use.textContent = "Use";
+    use.addEventListener("click", () => {
+      if (use.disabled) return;
+      use.disabled = true;
+      // Disarmed now; the panel stays (disabled) until the app's refresh redraws the tools, so a
+      // second click can't use another copy.
+      p.armed = null;
+      ev.emit("quest-tool", { effect: t.effect });
+    });
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => {
+      p.armed = null;
+      fillTools(row, p.tools);
+    });
+    btns.append(use, cancel);
+    panel.append(name, ul, btns);
+    return panel;
   }
 
   // Completed / failed: hold the final look, then fade and go. Cancelled: just fade.
@@ -327,7 +399,7 @@
   }
 
   const $ = (id) => document.getElementById(id);
-  const bannerClass = (state) => "ach-b" + (offer ? " quest-b" : "") + (state ? " " + state : "");
+  const bannerClass = (state) => "ach-b" + (offer ? " quest-b" + (offer.choice ? " choice-b" : "") : "") + (state ? " " + state : "");
 
   function stopFuse() {
     if (offer && offer.raf) cancelAnimationFrame(offer.raf);
@@ -367,6 +439,56 @@
     }, exit === "take" && !reducedMotion.matches ? TAKE_MS : FADE_MS));
   }
 
+  // "Take it" on one of a choice's rows: pick that quest, then the accept exit.
+  function pick(questId) {
+    if (!offer || !offer.choice || offer.answered || current !== offer.id) return;
+    offer.answered = true;
+    ev.emit("quest-pick", { offer_id: offer.offerId, quest_id: questId });
+    dismiss(offer.id, "take");
+  }
+
+  // One <li> per choice, in its tier color: name, goal, "15 min · 600 exp", its text, "Take it".
+  function setChoices(list) {
+    const ul = $("choices");
+    ul.textContent = "";
+    const el = (tag, cls, text) => {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text !== undefined) e.textContent = text;
+      return e;
+    };
+    list.forEach((c) => {
+      const li = el("li");
+      li.dataset.tier = c.tier_label;
+      const info = el("div", "ci");
+      info.append(
+        el("div", "cn", c.name),
+        el("div", "cg", c.goal),
+        el("div", "cm", c.minutes + " min · " + num(c.reward) + " exp" + dropText(c.drop_chance)),
+        el("div", "ct", c.text),
+      );
+      const btn = el("button", "take", "Take it");
+      btn.type = "button";
+      btn.addEventListener("click", (e) => { e.stopPropagation(); pick(c.quest_id); });
+      li.append(info, btn);
+      ul.append(li);
+    });
+  }
+
+  // Reroll: the app swaps this offer for another (withdrawing this banner) or says why not.
+  function reroll() {
+    if (!offer || offer.choice || offer.answered || current !== offer.id || $("reroll").disabled) return;
+    $("reroll").disabled = true;
+    ev.emit("quest-tool", { effect: "reroll" });
+  }
+
+  // The app refused the Reroll: if that offer is still up and unanswered, drop the button and say why.
+  function rerollRefused(p) {
+    if (!offer || offer.choice || offer.answered || current !== offer.id || p.offer_id !== offer.offerId) return;
+    $("reroll").hidden = true;
+    $("rerollwhy").textContent = p.reason || "";
+  }
+
   // Accept / Pass / the fuse burned out (accept = false).
   function answer(accept) {
     if (!offer || offer.answered || current !== offer.id) return;
@@ -379,10 +501,19 @@
   const mult = (m) => "×" + round2(m);
   const num = (n) => Number(n).toLocaleString("en-US");
 
-  function stakesText(q) {
+  // " · may drop loot (60%)", or nothing when the quest can't drop any.
+  function dropText(chance) {
+    return chance > 0 ? " · may drop loot (" + Math.round(chance * 100) + "%)" : "";
+  }
+
+  // A choice's `can_pass` is global (read from the first offer), and each row shows its own drop
+  // chance, so a choice's stakes line carries no drop suffix.
+  function stakesText(q, choice) {
+    const drop = choice ? "" : dropText(q.drop_chance);
+    if (q.can_pass === false) return "No passing this one. Running out still counts." + drop;
     const n = q.passes_left;
     const breaks = n > 1 ? n + " more passes breaks it" : "passing breaks it";
-    return "Chain " + mult(q.multiplier) + " → " + mult(q.next_multiplier) + " on success · " + breaks;
+    return "Chain " + mult(q.multiplier) + " → " + mult(q.next_multiplier) + " on success · " + breaks + drop;
   }
 
   // "<steps> · <b>15 min</b> · 400 exp × 1.5 = <b>600</b>", built without innerHTML.
@@ -428,15 +559,28 @@
     stopFuse();
     current = b.id;
     const q = b.quest;
-    offer = q ? { id: b.id, offerId: q.offer_id, secs: Math.max(1, q.offer_seconds), answered: false } : null;
+    offer = q ? { id: b.id, offerId: q.offer_id, secs: Math.max(1, q.offer_seconds), answered: false,
+                  choice: b.kind === "quest_choice" } : null;
     const set = (id, v) => { $(id).textContent = v || ""; };
     set("title", b.title);
     set("name", b.name);
     set("text", b.text);
     set("reward", b.reward); // the tier shows as the banner's color, not as text
     if (q) {
-      setGoal(q);
-      set("stakes", stakesText(q));
+      if (offer.choice) {
+        setChoices(b.choices || []);
+        $("goal").textContent = "";
+      } else {
+        setGoal(q);
+        $("choices").textContent = "";
+      }
+      set("stakes", stakesText(q, offer.choice));
+      $("rerollwhy").textContent = "";
+      $("pass").hidden = q.can_pass === false;
+      $("reroll").hidden = !q.reroll || offer.choice;
+      $("reroll").disabled = false;
+      $("reroll").title = q.reroll ? q.reroll + ": " + (q.reroll_does || "") : "";
+      $("acts").hidden = q.can_pass === false && offer.choice; // nothing left in it
       $("fuse").style.transform = "scaleX(1)";
       $("spark").style.left = "100%";
       $("spark").style.display = "";
@@ -491,6 +635,8 @@
       banner.addEventListener("click", () => { if (!offer) dismiss(current); });
       $("accept").addEventListener("click", (e) => { e.stopPropagation(); answer(true); });
       $("pass").addEventListener("click", (e) => { e.stopPropagation(); answer(false); });
+      await ev.listen("quest-reroll-refused", (e) => rerollRefused(e.payload));
+      $("reroll").addEventListener("click", (e) => { e.stopPropagation(); reroll(); });
       // Hovering holds the banner so it can be read; leaving starts a short grace.
       // Not for offers: the fuse decides.
       const hover = (hovering) => {

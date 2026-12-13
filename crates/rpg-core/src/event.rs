@@ -15,6 +15,12 @@ pub enum EventKind {
     ClaudeSessionEnd,
     QuestCompleted,
     QuestFailed,
+    LootDropped,
+    BoxOpened,
+    ItemUsed,
+    ItemIdentified,
+    CurseRevealed,
+    CharmCombined,
 }
 
 impl EventKind {
@@ -30,12 +36,36 @@ impl EventKind {
             EventKind::ClaudeSessionEnd => "claude_session_end",
             EventKind::QuestCompleted => "quest_completed",
             EventKind::QuestFailed => "quest_failed",
+            EventKind::LootDropped => "loot_dropped",
+            EventKind::BoxOpened => "box_opened",
+            EventKind::ItemUsed => "item_used",
+            EventKind::ItemIdentified => "item_identified",
+            EventKind::CurseRevealed => "curse_revealed",
+            EventKind::CharmCombined => "charm_combined",
         }
     }
 
     /// Internal events the quest engine emits itself.
     pub fn is_quest(self) -> bool {
         matches!(self, EventKind::QuestCompleted | EventKind::QuestFailed)
+    }
+
+    /// Internal events the loot system emits itself.
+    pub fn is_loot(self) -> bool {
+        matches!(
+            self,
+            EventKind::LootDropped
+                | EventKind::BoxOpened
+                | EventKind::ItemUsed
+                | EventKind::ItemIdentified
+                | EventKind::CurseRevealed
+                | EventKind::CharmCombined
+        )
+    }
+
+    /// Events the app emits itself (quest or loot): they earn no base exp and quests can't use them.
+    pub fn is_internal(self) -> bool {
+        self.is_quest() || self.is_loot()
     }
 }
 
@@ -46,6 +76,7 @@ pub enum Source {
     Github,
     Claude,
     Quest,
+    Loot,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -122,6 +153,23 @@ mod tests {
         assert_eq!(normalize_repo("/home/me/rpg/"), "/home/me/rpg");
         assert_eq!(normalize_repo("/"), "/");
         assert_eq!(normalize_repo(""), "");
+    }
+
+    #[test]
+    fn loot_kinds_round_trip_and_are_internal() {
+        for (k, s) in [
+            (EventKind::LootDropped, "loot_dropped"),
+            (EventKind::BoxOpened, "box_opened"),
+            (EventKind::ItemUsed, "item_used"),
+            (EventKind::ItemIdentified, "item_identified"),
+            (EventKind::CurseRevealed, "curse_revealed"),
+            (EventKind::CharmCombined, "charm_combined"),
+        ] {
+            assert_eq!(k.as_str(), s);
+            assert_eq!(serde_json::from_str::<EventKind>(&format!("\"{s}\"")).unwrap(), k);
+            assert!(k.is_loot() && k.is_internal() && !k.is_quest());
+        }
+        assert!(EventKind::QuestFailed.is_internal() && !EventKind::Commit.is_internal());
     }
 
     #[test]

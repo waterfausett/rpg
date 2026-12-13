@@ -1,0 +1,7 @@
+id = "title_reviewer_of_record"
+name = "Title: Reviewer of Record"
+category = "title"
+tier = "platinum"
+flavor = "Your name is on the paper trail. Congratulations, it is now your fault."
+drops = [ { box = "platinum", weight = 2 }, { box = "legendary", weight = 3 }, { box = "celestial", weight = 3 } ]
+effects = [ { type = "title", text = "Reviewer of Record" } ]

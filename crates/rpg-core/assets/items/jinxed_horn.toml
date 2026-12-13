@@ -1,0 +1,10 @@
+id = "jinxed_horn"
+name = "Jinxed Horn"
+category = "consumable"
+tier = "gold"
+flavor = "Blow it and a quest shows up. The horn hums back a little too happily."
+drops = [ { box = "gold", weight = 2 }, { box = "platinum", weight = 2 } ]
+effects = [ { type = "quest_reward", mult = 2 } ]
+looks_like = "summoning_horn"
+curse = [ { type = "forced_summon" }, { type = "no_pass", offers = 1 } ]
+curse_fallback = "Double the reward, and the quest it calls can't be turned down. You blew the horn, champ."

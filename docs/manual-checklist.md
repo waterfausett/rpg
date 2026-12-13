@@ -70,7 +70,11 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 - [ ] The fuse along the bottom edge shrinks right to left over `offer_seconds` (set about 10 to check), with a flickering spark at the tip and smoke puffs.
 - [ ] Ignore: the fuse running out exits normally and counts as a pass.
 - [ ] Pass: normal exit, counts as a pass.
+- [ ] With a no_pass curse armed (Jinxed Horn) the offer has no Pass button and the stakes line reads "No passing this one. Running out still counts."; a quest with a drop chance adds " · may drop loot (N%)" to the stakes line and to each choice row.
 - [ ] Accept: the banner shrinks and fades toward the bottom-right, stays inside the window, and the quest starts.
+- [ ] Holding a Reroll: the offer banner has Reroll; it swaps the quest.
+- [ ] Holding an Hourglass/Shortcut/Ward: the open pill card has a button for each. A click opens a panel with what it does and Use / Cancel (nothing used yet); Cancel or closing the card clears it; Use works and the counts update. The panel stays open while the timer ticks.
+- [ ] The offer banner's **Reroll quest** button uses the die in one click; its tooltip names the item and what it does.
 - [ ] Clicking the banner body does nothing (no title bar or border flashes on Windows, and the window you were in keeps focus), and hovering doesn't stop the fuse. Clicks on the transparent glow margin reach the window underneath, and the buttons are clickable.
 - [ ] An offer raised while an achievement banner shows comes next, ahead of other queued achievements.
 - [ ] Achievement, level-up, summary and notice banners look and behave as before (no goal, buttons or fuse; clicking dismisses).
@@ -107,6 +111,63 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 - [ ] With quests enabled, the character sheet's Quests tab shows the chain and multiplier, the best chain, completions and failures, a log of resolved quests tinted by tier, and a board of every quest (disabled ones with an "off" badge). With quests off, the tab shows only a note saying quests are off; turning them on fills it in within a few seconds.
 - [ ] The quest's exp shows in the exp column of its log row. In the event log, a completed quest's row shows its reward as "+N exp" in the exp column, with no base exp.
 - [ ] `[quests] enabled = false`, or Quests turned off in the tray (then reload the sheet), hides the section. It still looks right at about 400px wide and with reduced motion.
+
+## Inventory
+There is no dev-only route for loot. Seed it one of two ways (undo both when you're done):
+
+- **Drops from a rule.** In `config.toml`, set the `bronze` value in `[loot] achievement_drop` to `1.0`. Then put a temporary rule in the rules folder, e.g. `rules/zz_loot_seed.toml`:
+  ```toml
+  id = "zz_loot_seed"
+  name = "Loot Seed"
+  tier = "bronze"
+  trigger = ["commit"]
+  repeatable = true
+  fallback = "A box for testing."
+  ```
+  Every commit then unlocks it and drops a bronze box.
+- **Straight into the database.** Quit the app, then open its database with the `sqlite3` CLI: `%APPDATA%\rpg\data\rpg.db` on Windows, `~/Library/Application Support/rpg/rpg.db` on macOS, or `<RPG_HOME>/data/rpg.db` with `RPG_HOME` set. Boxes go in `loot_boxes`, items in `loot_items` (item ids are the file names in `rules/items/`):
+  ```sql
+  INSERT INTO loot_boxes(tier, source, source_id, dropped_at) VALUES('gold', 'quest', 'seed', '2026-12-12T10:00:00.000Z');
+  INSERT INTO loot_boxes(tier, source, source_id, dropped_at) VALUES('silver', 'achievement', 'seed', '2026-12-12T10:01:00.000Z');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('tonic_of_focus', '2026-12-12T10:00:00.000Z', 'bag');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('hourglass', '2026-12-12T10:00:00.000Z', 'bag');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('scroll_of_identify', '2026-12-12T10:00:00.000Z', 'bag');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('hex_of_the_hasty_hand', '2026-12-12T10:00:00.000Z', 'bag');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('cursed_rabbits_foot', '2026-12-12T10:00:00.000Z', 'bag');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('rabbits_foot', '2026-12-12T10:00:00.000Z', 'bag');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('rabbits_foot', '2026-12-12T10:00:00.000Z', 'bag');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('rabbits_foot', '2026-12-12T10:00:00.000Z', 'bag');
+  INSERT INTO loot_items(item_id, acquired_at, state) VALUES('title_merger_of_branches', '2026-12-12T10:00:00.000Z', 'bag');
+  ```
+
+With that seeded, open the character sheet's **Inventory** tab (after Quests):
+- [ ] Boxes shows one chip per tier, highest first, with a count (`Gold ×1`, `Silver ×1`) in the tier's color, and **Open all**. With no boxes it says so.
+- [ ] Click a chip: a modal opens, the box shakes for about half a second, cracks, then its items fade in one at a time in their tier colors. **Close**, Esc or a click outside closes it, and the box is gone from the chips. **Open all** shows every box's items together in one reveal.
+- [ ] With reduced motion on, the reveal shows the cracked box and all the items at once, with no shake or fade.
+- [ ] Active effects sit at the top of the tab, above Boxes.
+- [ ] Click any item's name (a consumable, a charm in the bag or a slot, the worn title): an Inspect view shows its name, tier and category, its flavor, and a plain list under **When used** / **While equipped** / **When worn**. The Magpie Charm reads `Loot boxes are 5% more likely to drop.` A disguised curse reads exactly like what it's disguised as; once identified, a crimson **Curse** list says what the curse does. **Close** returns to the tab.
+- [ ] In a box reveal (titled `Gold box opened`, or `3 boxes opened` for Open all), click an item: its Inspect view opens, and **Back** returns to the reveal.
+- [ ] Consumables list each stack with its name in its tier color, `×count`, and its flavor on a second line (and as the tooltip). The Hex shows as a second **Tonic of Focus** stack, with its own (slightly off) flavor.
+- [ ] **Use** on the real Tonic of Focus: it leaves the list and Active effects shows `Tonic of Focus ×1.5 exp on commit · 5 left`.
+- [ ] With no active quest, the Hourglass's **Use** is disabled and reads `No active quest.` beside it. Accept a quest and, within 5 seconds, it turns on.
+- [ ] Crossroads Horn: a banner lists 3 quests; Take it starts that one; Pass counts one pass.
+- [ ] Scroll of Identify: **Use** opens a picker with "A hidden achievement" and your other bag stacks. Pick the Hex's Tonic of Focus: a crimson "Identified" card shows Tonic of Focus struck through, then Hex of the Hasty Hand and its curse, and the stack now shows its true name. Identify the real tonic instead: the card reads `It's exactly what it looks like.` With a hidden achievement left, "A hidden achievement" names it on the card, with its hint, and **Show on Achievements** switches tabs.
+- [ ] Use the disguised Hex (before identifying it): a crimson "Cursed!" card shows the disguise struck through, then the true item and its curse text, and Active effects lists the curse line in crimson.
+- [ ] A box drop shows a banner in its tier colors with the loot sound; none under DND (the box still lands in the inventory).
+- [ ] A curse revealed on the sheet shows only the Cursed! card (no overlay banner); one revealed by an overlay button (the disguised Hourglass on the quest pill) shows a crimson CURSED overlay banner.
+- [ ] Inspect a known cursed item: the card is crimson and its subtitle reads "Cursed <tier> <category>".
+- [ ] Settings lists a Loot drop sound.
+- [ ] A refused action (e.g. **Use** something whose reason only just appeared, or **Equip** with every slot full) shows the reason in crimson next to the button for about 4 seconds.
+- [ ] Charms heading reads `Charms (0 of 1 slots; next at Lv 5)` at level 1 (the "next at" part is gone at level 35). Empty slots show `◇ empty` and locked ones `🔒 Lv N`.
+- [ ] **Equip** a Rabbit's Foot: it moves into a slot with **Unequip**; **Unequip** puts it back in the bag.
+- [ ] **Equip** the Cursed Rabbit's Foot (it shows as Rabbit's Foot): a crimson "Cursed!" card shows the disguise and the true item, its slot reads `Cursed. It won't come off.` with no button, and Active effects lists its curse in crimson.
+- [ ] With three plain Rabbit's Feet in the bag, **Combine** shows on that stack; clicking it leaves one Golden Rabbit's Foot. With fewer than three, **Combine** is gone.
+- [ ] Title shows `None worn.` and **Change**. Pick Merger of Branches: the slot shows `“Merger of Branches”` and the header line reads `Crawler · Merger of Branches`. **Change** → None takes it off again.
+- [ ] The Character tab shows a line of active effect summaries joined with ` · ` (curses in crimson) above the stats, and no line when nothing is running.
+- [ ] The Quests tab's board cards end with ` · N% loot`. With `[loot] enabled = false` the loot part is gone, and the Inventory tab still works.
+- [ ] Leave a picker or a reveal open for over 5 seconds: it stays put (the auto-refresh skips the tab), and the tab refreshes when it closes.
+- [ ] Quit and relaunch the app, then click a button on the sheet without reloading: `The sheet is out of date. Reload the page.` shows next to it. After a reload it works.
+- [ ] At about 400px wide, the two columns stack and nothing is cut off, and the modal fits.
 
 ## Real install
 - [ ] First note `git config --global --get core.hooksPath` (probably unset) and keep a copy of `~/.claude/settings.json`.
