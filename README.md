@@ -12,7 +12,8 @@ rpg is a small tray app that turns everyday dev work into an RPG. Commits, pushe
 - **Achievements.** 70-odd starters, from bronze to celestial, and most are hidden (`???`) until you earn them: *Night Shift* (a commit between midnight and four), *Self-Inflicted* (a push straight to main), *The Leviathan* (a PR over a thousand lines), *Archaeologist* (touch a file nobody has touched in five years). The unlock text can be rewritten on the spot by Claude, so the snark is about what you actually did.
 - **Skills.** *Rust Lv 7*, *YAML Wrangling Lv 2*, *Claude Whispering Lv 3*. Skills track where your time goes, by file type, repo or kind of work.
 - **Quests.** Sometimes something you just did raises a timed challenge, like *Land the Plane: get that PR merged within two hours*. Accept it, beat the clock and build a chain multiplier.
-- **A character sheet.** A local web page with your level, stats, skills, achievement case, quest log and full event history.
+- **Loot.** Achievements and completed quests sometimes drop a box. Open it for potions, charms to wear and titles. Some of it is cursed, and looks fine until you use it. See [docs/loot.md](docs/loot.md).
+- **A character sheet.** A local web page with your level, stats, skills, achievement case, quest log, inventory and full event history.
 - **Make it yours.** Achievements, skills and quests are small TOML files that reload as you save them, and every banner can play your own sounds.
 
 <table>
@@ -89,7 +90,7 @@ The updater signing key is the `TAURI_SIGNING_PRIVATE_KEY` repo secret (no passw
 | What | Windows | macOS (untested) |
 | --- | --- | --- |
 | Data: `rpg.db`, `inbox/`, `git-hooks/`, `rpg.log` | `%APPDATA%\rpg\data` | `~/Library/Application Support/rpg` |
-| Config: `config.toml`, `rules/` (quests in `rules/quests/`), `sounds/` | `%APPDATA%\rpg\config` | `~/Library/Application Support/rpg` |
+| Config: `config.toml`, `rules/` (quests in `rules/quests/`, loot items in `rules/items/`), `sounds/` | `%APPDATA%\rpg\config` | `~/Library/Application Support/rpg` |
 
 (Resolved with `directories::ProjectDirs::from("", "", "rpg")`.) Set `RPG_HOME=<dir>` to put both under `<dir>/data` and `<dir>/config` instead (an empty `RPG_HOME` counts as unset).
 
@@ -108,22 +109,24 @@ sounds/
     gold/                   # only gold achievements (also silver, bronze, ...)
     night_shift/            # only the rule with this id
   levels/                   # level-up banners
+  loot/                     # loot box drop banners
 ```
 
-To choose a file instead, name it in `config.toml`; a pin beats the pool at its own level. Lookup order for an achievement is the `by_rule` pin, `achievements/<rule id>/`, the `by_tier` pin, `achievements/<tier>/`, the `achievement` pin, then a random file from `achievements/` plus `sounds/`. Level-ups go `level_up` pin, then `levels/` plus `sounds/`. A pinned name is looked up in its own folder, then the type's folder, then `sounds/`:
+To choose a file instead, name it in `config.toml`; a pin beats the pool at its own level. Lookup order for an achievement is the `by_rule` pin, `achievements/<rule id>/`, the `by_tier` pin, `achievements/<tier>/`, the `achievement` pin, then a random file from `achievements/` plus `sounds/`. Level-ups go `level_up` pin, then `levels/` plus `sounds/`. Box drops go `loot` pin, then `loot/` plus `sounds/`. A pinned name is looked up in its own folder, then the type's folder, then `sounds/`:
 
 ```toml
 [sound]
 volume = 0.8                       # 0.0 - 1.0
 achievement = "fanfare.wav"        # default for achievements and summaries
 level_up = "levelup.mp3"
+loot = "clink.wav"                # loot box drops
 by_tier = { bronze = "ding.wav", silver = "chime.wav", gold = "gong.wav" }
 by_rule = { new_territory = "explore.ogg" }
 ```
 
 Names that don't exist in `sounds/` are skipped. Tray **Mute sounds** silences everything.
 
-You can also set sounds in the Settings window. **Choose…** on a sound row opens a file dialog, copies the file into the matching folder (`sounds/achievements/`, `sounds/levels/` or `sounds/achievements/<tier>/`; a name clash gets a ` (2)` suffix and nothing is overwritten) and pins it. ▶ previews it (even when muted), and ✕ stops using it (the file stays in `sounds/`).
+You can also set sounds in the Settings window. **Choose…** on a sound row opens a file dialog, copies the file into the matching folder (`sounds/achievements/`, `sounds/levels/`, `sounds/loot/` or `sounds/achievements/<tier>/`; a name clash gets a ` (2)` suffix and nothing is overwritten) and pins it. ▶ previews it (even when muted), and ✕ stops using it (the file stays in `sounds/`).
 
 ## Adding an achievement
 
@@ -167,6 +170,10 @@ The starter rules in `rules/` (copied from `crates/rpg-core/assets/rules/` on fi
 ## Quests
 
 Now and then something you just did raises a quest offer: a crimson banner with Accept and Pass. Accept and a timer pill appears bottom-right; finish the steps before it runs out for exp times a growing chain multiplier. Fail and the chain resets (no exp is lost). Quests are TOML files in `rules/quests/` (starters are seeded the same way as rules, reloaded on change; tray **Open rules folder** reaches them). Turn them off with `[quests] enabled = false` or the tray **Quests** item (saved to `[quests] enabled`; the Settings window has it too). Format and config: [docs/quests.md](docs/quests.md).
+
+## Loot
+
+Live achievement unlocks and completed quests sometimes drop a loot box in their tier. Boxes collect unopened until you open them on the character sheet's Inventory tab. Inside are consumables (used when you choose), charms (worn in slots that open as you level) and titles. Some items are cursed: they look like a normal one until you use, wear or identify them. Items are TOML files in `rules/items/`, seeded and reloaded like quests. Turn drops off with `[loot] enabled = false`. Format and config: [docs/loot.md](docs/loot.md).
 
 ## Skills
 
@@ -221,6 +228,9 @@ muted = false       # tray Mute sounds; remembered across restarts
 
 [announce]          # see the tray's Do not disturb
 dnd = false         # remembered across restarts
+
+[loot]              # see "Loot"
+enabled = true      # false stops drops; what you own stays usable
 
 [site]
 port = 47474        # character sheet at http://127.0.0.1:47474

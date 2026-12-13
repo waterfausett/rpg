@@ -19,6 +19,7 @@ Quest files are TOML, like rules. This page is the format reference. For the eve
 - Quests survive a restart. Hook events written while the app was closed are processed with their own timestamps, so they can still complete steps before the deadline. An offer that is showing when the app quits is dropped and is not a pass.
 - Turning quests off (config or the tray **Quests** item) while one is active ends it quietly: no failure, no event, and the chain is kept.
 - Do not disturb during an active quest: the pill and timer stay. It only stops new offers.
+- Loot items reach into quests (see [loot.md](loot.md)). A summon item raises an offer on demand, with no `chance` roll and no `min_gap_minutes`. **Reroll** on the offer banner swaps the offer for another quest. **Hourglass**, **Shortcut** and **Ward** show as buttons in the open pill card: more time, finish the current step, and keep the chain through the next failure. A `no_pass` curse hides Pass on the next offers, and letting one run out still counts as a pass. A quest that drops loot shows its chance on the offer.
 
 **Chain math:** the chain level `n` is the number of completions in a row (0 after a reset). The multiplier is `min(1 + chain_step * n, chain_max)`.
 

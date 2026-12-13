@@ -60,6 +60,14 @@ Unknown fields are a load error, so a typo is reported rather than silently igno
 | `claude_session_end` | Claude Code hook | `session_id`, `reason`, and when the start is known `session_minutes` and `resumed` |
 | `quest_completed` | quest (internal) | `quest_id`, `tier`, `chain` (level reached after this completion), `multiplier`, `xp` |
 | `quest_failed` | quest (internal) | `quest_id`, `tier`, `chain_lost` (the chain level that was lost) |
+| `loot_dropped` | loot (internal) | `box_tier`, `source` (`achievement` or `quest`), `source_id` |
+| `box_opened` | loot (internal) | `box_tier`, `items` (item ids, the true ids for cursed ones), `transmuted` |
+| `item_used` | loot (internal) | `item_id`, `category`, `cursed` |
+| `item_identified` | loot (internal) | `item_id`, `cursed` (or `achievement_id` when an achievement was identified) |
+| `curse_revealed` | loot (internal) | `item_id`, `how` (`used`, `identified` or `equipped`) |
+| `charm_combined` | loot (internal) | `from`, `to` (item ids) |
+
+The loot events earn no base exp, and quests can't use them as a `trigger` or a step. Rules can trigger on them and count them. See [loot.md](loot.md).
 
 Older events may lack newer fields. A filter on a missing field never matches.
 
