@@ -161,6 +161,8 @@ pub struct Tool {
     /// The shown name of the oldest copy.
     pub name: String,
     pub count: u32,
+    /// What the oldest copy does, in plain words, as it shows (a disguise's lines, not a curse).
+    pub does: Vec<String>,
 }
 
 /// Whether `def` does `effect` (one of [`TOOL_EFFECTS`]); an Hourglass only with time to give.
@@ -179,7 +181,12 @@ pub fn tools(store: &Store, rules: &Rules) -> Result<Vec<Tool>> {
     for effect in TOOL_EFFECTS {
         let mut matching = shown.iter().filter(|(_, d)| does_tool(d, effect));
         if let Some((_, first)) = matching.next() {
-            out.push(Tool { effect, name: first.name.clone(), count: 1 + matching.count() as u32 });
+            out.push(Tool {
+                effect,
+                name: first.name.clone(),
+                count: 1 + matching.count() as u32,
+                does: describe::does(first, &rules.skills),
+            });
         }
     }
     Ok(out)
@@ -719,6 +726,17 @@ mod tests {
         assert_eq!(tool_list(&store, &rules), [("quest_time", "Hourglass".to_string(), 1)]);
         let json = serde_json::to_string(&tools(&store, &rules).unwrap()).unwrap();
         assert!(!json.contains("Sand") && !json.contains("sand_in"), "{json}");
+    }
+
+    #[test]
+    fn tools_say_what_they_do_as_shown() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = rules_with(&[HOURGLASS, SAND]);
+        bag(&store, "sand_in_the_glass");
+        let t = &tools(&store, &rules).unwrap()[0];
+        let hourglass = rules.items.iter().find(|d| d.id == "hourglass").unwrap();
+        assert_eq!(t.does, describe::does(hourglass, &rules.skills), "the disguise's lines, never the curse");
+        assert!(t.does[0].starts_with("Adds "), "{:?}", t.does);
     }
 
     #[test]

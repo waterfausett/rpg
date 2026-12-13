@@ -66,8 +66,8 @@ You start with 1 slot. More open at levels 5, 10, 20 and 35 (`slot_levels`), 5 a
 
 Besides **Use** on the sheet:
 
-- **Reroll** shows as a button on the offer banner, next to Accept and Pass. It swaps the offer for a different quest and starts a fresh window.
-- **Hourglass**, **Shortcut** and **Ward** show as buttons in the open quest pill card. Each needs one in your bag.
+- **Reroll quest** shows as a button on the offer banner, next to Accept and Pass. One click swaps the offer for a different quest and starts a fresh window (the offer is on a timer, so there's no confirm step). Hover it to see the item and what it does.
+- **Hourglass**, **Shortcut** and **Ward** show as buttons in the open quest pill card. Each needs one in your bag. Clicking one doesn't use it yet: a panel opens with what the item does and **Use** / **Cancel**. Closing the card cancels too. A disguised cursed item shows its disguise's lines, as on the sheet.
 - **Crossroads Horn** (`summon_choice`) shows a banner with 2 or 3 quests to pick from. Take one to start it. Pass counts as one pass.
 - An armed `no_pass` curse removes Pass from the next offers. Letting an offer run out still counts as a pass.
 

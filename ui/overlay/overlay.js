@@ -160,6 +160,11 @@
     if (!pill || pill.open === open) return;
     const p = pill;
     p.open = open;
+    if (!open && p.armed) {
+      // Closing the card cancels a pending tool use.
+      p.armed = null;
+      fillTools(p.el.querySelector(".tools"), p.tools || []);
+    }
     growThen(targetSize(open, p.el.classList.contains("checking")), () => {
       if (p.el.classList.contains("open") === p.open) return;
       p.el.classList.toggle("open", p.open);
@@ -218,7 +223,7 @@
     const left = q.deadline_ms - Date.now();
     pill = {
       el: el, id: q.row_id, status: q.status, deadline: q.deadline_ms, total: Math.max(1, left), timer: 0, timers: [],
-      ending: false, open: false, settling: false, settleId: 0, settleTimer: 0,
+      ending: false, open: false, settling: false, settleId: 0, settleTimer: 0, armed: null, tools: [],
     };
     // Size changes outside `settle` (text, steps) land at once.
     pill.ro = new ResizeObserver(() => reportRect());
@@ -255,20 +260,67 @@
   }
 
   // One button per tool in the bag: "Hourglass ×2". Inside `.more`, so `targetSize` counts it.
+  // A click doesn't use it: it opens a panel under the buttons saying what the item does, with
+  // Use and Cancel, so nothing is used blind. `pill.armed` (an effect) survives refreshes.
   function fillTools(row, tools) {
+    const p = pill;
+    p.tools = tools;
+    if (p.armed && !tools.some((t) => t.effect === p.armed)) p.armed = null;
     row.textContent = "";
     tools.forEach((t) => {
       const b = document.createElement("button");
       b.type = "button";
       b.textContent = t.count > 1 ? t.name + " ×" + t.count : t.name;
+      if (p.armed === t.effect) b.className = "on";
       b.addEventListener("click", (e) => {
         e.stopPropagation(); // the card toggles on a click
-        if (b.disabled) return;
-        b.disabled = true;
-        ev.emit("quest-tool", { effect: t.effect });
+        p.armed = p.armed === t.effect ? null : t.effect;
+        fillTools(row, p.tools);
       });
       row.appendChild(b);
     });
+    const t = tools.find((x) => x.effect === p.armed);
+    if (t) row.appendChild(toolPanel(row, t));
+  }
+
+  // "Hourglass: Adds 10 minutes to your active quest." with Use / Cancel.
+  function toolPanel(row, t) {
+    const p = pill;
+    const panel = document.createElement("div");
+    panel.className = "tconfirm";
+    panel.addEventListener("click", (e) => e.stopPropagation());
+    const name = document.createElement("b");
+    name.textContent = t.name;
+    const ul = document.createElement("ul");
+    (t.does || []).forEach((line) => {
+      const li = document.createElement("li");
+      li.textContent = line;
+      ul.appendChild(li);
+    });
+    const btns = document.createElement("div");
+    btns.className = "tbtns";
+    const use = document.createElement("button");
+    use.type = "button";
+    use.className = "tuse";
+    use.textContent = "Use";
+    use.addEventListener("click", () => {
+      if (use.disabled) return;
+      use.disabled = true;
+      // Disarmed now; the panel stays (disabled) until the app's refresh redraws the tools, so a
+      // second click can't use another copy.
+      p.armed = null;
+      ev.emit("quest-tool", { effect: t.effect });
+    });
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => {
+      p.armed = null;
+      fillTools(row, p.tools);
+    });
+    btns.append(use, cancel);
+    panel.append(name, ul, btns);
+    return panel;
   }
 
   // Completed / failed: hold the final look, then fade and go. Cancelled: just fade.
@@ -527,7 +579,7 @@
       $("pass").hidden = q.can_pass === false;
       $("reroll").hidden = !q.reroll || offer.choice;
       $("reroll").disabled = false;
-      $("reroll").title = q.reroll || "";
+      $("reroll").title = q.reroll ? q.reroll + ": " + (q.reroll_does || "") : "";
       $("acts").hidden = q.can_pass === false && offer.choice; // nothing left in it
       $("fuse").style.transform = "scaleX(1)";
       $("spark").style.left = "100%";

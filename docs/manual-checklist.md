@@ -73,7 +73,8 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 - [ ] With a no_pass curse armed (Jinxed Horn) the offer has no Pass button and the stakes line reads "No passing this one. Running out still counts."; a quest with a drop chance adds " · may drop loot (N%)" to the stakes line and to each choice row.
 - [ ] Accept: the banner shrinks and fades toward the bottom-right, stays inside the window, and the quest starts.
 - [ ] Holding a Reroll: the offer banner has Reroll; it swaps the quest.
-- [ ] Holding an Hourglass/Shortcut/Ward: the open pill card has a button for each; they work and the counts update.
+- [ ] Holding an Hourglass/Shortcut/Ward: the open pill card has a button for each. A click opens a panel with what it does and Use / Cancel (nothing used yet); Cancel or closing the card clears it; Use works and the counts update. The panel stays open while the timer ticks.
+- [ ] The offer banner's **Reroll quest** button uses the die in one click; its tooltip names the item and what it does.
 - [ ] Clicking the banner body does nothing (no title bar or border flashes on Windows, and the window you were in keeps focus), and hovering doesn't stop the fuse. Clicks on the transparent glow margin reach the window underneath, and the buttons are clickable.
 - [ ] An offer raised while an achievement banner shows comes next, ahead of other queued achievements.
 - [ ] Achievement, level-up, summary and notice banners look and behave as before (no goal, buttons or fuse; clicking dismisses).

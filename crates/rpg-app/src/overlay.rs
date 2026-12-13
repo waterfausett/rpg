@@ -105,6 +105,8 @@ struct QuestOfferPayload {
     drop_chance: f64,
     /// The shown name of a Reroll item in the bag (the page offers a Reroll button), else `None`.
     reroll: Option<String>,
+    /// What that Reroll does, in plain words: the button's tooltip.
+    reroll_does: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -156,6 +158,8 @@ struct ToolPayload {
     effect: &'static str,
     name: String,
     count: u32,
+    /// What it does, in plain words, shown before the player confirms the use.
+    does: Vec<String>,
 }
 
 /// The effects the pill card has buttons for (a reroll goes on the offer banner instead).
@@ -818,7 +822,7 @@ fn pill_tools(tools: &[Tool]) -> Vec<ToolPayload> {
     tools
         .iter()
         .filter(|t| PILL_TOOLS.contains(&t.effect))
-        .map(|t| ToolPayload { effect: t.effect, name: t.name.clone(), count: t.count })
+        .map(|t| ToolPayload { effect: t.effect, name: t.name.clone(), count: t.count, does: t.does.clone() })
         .collect()
 }
 
@@ -1014,7 +1018,7 @@ fn pass_clicks_outside_banner(inner: &Arc<Inner>, id: u64) {
 /// Banner `id`'s page payload. `tools` are the bag's (only an offer looks at them: its Reroll).
 fn payload(id: u64, b: &Banner, tools: &[Tool]) -> BannerPayload {
     let reroll = match b.kind {
-        BannerKind::QuestOffer => tools.iter().find(|t| t.effect == "reroll").map(|t| t.name.clone()),
+        BannerKind::QuestOffer => tools.iter().find(|t| t.effect == "reroll"),
         _ => None,
     };
     BannerPayload {
@@ -1047,7 +1051,8 @@ fn payload(id: u64, b: &Banner, tools: &[Tool]) -> BannerPayload {
             offer_seconds: o.offer_seconds,
             can_pass: o.can_pass,
             drop_chance: o.drop_chance,
-            reroll: reroll.clone(),
+            reroll: reroll.map(|t| t.name.clone()),
+            reroll_does: reroll.map(|t| t.does.join(" ")),
         }),
         choices: b
             .choices
@@ -1308,7 +1313,7 @@ fallback = "LADDER"
             serde_json::json!({
                 "offer_id": 9, "tier_label": "Gold", "goal": "push → pr_opened", "minutes": 15, "xp": 400,
                 "multiplier": 1.5, "next_multiplier": 2.0, "reward": 600, "passes_left": 2, "offer_seconds": 90,
-                "can_pass": false, "drop_chance": 0.6, "reroll": null
+                "can_pass": false, "drop_chance": 0.6, "reroll": null, "reroll_does": null
             })
         );
         let mut p = Presenter::new();
@@ -1411,7 +1416,7 @@ fallback = "LADDER"
     }
 
     fn tool(effect: &'static str, name: &str, count: u32) -> Tool {
-        Tool { effect, name: name.into(), count }
+        Tool { effect, name: name.into(), count, does: vec![format!("{name} does a thing.")] }
     }
 
     #[test]
@@ -1434,8 +1439,8 @@ fallback = "LADDER"
         assert_eq!(
             v["tools"],
             serde_json::json!([
-                { "effect": "quest_time", "name": "Hourglass", "count": 2 },
-                { "effect": "chain_ward", "name": "Ward of the Chain", "count": 1 }
+                { "effect": "quest_time", "name": "Hourglass", "count": 2, "does": ["Hourglass does a thing."] },
+                { "effect": "chain_ward", "name": "Ward of the Chain", "count": 1, "does": ["Ward of the Chain does a thing."] }
             ]),
             "the pill has no use for a reroll"
         );
@@ -1448,6 +1453,7 @@ fallback = "LADDER"
         p.offer(9, test_offer("ship_it", "Ship It"));
         let v = serde_json::to_value(payload(3, &p.next_banner().unwrap(), &tools)).unwrap();
         assert_eq!(v["quest"]["reroll"], "Reroll Die");
+        assert_eq!(v["quest"]["reroll_does"], "Reroll Die does a thing.", "the button's tooltip");
         let mut p = Presenter::new();
         p.offer(9, test_offer("ship_it", "Ship It"));
         let v = serde_json::to_value(payload(3, &p.next_banner().unwrap(), &tools[1..])).unwrap();

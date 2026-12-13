@@ -61,6 +61,15 @@ body { user-select: none; -webkit-user-select: none; }
   font: 600 11px system-ui, sans-serif; cursor: pointer; }
 .qp .tools button:hover:not(:disabled) { background: color-mix(in srgb, var(--q2) 18%, transparent); }
 .qp .tools button:disabled { opacity: .5; cursor: default; }
+.qp .tools button.on { background: color-mix(in srgb, var(--q2) 22%, transparent); }
+/* A tool's confirm panel: what it does, then Use / Cancel. */
+.qp .tconfirm { flex-basis: 100%; margin-top: 2px; padding: 8px 10px; border-radius: 8px; background: rgba(255, 154, 60, .08);
+  border: 1px solid color-mix(in srgb, var(--q2) 40%, transparent); cursor: default; }
+.qp .tconfirm b { display: block; color: var(--q2); font-size: 12px; margin-bottom: 4px; }
+.qp .tconfirm ul { margin: 0 0 8px; }
+.qp .tconfirm li { opacity: 1; padding: 1px 0; font-size: 12px; line-height: 1.35; white-space: normal; }
+.qp .tconfirm .tbtns { display: flex; gap: 6px; }
+.qp .tools .tconfirm .tuse { background: var(--q2); color: #1a0b05; }
 /* The last 2 minutes. */
 .qp.hurry { animation: qp-hurry 1s ease-in-out infinite; }
 .qp:is(.won, .lost) { cursor: default; }
