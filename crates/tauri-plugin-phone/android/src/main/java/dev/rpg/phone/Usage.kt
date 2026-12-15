@@ -325,6 +325,21 @@ object Usage {
      * `[{id, label, category, minutes}]`. The home screen and system UI are left out, as in
      * [daily].
      */
+    /**
+     * Unlocks since local midnight, the same way [scan] counts them (the lock screen going away),
+     * or null without usage access.
+     */
+    fun unlocksToday(ctx: Context): Int? {
+        if (!allowed(ctx)) return null
+        val from = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val events = ctx.getSystemService(UsageStatsManager::class.java)
+            ?.queryEvents(from, System.currentTimeMillis()) ?: return null
+        val e = UsageEvents.Event()
+        var n = 0
+        while (events.getNextEvent(e)) if (e.eventType == KEYGUARD_HIDDEN) n++
+        return n
+    }
+
     fun recentApps(ctx: Context): JSONArray {
         val now = System.currentTimeMillis()
         val usm = ctx.getSystemService(UsageStatsManager::class.java)

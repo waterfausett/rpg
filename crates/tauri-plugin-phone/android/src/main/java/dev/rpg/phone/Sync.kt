@@ -117,6 +117,9 @@ object Sync {
         Notifications.showQuest(ctx, report.optJSONObject("active"))
         val banners = banners(report)
         Prefs.enqueue(ctx, banners)
+        report.optJSONArray("unlocks")?.let { u ->
+            if (u.length() > 0) Prefs.setLastAchievement(ctx, u.getJSONObject(u.length() - 1).optString("title"))
+        }
         Log.i(
             TAG,
             "background sync: ${report.optInt("new_days")} new days, ${banners.size} banners; " +

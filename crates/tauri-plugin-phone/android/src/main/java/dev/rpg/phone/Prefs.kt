@@ -66,6 +66,13 @@ object Prefs {
         prefs(ctx).edit().putLong("synced_at", at).putString("synced_date", date).apply()
     }
 
+    /** The title of the last achievement a background sync found, for the notification's quips. */
+    fun lastAchievement(ctx: Context): String? = prefs(ctx).getString("last_achievement", null)
+
+    fun setLastAchievement(ctx: Context, title: String) {
+        prefs(ctx).edit().putString("last_achievement", title).apply()
+    }
+
     @Synchronized
     fun enqueue(ctx: Context, banners: List<Banner>) {
         if (banners.isEmpty()) return
