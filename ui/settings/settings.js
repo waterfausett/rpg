@@ -404,6 +404,10 @@
   }
 
   // ---- Wire up ----
+  if (window.__RPG_VERSION__) {
+    $("version").textContent = "v" + window.__RPG_VERSION__;
+    $("version").hidden = false;
+  }
   for (const b of document.querySelectorAll("nav button")) b.addEventListener("click", () => show(b.dataset.section));
   $("open-config").addEventListener("click", () => act("settings_open_config_file"));
   $("check-again").addEventListener("click", () => queue(() => invoke("settings_get").then((s) => {
