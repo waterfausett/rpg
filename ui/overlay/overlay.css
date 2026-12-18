@@ -278,9 +278,11 @@ body { user-select: none; -webkit-user-select: none; }
         position: fixed; inset: 40px 40px auto; max-height: 320px; box-sizing: border-box; display: flex; flex-direction: column;
         justify-content: center; text-align: center; padding: var(--pad) 46px calc(var(--pad) + 2px); color: var(--parch);
         font-family: "Alegreya Sans", system-ui, sans-serif; cursor: pointer;
-        background: linear-gradient(90deg, transparent, #0a0704f0 16%, #0a0704f0 84%, transparent),
-                    radial-gradient(ellipse 60% 90% at 50% 50%, var(--tint), transparent);
         opacity: 0; visibility: hidden; }
+/* The band itself, on its own layer so it can open from the middle out with the edges. */
+.bc-b::before { content: ""; position: absolute; inset: 0; pointer-events: none;
+                background: linear-gradient(90deg, transparent, #0a0704f0 16%, #0a0704f0 84%, transparent),
+                            radial-gradient(ellipse 60% 90% at 50% 50%, var(--tint), transparent); }
 .bc-b > :is(.hdr, .name, .desc, .rew, .goal, .acts, .stakes) { position: relative; z-index: 1; flex-shrink: 0; }
 .bc-b .hdr { font: italic 400 16px/1.2 "Alegreya Sans", system-ui, sans-serif; color: color-mix(in srgb, var(--t) 65%, var(--parch)); }
 .bc-b .name { font: 700 var(--nm)/1 "Grenze", Georgia, serif; color: #fff7e0; margin: 8px 0 12px; padding-bottom: .05em;
@@ -377,7 +379,8 @@ body { user-select: none; -webkit-user-select: none; }
 .bc-b .smoke { display: none; }
 
 /* motion */
-.bc-b.in { visibility: visible; animation: bc-fade .3s ease-out forwards; }
+.bc-b.in { visibility: visible; animation: bc-fade .15s ease-out forwards; }
+.bc-b.in::before { animation: bc-open .5s cubic-bezier(.2, .9, .3, 1) both; }
 .bc-b.out { visibility: visible; opacity: 1; animation: bc-out .4s ease-in forwards; }
 .bc-b.take { visibility: visible; opacity: 1; animation: quest-take .55s cubic-bezier(.5, 0, .8, .4) forwards; }
 .bc-b.in .bc-edge { animation: bc-edge .5s cubic-bezier(.2, .9, .3, 1) both; }
@@ -398,7 +401,9 @@ body { user-select: none; -webkit-user-select: none; }
 @keyframes bc-edge { from { transform: scaleX(0); } }
 @keyframes bc-drop { from { opacity: 0; transform: translateY(-20px) rotate(45deg) scale(.5); } to { opacity: 1; transform: rotate(45deg); } }
 @keyframes bc-line { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-@keyframes bc-slam { from { opacity: 0; transform: scale(1.7); letter-spacing: .25em; filter: blur(6px); } 70% { filter: blur(0); } to { opacity: 1; transform: none; } }
+/* Transform only: animating letter-spacing reflows the name, which wraps and stretches the band. */
+@keyframes bc-open { from { opacity: 0; transform: scaleX(.1); } 40% { opacity: 1; } to { opacity: 1; transform: none; } }
+@keyframes bc-slam { from { opacity: 0; transform: scale(1.9, 1.6); filter: blur(6px); } 70% { filter: blur(0); } to { opacity: 1; transform: none; } }
 @keyframes bc-stamp { from { opacity: 0; transform: scale(2.2) rotate(-6deg); } to { opacity: 1; transform: none; } }
 @keyframes bc-chrome { 0% { background-position: 100% 0; } 45%, 100% { background-position: 0 0; } }
 @keyframes bc-glitch {
@@ -413,7 +418,7 @@ body { user-select: none; -webkit-user-select: none; }
 @keyframes bc-beam { 0% { opacity: 0; transform: scaleX(.05); } 18% { opacity: 1; transform: scaleX(1); } 100% { opacity: 0; transform: scaleX(1.8); } }
 /* Reduced motion: fade in and out; no slam, typing, glitch, particles or pillar. The fuse still burns. */
 @media (prefers-reduced-motion: reduce) {
-  .bc-b, .bc-b * , .bc-b *::before, .bc-b *::after { animation: none !important; }
+  .bc-b, .bc-b::before, .bc-b * , .bc-b *::before, .bc-b *::after { animation: none !important; }
   .bc-b.in { animation: banner-fade-in .28s ease-out forwards !important; }
   .bc-b:is(.out, .take) { animation: banner-fade-out .4s ease-in forwards !important; }
   .bc-b .desc span, .bc-b .rew { opacity: 1; }

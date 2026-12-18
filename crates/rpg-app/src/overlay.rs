@@ -526,6 +526,9 @@ fn build_window(
     if let Err(e) = platform::make_non_activating(&win) {
         log(paths, &format!("{label}: could not make non-activating: {e:#}"));
     }
+    if let Err(e) = platform::disable_transitions(&win) {
+        log(paths, &format!("{label}: could not turn off the show animation: {e:#}"));
+    }
     Ok(win)
 }
 
