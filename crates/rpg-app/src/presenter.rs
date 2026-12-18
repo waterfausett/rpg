@@ -301,6 +301,27 @@ impl Presenter {
     }
 }
 
+/// The line the System opens a Broadcast banner with (Classic shows `title` instead).
+/// Achievements get louder with their tier.
+pub fn intro(b: &Banner) -> String {
+    match b.kind {
+        BannerKind::Achievement | BannerKind::TestAchievement => match b.tier.unwrap_or(Tier::Gold) {
+            Tier::Bronze => "The System noticed. Barely.",
+            Tier::Silver => "The System has noticed.",
+            Tier::Gold => "The System is mildly impressed.",
+            Tier::Platinum => "The System has paused to look.",
+            Tier::Legendary => "The System interrupts this broadcast.",
+            Tier::Celestial => "All channels. This is not a drill.",
+        }
+        .into(),
+        BannerKind::LevelUp => "The System has reconsidered you.".into(),
+        BannerKind::AwaySummary if b.title == AWAY_TITLE => "While you were away, the System kept count.".into(),
+        BannerKind::AwaySummary => "The System is struggling to keep up.".into(),
+        BannerKind::Notice => "The System hit a snag.".into(),
+        BannerKind::QuestOffer => format!("The System offers you a {} contract.", b.tier.unwrap_or(Tier::Gold).label()),
+    }
+}
+
 /// Banners the user just asked for: they show even under DND.
 fn ignores_dnd(kind: BannerKind) -> bool {
     matches!(kind, BannerKind::Notice | BannerKind::TestAchievement)
@@ -907,6 +928,24 @@ mod tests {
         assert_eq!(b.sound_key, SoundKey::Silent, "offers make no sound");
         p.banner_done();
         assert_eq!(names(&mut p), vec!["Ach 1", "Ach 2"]);
+    }
+
+    #[test]
+    fn intro_line_follows_kind_and_tier() {
+        let mut p = Presenter::new();
+        p.offer(7, offer("Ship It"));
+        assert_eq!(intro(&p.next_banner().unwrap()), "The System offers you a Gold contract.");
+        p.banner_done();
+        let lines: Vec<String> = [Tier::Bronze, Tier::Celestial]
+            .into_iter()
+            .map(|t| intro(&achievement(&ev(0), &unlock(1, t, 10))))
+            .collect();
+        assert_eq!(lines, vec!["The System noticed. Barely.", "All channels. This is not a drill."]);
+        assert_eq!(intro(&level_up(4)), "The System has reconsidered you.");
+        let away = collapse(vec![achievement(&ev(0), &unlock(1, Tier::Gold, 10))], (2, 20), true);
+        let storm = collapse(vec![achievement(&ev(0), &unlock(1, Tier::Gold, 10))], (2, 20), false);
+        assert_eq!(intro(away.last().unwrap()), "While you were away, the System kept count.");
+        assert_eq!(intro(storm.last().unwrap()), "The System is struggling to keep up.");
     }
 
     #[test]

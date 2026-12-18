@@ -5,14 +5,19 @@ The automated and scripted checks cannot see these. Do them once on your machine
 ## Overlay
 - [ ] Focus stays in the terminal: type in a terminal, commit, and keep typing while the pop-up and banner appear. No keystroke is lost and the terminal title bar stays active.
 - [ ] XP pop-up shows bottom-right on the primary display for about 3s and stacks upward on rapid commits.
-- [ ] Banner (gold, style B) shows top-center for about 8s, and **clicking it dismisses it** early.
+- [ ] Banner (Broadcast, the default) shows top-center for about 8s, and **clicking it dismisses it** early. Settings → Notifications → **Banner style** switches between Broadcast and Classic, and the next banner (or ▶ Test) uses the new style.
 - [ ] While a banner shows, clicking in the glow around it (outside the banner's border) reaches the window underneath; clicking the banner itself still dismisses it.
 - [ ] Clicking in the pop-up area passes through to the window underneath.
 - [ ] Real transparency: only the pill and banner are visible, with no white or black rectangle around them.
 - [ ] No taskbar button and no Alt+Tab entry for the overlay windows. No console window flashes on commit.
 - [ ] A commit that takes a skill to a new level shows a teal `▲ <Skill> Lv N` pop-up after the exp pop-up, with no banner or sound.
 - [ ] An unlock announced as a toast (a bronze achievement by default) shows a pill `✦ <name>  +N exp` with a tier-colored border and glow, and plays no sound.
-- [ ] Each tier's banner (try `[announce] all = "banner"`) has its own border, heading, name glow, reward line and background tint, and still looks like the same gold-banner frame:
+- [ ] Broadcast: a dark band with edge lines, no frame, in the Grenze and Alegreya fonts (not Georgia), even on the first banner after launch. The intro line opens, the name slams in, the text types out, and the exp stamps down when the typing ends. Hovering doesn't stop the typing.
+- [ ] Broadcast tiers (▶ Test each): Bronze plain and dim; Silver brighter; Gold a gold-filled name with diamond ornaments; Platinum a chrome name with a sweep, double edges and an intro line that decodes from noise; Legendary glitches in over a nebula with rising embers, its edges reach the window's edge with light running along them; Celestial adds an aurora name, stars and a pillar of light.
+- [ ] Broadcast level up shows the previous level first, then ticks to the new one.
+- [ ] Broadcast quest offer: crimson, with "The System offers you a <tier> contract.", goal, Accept / Pass and stakes; the bottom edge burns in from both ends; it fits the window at Celestial.
+- [ ] Broadcast with reduced motion: a fade in and out, text shown at once, no particles, glitch or pillar.
+- [ ] Classic (each item below): each tier's banner (try `[announce] all = "banner"`) has its own border, heading, name glow, reward line and background tint, and still looks like the same gold-banner frame:
   - [ ] Bronze: copper (`#cd7f32`), soft glow, normal pop.
   - [ ] Silver: grey (`#c0c8d0`), slightly stronger glow, normal pop. Easy to tell apart from platinum.
   - [ ] Gold: gold (`#ffc83d`), strong glow, a bigger pop and one border flash as it lands.

@@ -33,6 +33,7 @@ muted = false  # tray "Mute sounds"; also set from the Settings window
 
 # How an unlock is announced when its rule doesn't say: "banner" or "toast" (a small pop-up, no sound).
 [announce]
+style = "broadcast"  # how banners look: "broadcast" (the System's announcement) or "classic" (the gold card)
 # all = "banner"   # or "toast". Overrides the rule, step and tier settings for every achievement unlock, and first_banner.
 # An achievement's first-ever unlock (for a ladder, its first step) is a banner; later unlocks use the settings below.
 first_banner = true

@@ -327,7 +327,17 @@
   }
 
   const $ = (id) => document.getElementById(id);
-  const bannerClass = (state) => "ach-b" + (offer ? " quest-b" : "") + (state ? " " + state : "");
+  // "broadcast" (the default) or "classic", from the banner on screen. The two styles share the
+  // page but not a root class, so neither one's rules reach the other.
+  let style = "broadcast";
+  const bannerClass = (state) => (style === "classic" ? "ach-b" : "bc-b") + (offer ? " quest-b" : "") + (state ? " " + state : "");
+  // Broadcast effects (typing, decoding, the exp stamp). Kept apart from `timers` so hovering,
+  // which restarts the dismiss timer, doesn't stop the text halfway.
+  let fxTimers = [];
+  function clearFx() {
+    fxTimers.forEach(clearTimeout);
+    fxTimers = [];
+  }
 
   function stopFuse() {
     if (offer && offer.raf) cancelAnimationFrame(offer.raf);
@@ -346,8 +356,10 @@
   // Back to the empty, hidden banner.
   function reset() {
     stopFuse();
+    clearFx();
     offer = null;
-    $("banner").className = "ach-b";
+    $("banner").className = bannerClass();
+    $("fx").replaceChildren();
     $("pulse").classList.remove("on");
     $("pulse").dataset.tier = "";
   }
@@ -357,6 +369,7 @@
     if (current !== id) return;
     current = null;
     clearTimers();
+    clearFx();
     stopFuse();
     const el = $("banner");
     el.className = bannerClass(exit || "out");
@@ -423,17 +436,110 @@
     offer.raf = requestAnimationFrame(tick);
   }
 
+  // ---- Broadcast ----
+  const GLYPHS = "▚▞◆◇▲△░▒#%&*+=<>/";
+  const noise = (s) => Array.from(s, (c) => (c === " " ? " " : GLYPHS[(Math.random() * GLYPHS.length) | 0])).join("");
+
+  // The intro line arrives as noise and resolves left to right (Platinum and up).
+  function decode(el, id) {
+    const text = el.textContent;
+    el.textContent = noise(text);
+    fxTimers.push(setTimeout(() => {
+      const start = performance.now();
+      const step = (now) => {
+        if (current !== id) { el.textContent = text; return; }
+        const p = Math.min(1, (now - start) / 750);
+        const n = Math.floor(p * text.length);
+        el.textContent = p < 1 ? text.slice(0, n) + noise(text.slice(n)) : text;
+        if (p < 1) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    }, 200));
+  }
+
+  // The text types out at reading pace, with a beat after punctuation; then the exp stamps down.
+  function typeOut(el, rew) {
+    const chars = Array.from(el.textContent);
+    el.textContent = "";
+    const spans = chars.map((c) => {
+      const s = document.createElement("span");
+      s.textContent = c;
+      el.appendChild(s);
+      return s;
+    });
+    let i = 0;
+    const step = () => {
+      if (i >= spans.length) { rew.classList.add("on"); return; }
+      const s = spans[i++];
+      s.classList.add("on");
+      fxTimers.push(setTimeout(step, /[.,!?…;:]/.test(s.textContent) ? 140 : 18));
+    };
+    fxTimers.push(setTimeout(step, 900));
+  }
+
+  // "Level 13" shows the old number first, then ticks over to the new one.
+  function levelSwap(el, name) {
+    const m = /^(.*?)(\d+)$/.exec(name);
+    if (!m || Number(m[2]) < 2) return;
+    const lv = document.createElement("span");
+    lv.className = "lv";
+    lv.textContent = String(Number(m[2]) - 1);
+    el.replaceChildren(m[1], lv);
+    fxTimers.push(setTimeout(() => { lv.textContent = m[2]; lv.classList.add("pop"); }, 1000));
+  }
+
+  // Rising embers (Legendary, Celestial) and stars (Celestial), placed the same way every time.
+  function particles(tier) {
+    const fx = $("fx");
+    fx.replaceChildren();
+    if (tier !== "Legendary" && tier !== "Celestial") return;
+    let seed = 7;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const dot = (cls, css) => { const i = document.createElement("i"); i.className = cls; Object.assign(i.style, css); fx.appendChild(i); return i; };
+    const n = tier === "Celestial" ? 14 : 18;
+    for (let k = 0; k < n; k++) {
+      const c = tier === "Celestial" ? (k % 3 ? "#7df3ff" : "#e8d0ff") : (k % 3 ? "#c77dff" : "#ffd75e");
+      const size = (1.5 + rnd() * 2.5).toFixed(1) + "px";
+      const e = dot("ember", { left: (8 + rnd() * 84).toFixed(1) + "%", width: size, height: size, background: c, boxShadow: "0 0 6px " + c,
+        animationDuration: (2.6 + rnd() * 2.4).toFixed(2) + "s", animationDelay: (rnd() * 4).toFixed(2) + "s" });
+      e.style.setProperty("--dx", Math.round(rnd() * 40 - 20) + "px");
+    }
+    if (tier === "Celestial") {
+      for (let k = 0; k < 30; k++) {
+        const size = (0.8 + rnd() * 1.8).toFixed(1) + "px";
+        dot("star", { left: (rnd() * 100).toFixed(1) + "%", top: (rnd() * 100).toFixed(1) + "%", width: size, height: size,
+          animationDelay: (rnd() * 3).toFixed(2) + "s" });
+      }
+    }
+  }
+
+  function broadcast(b) {
+    const still = reducedMotion.matches;
+    const rew = $("reward");
+    particles(still ? "" : b.tier);
+    if (b.kind === "level_up" && !still) levelSwap($("name"), b.name);
+    if (!still && b.kind === "achievement" && ["Platinum", "Legendary", "Celestial"].includes(b.tier)) decode($("title"), b.id);
+    if (still || b.kind === "notice" || !b.text) {
+      fxTimers.push(setTimeout(() => rew.classList.add("on"), still ? 0 : 700));
+    } else {
+      typeOut($("text"), rew);
+    }
+  }
+
   function showBanner(b) {
     clearTimers();
+    clearFx();
     stopFuse();
     current = b.id;
+    style = b.style === "classic" ? "classic" : "broadcast";
     const q = b.quest;
     offer = q ? { id: b.id, offerId: q.offer_id, secs: Math.max(1, q.offer_seconds), answered: false } : null;
     const set = (id, v) => { $(id).textContent = v || ""; };
-    set("title", b.title);
+    set("title", style === "classic" ? b.title : b.intro || b.title);
     set("name", b.name);
     set("text", b.text);
     set("reward", b.reward); // the tier shows as the banner's color, not as text
+    $("reward").classList.remove("on");
     if (q) {
       setGoal(q);
       set("stakes", stakesText(q));
@@ -447,10 +553,12 @@
     el.className = bannerClass();
     void el.offsetWidth; // restart the animation
     el.className = bannerClass("in");
+    if (style === "broadcast") broadcast(b);
+    else $("fx").replaceChildren();
     reportBanner();
-    const pulse = $("pulse"); // glow layer for the rarest tiers
+    const pulse = $("pulse"); // Classic's glow layer for the rarest tiers
     pulse.dataset.tier = b.tier || "";
-    pulse.classList.add("on");
+    pulse.classList.toggle("on", style === "classic");
     if (offer) {
       offer.start = offer.last = performance.now();
       offer.raf = requestAnimationFrame(tick);
@@ -466,6 +574,7 @@
     if (current !== id) return;
     current = null;
     clearTimers();
+    clearFx();
     reset();
   }
 
@@ -503,6 +612,9 @@
       new ResizeObserver(() => reportBanner()).observe(banner); // e.g. a late web font
       banner.addEventListener("mouseenter", () => hover(true));
       banner.addEventListener("mouseleave", () => hover(false));
+      // Load the Broadcast fonts now, so the first banner doesn't change size as they arrive.
+      ["700 40px Grenze", "400 16px 'Alegreya Sans'", "italic 400 16px 'Alegreya Sans'", "700 16px 'Alegreya Sans'"]
+        .forEach((f) => document.fonts.load(f).catch(() => {}));
       await ev.listen("banner", (e) => showBanner(e.payload));
       await ev.listen("banner-cancel", (e) => cancelBanner(e.payload));
     }

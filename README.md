@@ -220,6 +220,7 @@ volume = 0.8
 muted = false       # tray Mute sounds; remembered across restarts
 
 [announce]          # see the tray's Do not disturb
+style = "broadcast" # banner look: "broadcast" (the System announces it) or "classic" (the gold card)
 dnd = false         # remembered across restarts
 
 [site]

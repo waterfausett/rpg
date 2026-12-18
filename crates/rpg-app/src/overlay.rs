@@ -1,13 +1,14 @@
 //! The overlay: a click-through corner window for "+N exp" toasts, a small window just for
 //! the quest timer pill in the same corner, and a top-center window for the Gold Banner.
 //! Drives the `Presenter` and resolves banner flavor text lazily.
-use crate::presenter::{Banner, BannerKind, Presenter, Toast};
+use crate::presenter::{self, Banner, BannerKind, Presenter, Toast};
 use crate::runtime::{local_offset, log, panic_message, AppState, OutcomeSink, Runtime};
 use crate::tray::Toggles;
 use crate::{platform, sound};
 use rpg_core::engine::{Outcome, Unlock};
 use rpg_core::event::Event;
 use rpg_core::flavor;
+use rpg_core::config::BannerStyle;
 use rpg_core::paths::Paths;
 use rpg_core::quests::state::{Offer, QuestStatus, QuestView};
 use rpg_core::rules::{Announce, Tier};
@@ -60,7 +61,11 @@ const ANSWERED_WATCHDOG: Duration = Duration::from_secs(2);
 struct BannerPayload {
     id: u64,
     kind: &'static str,
+    /// "broadcast" or "classic" (`[announce] style`).
+    style: &'static str,
     title: String,
+    /// The System's opening line, shown by the Broadcast style in place of `title`.
+    intro: String,
     name: String,
     text: String,
     reward: String,
@@ -742,9 +747,9 @@ fn show_banner(inner: &Arc<Inner>, id: u64, mut b: Banner) {
         }
         b.text_ready = true;
     }
-    let (sound_cfg, offer_seconds) = {
+    let (sound_cfg, offer_seconds, style) = {
         let cfg = inner.state.cfg.read().unwrap_or_else(|p| p.into_inner());
-        (cfg.sound.clone(), cfg.quests.offer_seconds)
+        (cfg.sound.clone(), cfg.quests.offer_seconds, cfg.announce.style)
     };
     let offer_id = b.offer.as_ref().map(|(oid, _)| *oid);
     {
@@ -772,7 +777,7 @@ fn show_banner(inner: &Arc<Inner>, id: u64, mut b: Banner) {
         let paths = inner.state.paths.clone();
         sound::play(&b.sound_key, &sound_cfg, &paths.sounds(), muted, move |msg| log(&paths, &msg));
         let _ = win.show();
-        if let Err(e) = inner.app.emit_to(BANNER, "banner", payload(id, &b, offer_seconds)) {
+        if let Err(e) = inner.app.emit_to(BANNER, "banner", payload(id, &b, offer_seconds, style)) {
             log(&inner.state.paths, &format!("emitting banner failed: {e}"));
         }
         f.banner_hovered = false;
@@ -828,7 +833,7 @@ fn pass_clicks_outside_banner(inner: &Arc<Inner>, id: u64) {
     }
 }
 
-fn payload(id: u64, b: &Banner, offer_seconds: u64) -> BannerPayload {
+fn payload(id: u64, b: &Banner, offer_seconds: u64, style: BannerStyle) -> BannerPayload {
     BannerPayload {
         id,
         kind: match b.kind {
@@ -838,7 +843,9 @@ fn payload(id: u64, b: &Banner, offer_seconds: u64) -> BannerPayload {
             BannerKind::Notice => "notice",
             BannerKind::QuestOffer => "quest_offer",
         },
+        style: style.as_str(),
         title: b.title.clone(),
+        intro: presenter::intro(b),
         name: b.name.clone(),
         text: b.text.clone(),
         reward: b.reward.clone(),
@@ -1060,8 +1067,10 @@ fallback = "LADDER"
         let mut p = Presenter::new();
         p.offer(9, offer);
         let b = p.next_banner().unwrap();
-        let v = serde_json::to_value(payload(3, &b, 60)).unwrap();
+        let v = serde_json::to_value(payload(3, &b, 60, BannerStyle::Broadcast)).unwrap();
         assert_eq!(v["kind"], "quest_offer");
+        assert_eq!(v["style"], "broadcast");
+        assert_eq!(v["intro"], "The System offers you a Gold contract.");
         assert_eq!(v["tier"], "Gold");
         assert_eq!(
             v["quest"],
@@ -1072,8 +1081,9 @@ fallback = "LADDER"
         );
         let mut p = Presenter::new();
         p.notice(false, "x", "y");
-        let v = serde_json::to_value(payload(4, &p.next_banner().unwrap(), 60)).unwrap();
+        let v = serde_json::to_value(payload(4, &p.next_banner().unwrap(), 60, BannerStyle::Classic)).unwrap();
         assert!(v["quest"].is_null(), "other banners carry no quest");
+        assert_eq!(v["style"], "classic");
     }
 
     #[test]
