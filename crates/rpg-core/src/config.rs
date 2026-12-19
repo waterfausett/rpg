@@ -140,11 +140,12 @@ pub struct XpConfig {
     pub pr_merged: u64,
     pub review: u64,
     pub claude_session: u64,
+    pub agent_session: u64,
 }
 
 impl Default for XpConfig {
     fn default() -> Self {
-        Self { commit: 10, push: 25, pr_opened: 50, pr_merged: 100, review: 40, claude_session: 15 }
+        Self { commit: 10, push: 25, pr_opened: 50, pr_merged: 100, review: 40, claude_session: 15, agent_session: 15 }
     }
 }
 

@@ -55,6 +55,7 @@ pub struct RawFilter {
     pub time: Option<String>,
     pub dates: Option<Vec<String>>,
     pub pr_open_minutes: Option<RawRange>,
+    pub provider: Option<String>,
     pub session_minutes: Option<RawRange>,
     pub resumed: Option<bool>,
     pub message_length: Option<RawRange>,
@@ -85,6 +86,7 @@ pub struct Filter {
     time: Option<(u32, u32)>,
     dates: Option<Vec<(u32, u32)>>,
     pr_open_minutes: Option<RawRange>,
+    provider: Option<String>,
     session_minutes: Option<RawRange>,
     resumed: Option<bool>,
     message_length: Option<RawRange>,
@@ -218,6 +220,7 @@ impl TryFrom<RawFilter> for Filter {
             time: r.time.map(|s| pair("time", &s, ':', 23, 59)).transpose()?,
             dates,
             pr_open_minutes: r.pr_open_minutes,
+            provider: r.provider,
             session_minutes: r.session_minutes,
             resumed: r.resumed,
             message_length: r.message_length,
@@ -271,6 +274,7 @@ impl Filter {
             time,
             dates,
             pr_open_minutes,
+            provider,
             session_minutes,
             resumed,
             message_length,
@@ -296,6 +300,7 @@ impl Filter {
             && time.is_none()
             && dates.is_none()
             && pr_open_minutes.is_none()
+            && provider.is_none()
             && session_minutes.is_none()
             && resumed.is_none()
             && message_length.is_none()
@@ -332,6 +337,7 @@ impl Filter {
             && (self.repo.is_none() || ev.repo.is_some())
             && (!self.wants_files() || data["files"].is_array())
             && (self.lines.is_none() || lines_keys.is_some_and(|(a, r)| num(a) && num(r)))
+            && (self.provider.is_none() || text("provider"))
             && (self.session_minutes.is_none() || num("session_minutes"))
             && (self.resumed.is_none() || data["resumed"].is_boolean())
             && (self.chain.is_none() || num("chain"))
@@ -418,6 +424,11 @@ impl Filter {
                 return false;
             }
         }
+        if let Some(provider) = &self.provider {
+            if data["provider"].as_str() != Some(provider.as_str()) {
+                return false;
+            }
+        }
         if let Some(r) = &self.session_minutes {
             if !data["session_minutes"].as_f64().is_some_and(|v| in_range(r, v)) {
                 return false;
@@ -439,7 +450,7 @@ impl Filter {
             }
         }
         if let Some(min) = self.open_sessions {
-            if !data["open_sessions"].as_u64().is_some_and(|v| v >= min) {
+            if data["open_sessions"].as_u64().is_none_or(|v| v < min) {
                 return false;
             }
         }
@@ -489,13 +500,14 @@ impl Filter {
         use EventKind::*;
         let commit_only =
             self.message.is_some() || self.hash.is_some() || self.hash_palindrome.is_some() || self.message_length.is_some();
-        let checks: [(&str, bool, &[EventKind]); 9] = [
+        let checks: [(&str, bool, &[EventKind]); 10] = [
             ("message/hash/message_length", commit_only, &[Commit]),
             ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
             ("pr_open_minutes", self.pr_open_minutes.is_some(), &[PrMerged]),
-            ("session_minutes", self.session_minutes.is_some(), &[ClaudeSessionEnd]),
-            ("resumed", self.resumed.is_some(), &[ClaudeSessionEnd]),
+            ("provider", self.provider.is_some(), &[AgentSessionStart, AgentSessionEnd]),
+            ("session_minutes", self.session_minutes.is_some(), &[ClaudeSessionEnd, AgentSessionEnd]),
+            ("resumed", self.resumed.is_some(), &[ClaudeSessionEnd, AgentSessionEnd]),
             ("open_sessions", self.open_sessions.is_some(), &[ClaudeSessionStart]),
             ("chain", self.chain.is_some(), &[QuestCompleted]),
             ("quest", self.quest.is_some(), &[QuestCompleted, QuestFailed]),
@@ -603,6 +615,17 @@ mod tests {
         );
         assert!(filt("pr_open_minutes = {max = 10}").matches(&e, utc()));
         assert!(!filt("pr_open_minutes = {min = 10}").matches(&e, utc()));
+    }
+
+    #[test]
+    fn provider_selects_one_agent_for_session_rules() {
+        let f = filt("provider = 'codex'\nsession_minutes = {min = 2}");
+        assert!(f.kinds_ok(&[EventKind::AgentSessionEnd]).is_ok());
+        assert!(f.kinds_ok(&[EventKind::ClaudeSessionEnd]).is_err());
+        let end = |id: &str| ev(EventKind::AgentSessionEnd, "2026-01-05T10:00:00Z",
+            json!({"provider": id, "session_minutes": 3}));
+        assert!(f.matches(&end("codex"), utc()));
+        assert!(!f.matches(&end("other"), utc()));
     }
 
     #[test]

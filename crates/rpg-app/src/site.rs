@@ -104,6 +104,15 @@ fn event_json(r: &EventRow, rules: &Rules) -> Value {
         "base_xp": base_gains.iter().map(|g| g.amount).sum::<u64>(),
         "achievements": achievements,
     });
+    if matches!(e.kind, EventKind::AgentSessionStart | EventKind::AgentSessionEnd) {
+        let provider = match e.data["provider"].as_str() {
+            Some("codex") => "Codex",
+            Some(name) => name,
+            None => "Agent",
+        };
+        let action = if e.kind == EventKind::AgentSessionStart { "started" } else { "ended" };
+        v["label"] = json!(format!("{provider} session {action}"));
+    }
     if is_quest {
         v["quest_xp"] = json!(quest_gains.iter().map(|g| g.amount).sum::<u64>());
         let qid = e.data["quest_id"].as_str().unwrap_or_default();
@@ -135,6 +144,7 @@ async fn character(State(st): State<SiteState>) -> Result<Json<Value>, ApiError>
             "prs_merged": count(EventKind::PrMerged)?,
             "reviews": count(EventKind::ReviewSubmitted)?,
             "sessions": count(EventKind::ClaudeSessionEnd)?,
+            "agent_sessions": count(EventKind::AgentSessionEnd)?,
         },
         "recent": recent,
         "skills": skills,
@@ -483,6 +493,22 @@ globs = [\"*.md\"]
         assert_eq!((s[0]["xp"].as_u64(), s[0]["level"].as_u64()), (Some(150), Some(2)));
         assert_eq!((s[0]["into_level"].as_u64(), s[0]["level_span"].as_u64()), (Some(50), Some(183)));
         assert_eq!(v["total_xp"], 10, "skills do not add to character exp");
+    }
+
+    #[tokio::test]
+    async fn codex_sessions_have_their_own_count_and_label() {
+        let st = state_with(Rules::default());
+        for kind in [EventKind::AgentSessionStart, EventKind::AgentSessionEnd] {
+            let mut e = ev(kind.as_str(), kind);
+            e.source = Source::Agent;
+            e.data = json!({"provider": "codex", "session_id": "thread"});
+            process(&st, &e);
+        }
+        let v = get_json(&st, "/api/character").await;
+        assert_eq!(v["totals"]["sessions"], 0);
+        assert_eq!(v["totals"]["agent_sessions"], 1);
+        assert_eq!(v["recent"][0]["label"], "Codex session ended");
+        assert_eq!(v["recent"][0]["base_xp"], 15);
     }
 
     #[tokio::test]
@@ -1059,7 +1085,10 @@ fallback = "Shipped."
     fn event_log_uses_chips_for_every_kind() {
         let html = include_str!("../../../ui/site/index.html");
         assert!(!html.contains("<select"), "the kind dropdown should be chips now");
-        for kind in ["", "commit", "merge_conflict_resolved", "push", "pr_opened", "pr_merged", "review_submitted", "claude_session_start", "claude_session_end"] {
+        for kind in [
+            "", "commit", "merge_conflict_resolved", "push", "pr_opened", "pr_merged", "review_submitted",
+            "claude_session_start", "claude_session_end", "agent_session_start", "agent_session_end",
+        ] {
             assert!(html.contains(&format!("data-kind=\"{kind}\"")), "no chip for {kind:?}");
         }
     }

@@ -144,6 +144,7 @@ fn source_str(s: Source) -> &'static str {
         Source::Git => "git",
         Source::Github => "github",
         Source::Claude => "claude",
+        Source::Agent => "agent",
         Source::Quest => "quest",
     }
 }
@@ -356,6 +357,31 @@ impl Store {
             .conn()
             .query_row(&sql, params![EventKind::ClaudeSessionStart.as_str(), session_id], event_from_row)
             .optional()?)
+    }
+
+    /// The current launch only. A provider can resume a thread after it has already ended.
+    pub(crate) fn agent_starts(&self, provider: &str, session_id: &str, until: DateTime<Utc>) -> Result<Vec<Event>> {
+        let sql = format!(
+            "SELECT {EVENT_COLS} FROM events e WHERE e.kind IN (?1, ?2)
+             AND json_extract(e.data, '$.provider') = ?3 AND json_extract(e.data, '$.session_id') = ?4
+             AND e.ts <= ?5 ORDER BY e.ts DESC, e.id DESC"
+        );
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(
+            params![EventKind::AgentSessionStart.as_str(), EventKind::AgentSessionEnd.as_str(), provider, session_id, ts_str(until)],
+            event_from_row,
+        )?;
+        let mut starts = Vec::new();
+        for row in rows {
+            let ev = row?;
+            if ev.kind == EventKind::AgentSessionEnd {
+                break;
+            }
+            starts.push(ev);
+        }
+        starts.reverse();
+        Ok(starts)
     }
 
     /// Every session-start event whose `data.session_id` matches, oldest first. A session has

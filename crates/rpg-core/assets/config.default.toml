@@ -9,6 +9,7 @@ pr_opened = 50
 pr_merged = 100
 review = 40
 claude_session = 15
+agent_session = 15
 
 [levels]
 base = 1000.0

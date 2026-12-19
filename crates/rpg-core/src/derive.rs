@@ -12,13 +12,20 @@ fn session_id(ev: &Event) -> Option<&str> {
     ev.data.get("session_id").and_then(|v| v.as_str())
 }
 
-pub fn derive(store: &Store, ev: &mut Event) -> Result<()> {
+/// Return false to discard an unmatched or duplicate agent end before it can affect rules.
+pub fn derive(store: &Store, ev: &mut Event) -> Result<bool> {
     match ev.kind {
-        EventKind::ClaudeSessionEnd => {
-            let Some(sid) = session_id(ev).map(str::to_string) else { return Ok(()) };
-            let starts: Vec<Event> = store.session_starts(&sid)?.into_iter().filter(|s| s.ts <= ev.ts).collect();
+        EventKind::ClaudeSessionEnd | EventKind::AgentSessionEnd => {
+            let agent = ev.kind == EventKind::AgentSessionEnd;
+            let Some(sid) = session_id(ev) else { return Ok(!agent) };
+            let starts = if agent {
+                let Some(provider) = ev.data["provider"].as_str() else { return Ok(false) };
+                store.agent_starts(provider, sid, ev.ts)?
+            } else {
+                store.session_starts(sid)?.into_iter().filter(|s| s.ts <= ev.ts).collect()
+            };
             if starts.is_empty() {
-                return Ok(());
+                return Ok(!agent);
             }
             let source = |s: &Event| s.data.get("source").and_then(|v| v.as_str()).map(str::to_string);
             // The clock runs from the latest launch: a resume restarts it, a compaction doesn't.
@@ -67,7 +74,7 @@ pub fn derive(store: &Store, ev: &mut Event) -> Result<()> {
         }
         _ => {}
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

@@ -93,7 +93,7 @@
 
   const TOTAL_LABELS = [
     ["commits", "Commits"], ["prs_opened", "PRs opened"], ["prs_merged", "PRs merged"],
-    ["reviews", "Reviews"], ["sessions", "Claude sessions"],
+    ["reviews", "Reviews"], ["sessions", "Claude sessions"], ["agent_sessions", "Agent sessions"],
   ];
 
   async function loadCharacter() {
@@ -110,6 +110,7 @@
     const totals = $("totals");
     totals.replaceChildren();
     TOTAL_LABELS.forEach(([k, label]) => {
+      if (k === "agent_sessions" && !c.totals[k]) return;
       const s = el("div", "stat");
       s.appendChild(el("b", null, c.totals[k]));
       s.appendChild(el("span", null, label));
@@ -177,6 +178,7 @@
   const EVENT_PHRASES = {
     commit: "commit", push: "push", pr_opened: "opened PR", pr_merged: "merged PR", review_submitted: "review",
     merge_conflict_resolved: "resolved merge conflict", claude_session_start: "Claude session start", claude_session_end: "Claude session",
+    agent_session_start: "agent session start", agent_session_end: "agent session",
   };
 
   // "+10 exp per commit touching *.rs in repos matching **/rpg", patterns as code.

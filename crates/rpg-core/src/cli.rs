@@ -55,6 +55,11 @@ enum Emit {
     },
     ClaudeSessionStart,
     ClaudeSessionEnd,
+    /// Read a SessionStart or SessionEnd hook from stdin.
+    AgentSession {
+        #[arg(long)]
+        provider: String,
+    },
 }
 
 fn log_line(paths: &Paths, msg: &str) {
@@ -85,6 +90,7 @@ fn run_emit(paths: &Paths, what: Emit) -> anyhow::Result<()> {
             Some(ev) => ev,
             None => return Ok(()),
         },
+        Emit::AgentSession { provider } => emit::agent_event(&provider, &stdin_string()?)?,
         Emit::ClaudeSessionStart => emit::claude_event(EventKind::ClaudeSessionStart, &stdin_string()?)?,
         Emit::ClaudeSessionEnd => emit::claude_event(EventKind::ClaudeSessionEnd, &stdin_string()?)?,
     };

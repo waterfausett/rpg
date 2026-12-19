@@ -13,6 +13,8 @@ pub enum EventKind {
     ReviewSubmitted,
     ClaudeSessionStart,
     ClaudeSessionEnd,
+    AgentSessionStart,
+    AgentSessionEnd,
     QuestCompleted,
     QuestFailed,
 }
@@ -28,6 +30,8 @@ impl EventKind {
             EventKind::ReviewSubmitted => "review_submitted",
             EventKind::ClaudeSessionStart => "claude_session_start",
             EventKind::ClaudeSessionEnd => "claude_session_end",
+            EventKind::AgentSessionStart => "agent_session_start",
+            EventKind::AgentSessionEnd => "agent_session_end",
             EventKind::QuestCompleted => "quest_completed",
             EventKind::QuestFailed => "quest_failed",
         }
@@ -45,6 +49,7 @@ pub enum Source {
     Git,
     Github,
     Claude,
+    Agent,
     Quest,
 }
 
