@@ -136,22 +136,48 @@ pub fn claude_event(kind: EventKind, stdin_json: &str) -> Result<Event> {
     if !matches!(kind, EventKind::ClaudeSessionStart | EventKind::ClaudeSessionEnd) {
         bail!("not a claude event kind: {}", kind.as_str());
     }
+    let v = serde_json::from_str(stdin_json).context("parsing hook stdin")?;
+    session_event(kind, Source::Claude, &v)
+}
+
+/// One adapter for local agents that use the same lifecycle hook envelope as Codex.
+pub fn agent_event(provider: &str, stdin_json: &str) -> Result<Event> {
+    if provider.is_empty() || provider.len() > 48
+        || !provider.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        bail!("expected a short lowercase provider id");
+    }
     let v: serde_json::Value = serde_json::from_str(stdin_json).context("parsing hook stdin")?;
+    let kind = match v["hook_event_name"].as_str() {
+        Some("SessionStart") => EventKind::AgentSessionStart,
+        Some("SessionEnd") => EventKind::AgentSessionEnd,
+        _ => bail!("expected SessionStart or SessionEnd"),
+    };
+    let mut ev = session_event(kind, Source::Agent, &v)?;
+    ev.data["provider"] = json!(provider);
+    Ok(ev)
+}
+
+// Allowlist the fields we store. Hook payloads can also contain prompts and transcript paths.
+fn session_event(kind: EventKind, source: Source, v: &serde_json::Value) -> Result<Event> {
     let get = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
     let session_id = get("session_id").ok_or_else(|| anyhow!("missing session_id"))?;
+    if source == Source::Agent && session_id.trim().is_empty() {
+        bail!("empty session_id");
+    }
     let cwd = get("cwd").unwrap_or_default();
     let repo = (!cwd.is_empty()).then(|| cwd.clone());
     let mut data = json!({ "session_id": session_id, "cwd": cwd });
     // SessionStart says why it fired (startup, resume, clear, compact); SessionEnd says why the
     // session ended (clear, logout, prompt_input_exit, other).
     let extra = match kind {
-        EventKind::ClaudeSessionStart => "source",
+        EventKind::ClaudeSessionStart | EventKind::AgentSessionStart => "source",
         _ => "reason",
     };
     if let Some(v) = get(extra) {
         data[extra] = json!(v);
     }
-    Ok(Event::new(kind, Source::Claude, repo, data))
+    Ok(Event::new(kind, source, repo, data))
 }
 
 #[cfg(test)]

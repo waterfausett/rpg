@@ -114,7 +114,8 @@ pub fn base_label(kind: EventKind) -> Option<&'static str> {
         EventKind::PrOpened => Some("PR opened"),
         EventKind::PrMerged => Some("PR merged"),
         EventKind::ReviewSubmitted => Some("review"),
-        EventKind::ClaudeSessionStart => None,
+        EventKind::ClaudeSessionStart | EventKind::AgentSessionStart => None,
+        EventKind::AgentSessionEnd => Some("Agent session"),
         EventKind::ClaudeSessionEnd => Some("Claude session"),
         EventKind::QuestCompleted | EventKind::QuestFailed => None,
     }
@@ -129,7 +130,9 @@ fn base_xp(store: &Store, cfg: &Config, ev: &Event) -> Result<Option<(u64, &'sta
         EventKind::PrOpened => cfg.xp.pr_opened,
         EventKind::PrMerged => cfg.xp.pr_merged,
         EventKind::ReviewSubmitted => cfg.xp.review,
-        EventKind::ClaudeSessionStart | EventKind::QuestCompleted | EventKind::QuestFailed => return Ok(None),
+        EventKind::ClaudeSessionStart | EventKind::AgentSessionStart
+        | EventKind::QuestCompleted | EventKind::QuestFailed => return Ok(None),
+        EventKind::AgentSessionEnd => cfg.xp.agent_session,
         EventKind::ClaudeSessionEnd => {
             let has_start = match ev.data["session_id"].as_str() {
                 Some(id) => store.find_session_start(id)?.is_some(),
@@ -165,7 +168,9 @@ fn process_inner(
     // Derived fields (session length, concurrency) are persisted with the event so later
     // history scans and this event's own rules can filter on them.
     let mut derived = ev.clone();
-    crate::derive::derive(store, &mut derived)?;
+    if !crate::derive::derive(store, &mut derived)? {
+        return Ok(out);
+    }
     let ev = &derived;
     if !store.insert_event(ev)? {
         return Ok(out);
@@ -474,6 +479,36 @@ trigger = ["{kind}"]
         let end2 = mk(EventKind::ClaudeSessionEnd, "2026-01-01T12:00:00Z", serde_json::json!({"session_id": "s2"}));
         let o = run(&store, &rules, &end2);
         assert_eq!(o.xp_gains, vec![XpGain { amount: 15, label: "Claude session".into(), achievement: None }]);
+    }
+
+    #[test]
+    fn agent_ends_match_one_open_launch_per_provider() {
+        use EventKind::{AgentSessionEnd as End, AgentSessionStart as Start};
+        let store = Store::open_in_memory().unwrap();
+        let cfg: Config = toml::from_str("[xp]\nagent_session = 23").unwrap();
+        let rules = skills(&[r#"id = "agent"
+name = "Agent"
+events = ["agent_session_end"]"#]);
+        let send = |kind, minute: u32, provider: &str, source: &str| {
+            let mut e = mk(kind, &format!("2026-01-01T10:{minute:02}:00Z"), serde_json::json!({
+                "session_id": "shared", "provider": provider, "source": source
+            }));
+            e.source = Source::Agent;
+            process(&store, &rules, &cfg, &e, &[], tz()).unwrap()
+        };
+        assert_eq!(send(Start, 0, "codex", "startup").total_xp, 0);
+        assert_eq!(send(End, 1, "other", "").total_xp, 0);
+        send(Start, 2, "codex", "compact");
+        assert_eq!(send(End, 5, "codex", "").total_xp, 23);
+        assert_eq!(send(End, 6, "codex", "").total_xp, 23);
+        send(Start, 10, "codex", "resume");
+        assert_eq!(send(End, 12, "codex", "").total_xp, 46);
+        assert_eq!(store.skill_xp("agent").unwrap(), 20);
+        let ends = store.events_of(&[End], None).unwrap();
+        assert_eq!(ends.len(), 2);
+        assert_eq!(ends[0].data["session_minutes"], 5.0);
+        assert_eq!(ends[1].data["session_minutes"], 2.0);
+        assert_eq!(ends[1].data["resumed"], true);
     }
 
     #[test]

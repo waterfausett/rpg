@@ -108,6 +108,8 @@ fn default_label(kind: EventKind) -> &'static str {
         EventKind::ReviewSubmitted => "Review a PR",
         EventKind::ClaudeSessionStart => "Start a Claude session",
         EventKind::ClaudeSessionEnd => "Finish a Claude session",
+        EventKind::AgentSessionStart => "Start an agent session",
+        EventKind::AgentSessionEnd => "Finish an agent session",
         EventKind::QuestCompleted => "Complete a quest",
         EventKind::QuestFailed => "Fail a quest",
     }

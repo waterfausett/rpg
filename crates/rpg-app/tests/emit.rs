@@ -39,6 +39,30 @@ fn app_binary_emits_claude_event_and_exits() {
 }
 
 #[test]
+fn codex_hooks_only_record_session_metadata() {
+    let home = tempfile::tempdir().unwrap();
+    for name in ["SessionStart", "SessionEnd", "Stop"] {
+        let payload = serde_json::json!({
+            "hook_event_name": name, "session_id": "thr_123", "cwd": "/workspace",
+            "source": "startup", "reason": "other", "transcript_path": "/private",
+            "prompt": "private", "last_assistant_message": "private"
+        });
+        app(home.path()).args(["emit", "agent-session", "--provider", "codex"])
+            .write_stdin(payload.to_string()).assert().success().stdout("");
+    }
+    let events = json_events(&home.path().join("data").join("inbox"));
+    assert_eq!(events.len(), 2);
+    for (kind, field, value) in [("agent_session_start", "source", "startup"), ("agent_session_end", "reason", "other")] {
+        let ev = events.iter().find(|e| e["kind"] == kind).unwrap();
+        assert_eq!(ev["source"], "agent");
+        assert_eq!(ev["repo"], "/workspace");
+        assert_eq!(ev["data"], serde_json::json!({
+            "provider": "codex", "session_id": "thr_123", "cwd": "/workspace", (field): value
+        }));
+    }
+}
+
+#[test]
 fn app_binary_emit_never_fails_the_caller() {
     let home = tempfile::tempdir().unwrap();
     app(home.path()).args(["emit", "no-such-event"]).assert().success();

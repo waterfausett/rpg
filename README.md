@@ -2,13 +2,13 @@
 
 **Your commits finally get the recognition they deserve.**
 
-rpg is a small tray app that turns everyday dev work into an RPG. Commits, pushes, pull requests, reviews and Claude Code sessions earn exp. You level up, your skills level up, and now and then the system notices something you did and announces it, loudly, with a banner in the achievement's tier colors, a sound byte and a snarky line in the spirit of *Dungeon Crawler Carl*.
+rpg is a small tray app that turns everyday dev work into an RPG. Commits, pushes, pull requests, reviews, Claude Code sessions and [opt-in Codex sessions](#codex-and-other-local-agents) earn exp. You level up, your skills level up, and now and then the system notices something you did and announces it, loudly, with a banner in the achievement's tier colors, a sound byte and a snarky line in the spirit of *Dungeon Crawler Carl*.
 
 ![An achievement banner and exp pop-ups over the character sheet](docs/images/hero.png)
 
 ## What you get
 
-- **Exp and levels.** Every commit, push, PR, review and Claude session is worth exp. A `+10 exp · commit` pop-up slides in bottom-right, and your character levels up on a steepening curve.
+- **Exp and levels.** Every commit, push, PR, review and tracked agent session is worth exp. A `+10 exp · commit` pop-up slides in bottom-right, and your character levels up on a steepening curve.
 - **Achievements.** 70-odd starters, from bronze to celestial, and most are hidden (`???`) until you earn them: *Night Shift* (a commit between midnight and four), *Self-Inflicted* (a push straight to main), *The Leviathan* (a PR over a thousand lines), *Archaeologist* (touch a file nobody has touched in five years). The unlock text can be rewritten on the spot by Claude, so the snark is about what you actually did.
 - **Skills.** *Rust Lv 7*, *YAML Wrangling Lv 2*, *Claude Whispering Lv 3*. Skills track where your time goes, by file type, repo or kind of work.
 - **Quests.** Sometimes something you just did raises a timed challenge, like *Land the Plane: get that PR merged within two hours*. Accept it, beat the clock and build a chain multiplier.
@@ -64,6 +64,31 @@ Output: `target/release/rpg-app.exe` plus installers in `target/release/bundle/{
 3. Commit something. A `+10 exp · commit` pop-up appears bottom-right; unlocks show a banner top-center, colored by tier. To write your own achievements, see the [rule format reference](docs/rules.md).
 
 Tray menu: Open character sheet, Settings…, Mute sounds, Do not disturb, Quests, Start at login, Open rules folder, Install hooks, Uninstall hooks, Check for updates, Quit. **Start at login** (off by default) adds rpg to your login items (Windows: the `rpg` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, which Task Manager's Startup apps tab also shows); the check mark reads that setting back, so turning it off in Task Manager unchecks it. Only one app instance runs at a time. Hooks never fail a git command; errors go to `rpg.log`.
+
+## Codex and other local agents
+
+Local [Codex hooks](https://learn.chatgpt.com/docs/hooks) can give you 15 exp per completed session. This works independently of **Install hooks**. Use a build of rpg that includes `emit agent-session`.
+
+1. Open `$CODEX_HOME/hooks.json` (by default `~/.codex/hooks.json`). On Windows, replace `YOU` below with your user folder. On macOS, use the absolute path to the executable inside the app bundle. Merge the entries into any existing hook arrays, registering each command once.
+2. Review and trust both commands in Codex **Settings → Hooks** or `/hooks` in the CLI. Start a new local thread. Archive the open thread to test an end event. Closing Codex normally also ends the session. Switching chats can leave a session open.
+3. Check **Event log → Agent ends** on the character sheet for “Codex session ended”. Remove the two handlers to disconnect.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "C:/Users/YOU/AppData/Local/rpg/rpg-app.exe emit agent-session --provider codex", "timeout": 3 }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "C:/Users/YOU/AppData/Local/rpg/rpg-app.exe emit agent-session --provider codex", "timeout": 3 }] }
+    ]
+  }
+}
+```
+
+Other local tools can pipe the same JSON format to `rpg emit agent-session --provider <id>`. Use a stable id of 1–48 lowercase ASCII letters, digits, underscores or hyphens. Send `hook_event_name` (`SessionStart` or `SessionEnd`), a nonempty `session_id` and the working directory `cwd`. Optional `source` on start and `reason` on end describe the lifecycle event. rpg discards other input fields, including prompts and transcript paths.
+
+Starts and ends pair by provider and session id. A resume restarts the clock, compaction keeps it running, and an end needs a fresh start to count again. Set `xp.agent_session` to change the reward. Skills and quests can use `agent_session_end`. To make an achievement specific to Codex, use [a rule](docs/rules.md) with `trigger = ["agent_session_end"]` and `filter = { provider = "codex" }`.
 
 ## Updates
 
@@ -197,6 +222,7 @@ pr_opened = 50
 pr_merged = 100
 review = 40
 claude_session = 15
+agent_session = 15
 
 [levels]            # cumulative XP to reach level n = round(base * (n-1)^exponent)
 base = 1000.0
@@ -246,7 +272,7 @@ exclude = ['C:\Users\me\AppData\Local\Temp']   # scratch repos, tool sandboxes
 include = ['C:/work', 'octo/*']                # optional: only these count
 ```
 
-- Patterns are matched against the event's repo: the local folder for commits, pushes and Claude sessions, `owner/name` for GitHub events.
+- Patterns are matched against the event's repo: the local folder for commits, pushes and agent sessions (including Claude Code), `owner/name` for GitHub events.
 - A plain folder (no `*`, `?`, `[` or `{`) covers itself and everything under it. Anything else is a glob, as in skills: case-insensitive, `*` crosses folders. To name a folder that contains one of those characters, wrap each one in brackets (`C:/work/[[]old]` for `C:\work\[old]`); the Settings window's **Add folder…** does this for you.
 - `\` or `/`, drive-letter case and a trailing slash don't matter. Use single quotes in TOML so backslashes stay literal.
 - `exclude` wins over `include`. A non-empty `include` drops everything that doesn't match it. Events with no repo always count.
