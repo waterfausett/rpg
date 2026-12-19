@@ -330,8 +330,9 @@ body { user-select: none; -webkit-user-select: none; }
 .bc-b:is([data-tier="Gold"], [data-tier="Platinum"], [data-tier="Legendary"], [data-tier="Celestial"]) .name {
   -webkit-background-clip: text; background-clip: text; color: transparent; text-shadow: none; }
 .bc-b[data-tier="Gold"] .name { background-image: linear-gradient(180deg, #fff8dc 12%, #ffd35a 48%, #b97f12 88%); filter: drop-shadow(0 0 10px #ffc83d80); }
-.bc-b[data-tier="Platinum"] .name { background-image: linear-gradient(100deg, #8aa3bb 0%, #eef6ff 18%, #fff 24%, #b9d4ee 34%, #6f88a2 50%, #dceeff 66%, #fff 72%, #a9c4de 100%);
-  background-size: 260% 100%; background-position: 100% 0; filter: drop-shadow(0 0 12px #cfe8ffa0); }
+/* One glint per tile, and the tile's ends match, so the sweep loops with no seam or reset. */
+.bc-b[data-tier="Platinum"] .name { background-image: linear-gradient(90deg, #9fb6cc 0%, #c6dcf0 18%, #7d95ae 36%, #dceeff 45%, #fff 50%, #dceeff 55%, #7d95ae 64%, #c6dcf0 82%, #9fb6cc 100%);
+  background-size: 200% 100%; background-repeat: repeat-x; background-position: 0 0; filter: drop-shadow(0 0 12px #cfe8ffa0); }
 .bc-b[data-tier="Legendary"] .name { background-image: linear-gradient(90deg, #f6e2ff, #c77dff 30%, #ffd75e 50%, #c77dff 70%, #f6e2ff);
   background-size: 200% 100%; filter: drop-shadow(0 0 14px #c77dffb0); }
 .bc-b[data-tier="Celestial"] .name { background-image: linear-gradient(90deg, var(--celestial), #fff, var(--legendary), var(--celestial));
@@ -388,7 +389,7 @@ body { user-select: none; -webkit-user-select: none; }
 .bc-b.in .hdr { animation: bc-line .3s .2s both; }
 .bc-b.in .name { animation: bc-slam .55s .35s cubic-bezier(.2, 1.2, .35, 1) both; }
 .bc-b.in[data-kind="notice"] .name { animation: bc-line .3s .3s both; }
-.bc-b.in[data-tier="Platinum"] .name { animation: bc-slam .55s .35s cubic-bezier(.2, 1.2, .35, 1) both, bc-chrome 4s 1s ease-in-out infinite; }
+.bc-b.in[data-tier="Platinum"] .name { animation: bc-slam .55s .35s cubic-bezier(.2, 1.2, .35, 1) both, bc-chrome 3.2s 1s linear infinite; }
 .bc-b.in[data-tier="Legendary"] .name { animation: bc-slam .6s .35s cubic-bezier(.2, 1.2, .35, 1) both, bc-glitch .5s .9s steps(1), name-drift 6s linear infinite; }
 .bc-b.in[data-tier="Celestial"] .name { animation: bc-slam .7s .45s cubic-bezier(.2, 1.2, .35, 1) both, bc-glitch .5s 1.1s steps(1), name-drift 5s linear infinite; }
 .bc-b.in:is([data-tier="Legendary"], [data-tier="Celestial"]) .bc-edge::before { animation: bc-runner 2.8s 1.2s linear infinite; }
@@ -405,7 +406,7 @@ body { user-select: none; -webkit-user-select: none; }
 @keyframes bc-open { from { opacity: 0; transform: scaleX(.1); } 40% { opacity: 1; } to { opacity: 1; transform: none; } }
 @keyframes bc-slam { from { opacity: 0; transform: scale(1.9, 1.6); filter: blur(6px); } 70% { filter: blur(0); } to { opacity: 1; transform: none; } }
 @keyframes bc-stamp { from { opacity: 0; transform: scale(2.2) rotate(-6deg); } to { opacity: 1; transform: none; } }
-@keyframes bc-chrome { 0% { background-position: 100% 0; } 45%, 100% { background-position: 0 0; } }
+@keyframes bc-chrome { from { background-position: 0 0; } to { background-position: 200% 0; } }
 @keyframes bc-glitch {
   0%  { transform: translateX(-3px) skewX(8deg);  text-shadow: -4px 0 #ff2d6a, 4px 0 #2de2ff; }
   20% { transform: translateX(4px);               text-shadow: 3px 0 #ff2d6a, -3px 0 #2de2ff; }
