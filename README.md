@@ -71,7 +71,7 @@ Local [Codex hooks](https://learn.chatgpt.com/docs/hooks) can give you 15 exp pe
 
 1. Open `$CODEX_HOME/hooks.json` (by default `~/.codex/hooks.json`). On Windows, replace `YOU` below with your user folder. On macOS, use the absolute path to the executable inside the app bundle. Merge the entries into any existing hook arrays, registering each command once.
 2. Review and trust both commands in Codex **Settings → Hooks** or `/hooks` in the CLI. Start a new local thread. Archive the open thread to test an end event. Closing Codex normally also ends the session. Switching chats can leave a session open.
-3. Check **Event log → Agent ends** on the character sheet for “Codex session ended”. Remove the two handlers to disconnect.
+3. Check **Event log → Session ends** on the character sheet for “Codex session ended”. Remove the two handlers to disconnect.
 
 ```json
 {
@@ -88,7 +88,19 @@ Local [Codex hooks](https://learn.chatgpt.com/docs/hooks) can give you 15 exp pe
 
 Other local tools can pipe the same JSON format to `rpg emit agent-session --provider <id>`. Use a stable id of 1–48 lowercase ASCII letters, digits, underscores or hyphens. Send `hook_event_name` (`SessionStart` or `SessionEnd`), a nonempty `session_id` and the working directory `cwd`. Optional `source` on start and `reason` on end describe the lifecycle event. rpg discards other input fields, including prompts and transcript paths.
 
-Starts and ends pair by provider and session id. A resume restarts the clock, compaction keeps it running, and an end needs a fresh start to count again. Set `xp.agent_session` to change the reward. Skills and quests can use `agent_session_end`. To make an achievement specific to Codex, use [a rule](docs/rules.md) with `trigger = ["agent_session_end"]` and `filter = { provider = "codex" }`.
+Starts and ends pair by provider and session id. A resume restarts the clock, compaction keeps it running, and an end needs a fresh start to count again. An end with no start since the session's last end earns nothing and is not stored; `rpg.log` gets a line saying so. Set `xp.agent_session` to change the reward. Skills and quests can use `agent_session_end`. To make an achievement specific to Codex, use [a rule](docs/rules.md) with `trigger = ["agent_session_end"]` and `filter = { provider = "codex" }`.
+
+### One session type
+
+Claude Code sessions are agent sessions too, with provider `claude`: the same `agent_session_start` and `agent_session_end` events, paired the same way. The session achievements (Marathon, Speed Date, Codependent, Pair Programming) count every agent's sessions; Claude's Favorite and the Claude Whispering skill count only Claude's. 0.20 moved Claude's sessions over, and the names from before it still work but are deprecated:
+
+| Deprecated | Means now |
+| --- | --- |
+| `rpg emit claude-session-start` / `claude-session-end` (the hooks **Install hooks** writes) | an agent session start / end with provider `claude` |
+| `claude_session_start` / `claude_session_end` in a rule's `trigger`, a skill's `events` or a quest's `trigger` or step `kind` | `agent_session_start` / `agent_session_end`, but only Claude's sessions |
+| `[xp] claude_session` | exp for a finished Claude session (other agents get `agent_session`) |
+
+On the first start of 0.20 the database's stored Claude sessions are rewritten as agent sessions with provider `claude`. Their exp, skill exp and achievements stay as they were. A starter rule or skill file you never edited is updated to its new version; one you changed is left alone, and its `claude_session_*` names keep meaning Claude's sessions.
 
 ## Updates
 
@@ -162,7 +174,7 @@ xp = 600                       # optional; overrides the tier default
 fallback = "Static text shown when there is no LLM flavor."
 hint = "Shown while still locked."          # optional
 trigger = ["commit"]           # commit, merge_conflict_resolved, push, pr_opened, pr_merged,
-                               # review_submitted, claude_session_start, claude_session_end
+                               # review_submitted, agent_session_start, agent_session_end
 filter = { hours = { start = 0, end = 4 } }   # optional; which events count
 counter = { type = "each" }    # optional, default "each"; what to do with them
 repeatable = true              # default false (unlock once ever)
@@ -205,6 +217,7 @@ name = "TypeScript"
 globs = ["*.ts", "*.tsx"]      # optional; at least one file in the commit must match
 repos = ["**/my-app"]          # optional; the repo (path or owner/name) must match
 events = ["commit"]            # optional, default ["commit"]; any event kind from `trigger` above
+provider = "claude"            # optional; with session `events` only, count only this agent's sessions
 xp = 10                        # optional; skill exp per matching event (default 10)
 ```
 
@@ -221,8 +234,8 @@ push = 25
 pr_opened = 50
 pr_merged = 100
 review = 40
-claude_session = 15
-agent_session = 15
+agent_session = 15  # a finished agent session (Claude Code, Codex, ...)
+# claude_session = 15  (deprecated: when set, Claude sessions earn this instead)
 
 [levels]            # cumulative XP to reach level n = round(base * (n-1)^exponent)
 base = 1000.0

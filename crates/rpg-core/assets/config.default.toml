@@ -8,7 +8,7 @@ push = 25
 pr_opened = 50
 pr_merged = 100
 review = 40
-claude_session = 15
+# A finished agent session: Claude Code, Codex or another local agent.
 agent_session = 15
 
 [levels]

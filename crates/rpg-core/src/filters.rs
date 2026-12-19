@@ -96,6 +96,9 @@ pub struct Filter {
     /// Matches when the inner filter doesn't. Like every other condition it needs the fields it
     /// reads: an event without them matches neither the filter nor its `not`.
     not: Option<Box<Filter>>,
+    /// Session kinds that only match Claude's sessions: set by [`Filter::claude_only`] for kinds
+    /// named by a legacy `claude_session_*` alias, never written in a filter.
+    claude_only: Vec<EventKind>,
 }
 
 /// `branch` globs. A `!` prefix excludes: a branch matches when it matches no exclusion and
@@ -228,6 +231,7 @@ impl TryFrom<RawFilter> for Filter {
             chain: r.chain,
             quest: glob_set("quest", r.quest)?,
             not,
+            claude_only: Vec::new(),
         })
     }
 }
@@ -282,6 +286,7 @@ impl Filter {
             chain,
             quest,
             not,
+            claude_only,
         } = self;
         message.is_none()
             && title.is_none()
@@ -308,6 +313,13 @@ impl Filter {
             && chain.is_none()
             && quest.is_none()
             && not.is_none()
+            && claude_only.is_empty()
+    }
+
+    /// Limit events of `kinds` to Claude's sessions (see [`crate::event::resolve_kinds`]).
+    pub fn claude_only(mut self, kinds: Vec<EventKind>) -> Filter {
+        self.claude_only = kinds;
+        self
     }
 
     fn wants_files(&self) -> bool {
@@ -429,6 +441,9 @@ impl Filter {
                 return false;
             }
         }
+        if self.claude_only.contains(&ev.kind) && data["provider"].as_str() != Some(crate::event::CLAUDE) {
+            return false;
+        }
         if let Some(r) = &self.session_minutes {
             if !data["session_minutes"].as_f64().is_some_and(|v| in_range(r, v)) {
                 return false;
@@ -506,9 +521,9 @@ impl Filter {
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
             ("pr_open_minutes", self.pr_open_minutes.is_some(), &[PrMerged]),
             ("provider", self.provider.is_some(), &[AgentSessionStart, AgentSessionEnd]),
-            ("session_minutes", self.session_minutes.is_some(), &[ClaudeSessionEnd, AgentSessionEnd]),
-            ("resumed", self.resumed.is_some(), &[ClaudeSessionEnd, AgentSessionEnd]),
-            ("open_sessions", self.open_sessions.is_some(), &[ClaudeSessionStart]),
+            ("session_minutes", self.session_minutes.is_some(), &[AgentSessionEnd]),
+            ("resumed", self.resumed.is_some(), &[AgentSessionEnd]),
+            ("open_sessions", self.open_sessions.is_some(), &[AgentSessionStart]),
             ("chain", self.chain.is_some(), &[QuestCompleted]),
             ("quest", self.quest.is_some(), &[QuestCompleted, QuestFailed]),
         ];
@@ -621,7 +636,7 @@ mod tests {
     fn provider_selects_one_agent_for_session_rules() {
         let f = filt("provider = 'codex'\nsession_minutes = {min = 2}");
         assert!(f.kinds_ok(&[EventKind::AgentSessionEnd]).is_ok());
-        assert!(f.kinds_ok(&[EventKind::ClaudeSessionEnd]).is_err());
+        assert!(f.kinds_ok(&[EventKind::AgentSessionStart]).is_err());
         let end = |id: &str| ev(EventKind::AgentSessionEnd, "2026-01-05T10:00:00Z",
             json!({"provider": id, "session_minutes": 3}));
         assert!(f.matches(&end("codex"), utc()));
@@ -629,19 +644,31 @@ mod tests {
     }
 
     #[test]
+    fn claude_only_limits_just_its_kinds() {
+        let f = Filter::default().claude_only(vec![EventKind::AgentSessionEnd]);
+        let end = |p: &str| ev(EventKind::AgentSessionEnd, "2026-01-05T10:00:00Z", json!({"provider": p}));
+        assert!(f.matches(&end("claude"), utc()));
+        assert!(!f.matches(&end("codex"), utc()));
+        assert!(!f.matches(&ev(EventKind::AgentSessionEnd, "2026-01-05T10:00:00Z", json!({})), utc()));
+        let start = ev(EventKind::AgentSessionStart, "2026-01-05T10:00:00Z", json!({"provider": "codex"}));
+        assert!(f.matches(&start, utc()), "other kinds are unaffected");
+        assert!(f.matches(&commit(json!({})), utc()));
+    }
+
+    #[test]
     fn resumed_flag() {
-        let e = |v: Value| ev(EventKind::ClaudeSessionEnd, "2026-01-05T10:00:00Z", v);
+        let e = |v: Value| ev(EventKind::AgentSessionEnd, "2026-01-05T10:00:00Z", v);
         assert!(filt("resumed = false").matches(&e(json!({"resumed": false})), utc()));
         assert!(!filt("resumed = false").matches(&e(json!({"resumed": true})), utc()));
         assert!(filt("resumed = true").matches(&e(json!({"resumed": true})), utc()));
         assert!(!filt("resumed = false").matches(&e(json!({})), utc()));
-        assert!(filt("resumed = true").kinds_ok(&[EventKind::ClaudeSessionStart]).is_err());
+        assert!(filt("resumed = true").kinds_ok(&[EventKind::AgentSessionStart]).is_err());
     }
 
     #[test]
     fn missing_field_never_matches() {
         assert!(!filt("message = '.'").matches(&commit(json!({})), utc()));
-        let e = ev(EventKind::ClaudeSessionEnd, "2026-01-05T10:00:00Z", json!({}));
+        let e = ev(EventKind::AgentSessionEnd, "2026-01-05T10:00:00Z", json!({}));
         assert!(!filt("session_minutes = {min = 0}").matches(&e, utc()));
     }
 
@@ -694,7 +721,7 @@ mod tests {
 
     #[test]
     fn hours_wrap_and_open_sessions() {
-        let night = ev(EventKind::ClaudeSessionStart, "2026-01-05T23:00:00Z", json!({"open_sessions": 3}));
+        let night = ev(EventKind::AgentSessionStart, "2026-01-05T23:00:00Z", json!({"open_sessions": 3}));
         assert!(filt("hours = {start = 22, end = 4}").matches(&night, utc()));
         assert!(filt("open_sessions = {min = 3}").matches(&night, utc()));
         assert!(!filt("open_sessions = {min = 4}").matches(&night, utc()));

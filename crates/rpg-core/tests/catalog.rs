@@ -105,9 +105,13 @@ fn ev(kind: EventKind, ts: &str, data: Value) -> Event {
     let source = match kind {
         EventKind::Commit | EventKind::MergeConflictResolved | EventKind::Push => Source::Git,
         EventKind::PrOpened | EventKind::PrMerged | EventKind::ReviewSubmitted => Source::Github,
-        _ => Source::Claude,
+        _ => Source::Agent,
     };
     let mut e = Event::new(kind, source, Some("r".into()), data);
+    // Sessions are Claude's unless a test says otherwise.
+    if kind.is_session() && e.data.get("provider").is_none() {
+        e.data["provider"] = json!("claude");
+    }
     e.ts = at(ts);
     e
 }
@@ -370,9 +374,9 @@ fn codependent() {
     // Session i starts at 08:00 + 10i minutes and ends five minutes later.
     let session = |i: i64| {
         let sid = format!("s{i}");
-        let mut start = ev(EventKind::ClaudeSessionStart, "2026-11-24T08:00:00Z", json!({"session_id": sid}));
+        let mut start = ev(EventKind::AgentSessionStart, "2026-11-24T08:00:00Z", json!({"session_id": sid}));
         start.ts += Duration::minutes(10 * i);
-        let mut end = ev(EventKind::ClaudeSessionEnd, "2026-11-24T08:00:00Z", json!({"session_id": sid}));
+        let mut end = ev(EventKind::AgentSessionEnd, "2026-11-24T08:00:00Z", json!({"session_id": sid}));
         end.ts = start.ts + Duration::minutes(5);
         (start, end)
     };
@@ -392,6 +396,13 @@ fn codependent() {
     let mut short = history[..16].to_vec();
     short.push(s8);
     assert!(!fires(&r, &short, e8, "codependent"));
+    // Sessions of every agent count toward the ten.
+    let (mut s9, mut e9) = session(9);
+    s9.data["provider"] = json!("codex");
+    e9.data["provider"] = json!("codex");
+    let mut mixed = history.clone();
+    mixed.push(s9);
+    assert!(fires(&r, &mixed, e9, "codependent"));
 }
 
 // ---- ladders ----
@@ -462,13 +473,30 @@ fn frequent_flyer() {
 #[test]
 fn claudes_favorite() {
     let r = starter();
-    let end = |ts: &str| ev(EventKind::ClaudeSessionEnd, ts, json!({"session_minutes": 7}));
+    let end = |ts: &str| ev(EventKind::AgentSessionEnd, ts, json!({"session_minutes": 7}));
+    let with_start = |mut h: Vec<Event>| {
+        h.push(ev(EventKind::AgentSessionStart, "2026-11-24T09:00:00Z", json!({"session_id": "last"})));
+        h
+    };
+    let last = || ev(EventKind::AgentSessionEnd, "2026-11-24T10:00:00Z", json!({"session_id": "last"}));
     let h = many(49, |_| end("2026-11-23T10:00:00Z"));
-    assert!(fires_seeded(&r, &h, &[], end("2026-11-24T10:00:00Z"), "claudes_favorite.bronze"));
-    assert!(!fires_seeded(&r, &h[..48], &[], end("2026-11-24T10:00:00Z"), "claudes_favorite.bronze"));
-    // An end without a known start (no session_minutes) is not counted.
-    let unknown = ev(EventKind::ClaudeSessionEnd, "2026-11-24T10:00:00Z", json!({}));
-    assert!(!fires_seeded(&r, &h, &[], unknown, "claudes_favorite.bronze"));
+    assert!(fires_seeded(&r, &with_start(h.clone()), &[], last(), "claudes_favorite.bronze"));
+    assert!(!fires_seeded(&r, &with_start(h[..48].to_vec()), &[], last(), "claudes_favorite.bronze"));
+    // A stored end without a known start (no session_minutes) is not counted.
+    let mut unknown = h[..48].to_vec();
+    unknown.push(ev(EventKind::AgentSessionEnd, "2026-11-23T11:00:00Z", json!({})));
+    assert!(!fires_seeded(&r, &with_start(unknown), &[], last(), "claudes_favorite.bronze"));
+    // Nor are other agents' sessions, and theirs never fire it.
+    let mut codex = h[..48].to_vec();
+    codex.push(ev(EventKind::AgentSessionEnd, "2026-11-23T11:00:00Z", json!({"provider": "codex", "session_minutes": 7})));
+    assert!(!fires_seeded(&r, &with_start(codex), &[], last(), "claudes_favorite.bronze"));
+    let codex_last = |mut e: Event| {
+        e.data["provider"] = json!("codex");
+        e
+    };
+    let mut codex_h = h.clone();
+    codex_h.push(codex_last(ev(EventKind::AgentSessionStart, "2026-11-24T09:00:00Z", json!({"session_id": "last"}))));
+    assert!(!fires_seeded(&r, &codex_h, &[], codex_last(last()), "claudes_favorite.bronze"));
 }
 
 #[test]
@@ -699,10 +727,18 @@ fn groundhog_day() {
     assert!(!fires_seeded(&r, &earlier, &seeds(9), event(), "groundhog_day"));
 }
 
-/// A Claude session `minutes` long (seconds precision), started at `start`.
+/// A Codex session, as `session`.
+fn codex_session(id: &str, start: &str, seconds: i64) -> (Event, Event) {
+    let (mut s, mut e) = session(id, start, seconds);
+    s.data["provider"] = json!("codex");
+    e.data["provider"] = json!("codex");
+    (s, e)
+}
+
+/// A Claude session `seconds` long, started at `start`.
 fn session(id: &str, start: &str, seconds: i64) -> (Event, Event) {
-    let s = ev(EventKind::ClaudeSessionStart, start, json!({"session_id": id}));
-    let mut e = ev(EventKind::ClaudeSessionEnd, start, json!({"session_id": id}));
+    let s = ev(EventKind::AgentSessionStart, start, json!({"session_id": id}));
+    let mut e = ev(EventKind::AgentSessionEnd, start, json!({"session_id": id}));
     e.ts = s.ts + Duration::seconds(seconds);
     (s, e)
 }
@@ -720,6 +756,9 @@ fn marathon() {
     assert!(!fires(&r, &[s1.clone(), e1.clone(), s2], e2, "marathon"));
     let (s3, e3) = session("c", "2026-11-25T08:00:00Z", 180 * 60);
     assert!(fires(&r, &[s1, e1, s3], e3, "marathon"));
+    // Any agent's session counts.
+    let (s, e) = codex_session("a", "2026-11-24T08:00:00Z", 180 * 60);
+    assert!(fires(&r, &[s], e, "marathon"));
 }
 
 #[test]
@@ -734,18 +773,24 @@ fn speed_date() {
     assert!(!fires(&r, &[], e, "speed_date"));
     // A session resumed and then closed straight away is not a speed date.
     let (s, mut e) = session("a", "2026-11-24T08:00:00Z", 10);
-    let resume = ev(EventKind::ClaudeSessionStart, "2026-11-24T09:00:00Z", json!({"session_id": "a", "source": "resume"}));
+    let resume = ev(EventKind::AgentSessionStart, "2026-11-24T09:00:00Z", json!({"session_id": "a", "source": "resume"}));
     e.ts = resume.ts + Duration::seconds(10);
     assert!(!fires(&r, &[s, resume], e, "speed_date"));
+    let (s, e) = codex_session("a", "2026-11-24T08:00:00Z", 30);
+    assert!(fires(&r, &[s], e, "speed_date"));
 }
 
 #[test]
 fn pair_programming() {
     let r = starter();
-    let start = |id: &str, ts: &str| ev(EventKind::ClaudeSessionStart, ts, json!({"session_id": id}));
+    let start = |id: &str, ts: &str| ev(EventKind::AgentSessionStart, ts, json!({"session_id": id}));
     let h = [start("a", "2026-11-24T08:00:00Z"), start("b", "2026-11-24T08:10:00Z")];
     assert!(fires(&r, &h, start("c", "2026-11-24T08:20:00Z"), "pair_programming"));
     assert!(!fires(&r, &h[..1], start("c", "2026-11-24T08:20:00Z"), "pair_programming"));
+    // Sessions of different agents count together.
+    let mut codex = start("c", "2026-11-24T08:20:00Z");
+    codex.data["provider"] = json!("codex");
+    assert!(fires(&r, &h, codex, "pair_programming"));
 }
 
 // ---- messages, files, branches, hashes ----
@@ -1019,14 +1064,14 @@ fn workday(day: &str, special: bool) -> Vec<Event> {
     // overlap), except the first, which runs long.
     for i in 0..12i64 {
         let sid = format!("{day}-s{i}");
-        let mut start = ev(EventKind::ClaudeSessionStart, &t("09:05"), json!({"session_id": sid}));
+        let mut start = ev(EventKind::AgentSessionStart, &t("09:05"), json!({"session_id": sid}));
         start.ts += Duration::minutes(40 * i);
         let minutes = match i {
             0 if special => 200,
             0 => 120,
             _ => 25,
         };
-        let mut end = ev(EventKind::ClaudeSessionEnd, &t("09:05"), json!({"session_id": sid}));
+        let mut end = ev(EventKind::AgentSessionEnd, &t("09:05"), json!({"session_id": sid}));
         end.ts = start.ts + Duration::minutes(minutes);
         out.push(start);
         out.push(end);

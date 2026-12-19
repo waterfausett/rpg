@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 static STARTER_RULES: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/rules");
 static STARTER_SKILLS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/skills");
 static STARTER_QUESTS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/quests");
+/// Earlier shipped versions of starters, as `<file name>.<n>`, so a copy nobody edited can be
+/// brought up to date (see `refresh_untouched`).
+static SUPERSEDED_RULES: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/superseded/rules");
+static SUPERSEDED_SKILLS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/superseded/skills");
 const DEFAULT_CONFIG: &str = include_str!("../assets/config.default.toml");
 
 #[derive(Debug, Clone)]
@@ -104,6 +108,8 @@ impl Paths {
         seed_starters(&STARTER_RULES, &self.rules(), &self.seeded_manifest(), &[], "rule")?;
         seed_starters(&STARTER_SKILLS, &self.skills(), &self.seeded_skills_manifest(), SKILLS_BEFORE_MANIFEST, "skill")?;
         seed_starters(&STARTER_QUESTS, &self.quests(), &self.seeded_quests_manifest(), QUESTS_BEFORE_MANIFEST, "quest")?;
+        refresh_untouched(&STARTER_RULES, &SUPERSEDED_RULES, &self.rules(), "rule")?;
+        refresh_untouched(&STARTER_SKILLS, &SUPERSEDED_SKILLS, &self.skills(), "skill")?;
         Ok(())
     }
 }
@@ -182,6 +188,30 @@ fn seed_starters(from: &Dir, dir: &Path, manifest_path: &Path, before_manifest: 
     Ok(())
 }
 
+/// Replace each starter in `dir` that is exactly an earlier shipped version of itself (line
+/// endings aside) with the current one, so a starter nobody edited follows changes to it, such
+/// as the session rules counting every agent in 0.20. An edited or deleted file is left alone.
+fn refresh_untouched(from: &Dir, superseded: &Dir, dir: &Path, what: &str) -> Result<()> {
+    let text = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n");
+    for f in from.files() {
+        let Some(name) = f.path().file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        let dest = dir.join(&name);
+        let Ok(on_disk) = std::fs::read(&dest) else { continue };
+        let on_disk = text(&on_disk);
+        if on_disk == text(f.contents()) {
+            continue;
+        }
+        let prefix = format!("{name}.");
+        let untouched = superseded.files().any(|old| {
+            old.path().file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)) && text(old.contents()) == on_disk
+        });
+        if untouched {
+            std::fs::write(&dest, f.contents()).with_context(|| format!("updating {what} {name}"))?;
+        }
+    }
+    Ok(())
+}
+
 /// Whether `dir` directly holds a `*.toml` file (subfolders are not looked into).
 fn has_rule_file(dir: &Path) -> Result<bool> {
     for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
@@ -215,6 +245,40 @@ mod tests {
         let set = Paths::from_home(Some(PathBuf::from("x"))).unwrap();
         assert!(set.data.is_absolute(), "relative RPG_HOME is made absolute");
         assert_eq!(set.home, Some(std::path::absolute("x").unwrap()));
+    }
+
+    #[test]
+    fn untouched_starters_are_updated_and_edited_ones_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = Paths::from_home(Some(tmp.path().to_path_buf())).unwrap();
+        p.ensure().unwrap();
+        let old = |name: &str| SUPERSEDED_RULES.get_file(name).unwrap().contents_utf8().unwrap().to_string();
+        let marathon = p.rules().join("marathon.toml");
+        let speed = p.rules().join("speed_date.toml");
+        let skill = p.skills().join("claude.toml");
+        std::fs::write(&marathon, old("marathon.toml.1").replace('\n', "\r\n")).unwrap();
+        std::fs::write(&speed, old("speed_date.toml.2") + "# mine\n").unwrap();
+        std::fs::write(&skill, SUPERSEDED_SKILLS.get_file("claude.toml.1").unwrap().contents()).unwrap();
+        std::fs::remove_file(p.rules().join("codependent.toml")).unwrap();
+        p.ensure().unwrap();
+        let read = |f: &Path| std::fs::read_to_string(f).unwrap();
+        assert!(read(&marathon).contains("agent_session_end"), "untouched (CRLF) copy updated");
+        assert!(read(&skill).contains("provider = \"claude\""));
+        assert!(read(&speed).contains("claude_session_end"), "an edited copy is kept");
+        assert!(!p.rules().join("codependent.toml").exists(), "a deleted starter stays deleted");
+    }
+
+    #[test]
+    fn superseded_starters_are_not_current() {
+        for (current, old) in [(&STARTER_RULES, &SUPERSEDED_RULES), (&STARTER_SKILLS, &SUPERSEDED_SKILLS)] {
+            for f in old.files() {
+                let name = f.path().file_name().unwrap().to_string_lossy().into_owned();
+                let (base, n) = name.rsplit_once('.').unwrap();
+                assert!(n.parse::<u32>().is_ok(), "{name}");
+                let now = current.get_file(base).unwrap_or_else(|| panic!("{name}: no starter {base}"));
+                assert_ne!(now.contents(), f.contents(), "{name} is the current version");
+            }
+        }
     }
 
     #[test]

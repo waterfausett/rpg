@@ -158,6 +158,9 @@ fn process_inbox_with(state: &AppState, process: ProcessFn) -> Result<Vec<(Event
                 continue;
             }
         };
+        if let Some(why) = &outcome.dropped {
+            log(&state.paths, &format!("event {} ({}) dropped: {why}", ev.id, ev.kind.as_str()));
+        }
         if let Err(e) = std::fs::remove_file(&path) {
             // Harmless if it lingers: the engine ignores already-recorded event ids.
             log(&state.paths, &format!("could not delete {}: {e}", path.display()));

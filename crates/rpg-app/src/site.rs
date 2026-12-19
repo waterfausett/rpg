@@ -84,7 +84,7 @@ pub async fn serve(mut state: SiteState, port: u16) -> std::io::Result<()> {
 /// never an achievement; quest events also get a readable `label`.
 fn event_json(r: &EventRow, rules: &Rules) -> Value {
     let e = &r.event;
-    let base = rpg_core::engine::base_label(e.kind);
+    let base = rpg_core::engine::base_label(e);
     let is_quest = e.kind.is_quest();
     let (base_gains, rest): (Vec<_>, Vec<_>) = r.gains.iter().partition(|g| Some(g.reason.as_str()) == base);
     let (quest_gains, ach_gains): (Vec<_>, Vec<_>) = rest.into_iter().partition(|g| is_quest && g.tier.is_none());
@@ -104,12 +104,8 @@ fn event_json(r: &EventRow, rules: &Rules) -> Value {
         "base_xp": base_gains.iter().map(|g| g.amount).sum::<u64>(),
         "achievements": achievements,
     });
-    if matches!(e.kind, EventKind::AgentSessionStart | EventKind::AgentSessionEnd) {
-        let provider = match e.data["provider"].as_str() {
-            Some("codex") => "Codex",
-            Some(name) => name,
-            None => "Agent",
-        };
+    if e.kind.is_session() {
+        let provider = e.data["provider"].as_str().map_or("Agent", rpg_core::event::provider_name);
         let action = if e.kind == EventKind::AgentSessionStart { "started" } else { "ended" };
         v["label"] = json!(format!("{provider} session {action}"));
     }
@@ -143,8 +139,7 @@ async fn character(State(st): State<SiteState>) -> Result<Json<Value>, ApiError>
             "prs_opened": count(EventKind::PrOpened)?,
             "prs_merged": count(EventKind::PrMerged)?,
             "reviews": count(EventKind::ReviewSubmitted)?,
-            "sessions": count(EventKind::ClaudeSessionEnd)?,
-            "agent_sessions": count(EventKind::AgentSessionEnd)?,
+            "sessions": count(EventKind::AgentSessionEnd)?,
         },
         "recent": recent,
         "skills": skills,
@@ -254,6 +249,7 @@ async fn skill_detail(State(st): State<SiteState>, Path(id): Path<String>) -> Re
         json!({
             "xp": d.xp, "events": d.events.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
             "globs": d.glob_patterns, "repos": d.repo_patterns,
+            "provider": d.session_provider().map(rpg_core::event::provider_name),
         })
     });
     let now = Utc::now();
@@ -496,19 +492,37 @@ globs = [\"*.md\"]
     }
 
     #[tokio::test]
-    async fn codex_sessions_have_their_own_count_and_label() {
+    async fn sessions_count_every_agent_and_name_it() {
         let st = state_with(Rules::default());
-        for kind in [EventKind::AgentSessionStart, EventKind::AgentSessionEnd] {
-            let mut e = ev(kind.as_str(), kind);
-            e.source = Source::Agent;
-            e.data = json!({"provider": "codex", "session_id": "thread"});
-            process(&st, &e);
+        for (provider, sid) in [("codex", "thread"), ("claude", "s")] {
+            for kind in [EventKind::AgentSessionStart, EventKind::AgentSessionEnd] {
+                let mut e = ev(&format!("{provider}-{}", kind.as_str()), kind);
+                e.source = Source::Agent;
+                e.data = json!({"provider": provider, "session_id": sid});
+                process(&st, &e);
+            }
         }
         let v = get_json(&st, "/api/character").await;
-        assert_eq!(v["totals"]["sessions"], 0);
-        assert_eq!(v["totals"]["agent_sessions"], 1);
-        assert_eq!(v["recent"][0]["label"], "Codex session ended");
-        assert_eq!(v["recent"][0]["base_xp"], 15);
+        assert_eq!(v["totals"]["sessions"], 2);
+        assert!(v["totals"].get("agent_sessions").is_none());
+        let labels: Vec<&str> = v["recent"].as_array().unwrap().iter().filter_map(|r| r["label"].as_str()).collect();
+        assert!(labels.contains(&"Codex session ended") && labels.contains(&"Claude session ended"), "{labels:?}");
+        assert!(v["recent"].as_array().unwrap().iter().all(|r| r["base_xp"] == 15 && r["achievements"] == json!([])));
+    }
+
+    #[tokio::test]
+    async fn migrated_claude_session_keeps_its_base_exp() {
+        // A pre-0.20 Claude end: its ledger reason is "Claude session", not an achievement.
+        let st = state_with(Rules::default());
+        let mut e = ev("e", EventKind::AgentSessionEnd);
+        e.source = Source::Agent;
+        e.data = json!({"provider": "claude", "session_id": "s"});
+        st.store.insert_event(&e).unwrap();
+        st.store.add_xp("e", 15, "Claude session", None, e.ts).unwrap();
+        let v = get_json(&st, "/api/events?kind=claude_session_end").await;
+        assert_eq!(v[0]["base_xp"], 15);
+        assert_eq!(v[0]["achievements"], json!([]));
+        assert_eq!(v[0]["label"], "Claude session ended");
     }
 
     #[tokio::test]
@@ -790,7 +804,7 @@ fallback = "A skill, levelled."
 
         let v = get_json(&st, "/api/skills/rust").await;
         assert_eq!((v["name"].clone(), v["xp"].clone()), (json!("Rust"), json!(450)));
-        assert_eq!(v["earned"], json!({ "xp": 150, "events": ["commit"], "globs": ["*.rs"], "repos": ["**/rpg"] }));
+        assert_eq!(v["earned"], json!({ "xp": 150, "events": ["commit"], "globs": ["*.rs"], "repos": ["**/rpg"], "provider": null }));
         let weekly = v["weekly"].as_array().unwrap();
         assert_eq!(weekly.len(), SKILL_WEEKS);
         assert_eq!((weekly[SKILL_WEEKS - 1].clone(), weekly[SKILL_WEEKS - 2].clone()), (json!(150), json!(150)), "this week, last week");
@@ -1087,7 +1101,7 @@ fallback = "Shipped."
         assert!(!html.contains("<select"), "the kind dropdown should be chips now");
         for kind in [
             "", "commit", "merge_conflict_resolved", "push", "pr_opened", "pr_merged", "review_submitted",
-            "claude_session_start", "claude_session_end", "agent_session_start", "agent_session_end",
+            "agent_session_start", "agent_session_end",
         ] {
             assert!(html.contains(&format!("data-kind=\"{kind}\"")), "no chip for {kind:?}");
         }

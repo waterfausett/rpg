@@ -1,7 +1,7 @@
 //! The `rpg` command line, shared by the `rpg` binary and `rpg-app` (which handles
 //! `rpg-app emit …` itself so installers need only the one binary, #12).
 use clap::{Parser, Subcommand};
-use crate::{emit, event::EventKind, inbox, install, paths::Paths};
+use crate::{emit, inbox, install, paths::Paths};
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -53,7 +53,10 @@ enum Emit {
         #[arg(long)]
         marker: PathBuf,
     },
+    /// Claude Code's SessionStart hook: an agent session with provider `claude`. Kept for
+    /// hooks installed before 0.20, which call it by this name.
     ClaudeSessionStart,
+    /// Claude Code's SessionEnd hook, as `claude-session-start`.
     ClaudeSessionEnd,
     /// Read a SessionStart or SessionEnd hook from stdin.
     AgentSession {
@@ -91,8 +94,8 @@ fn run_emit(paths: &Paths, what: Emit) -> anyhow::Result<()> {
             None => return Ok(()),
         },
         Emit::AgentSession { provider } => emit::agent_event(&provider, &stdin_string()?)?,
-        Emit::ClaudeSessionStart => emit::claude_event(EventKind::ClaudeSessionStart, &stdin_string()?)?,
-        Emit::ClaudeSessionEnd => emit::claude_event(EventKind::ClaudeSessionEnd, &stdin_string()?)?,
+        Emit::ClaudeSessionStart => emit::claude_event(true, &stdin_string()?)?,
+        Emit::ClaudeSessionEnd => emit::claude_event(false, &stdin_string()?)?,
     };
     inbox::write_event(&paths.inbox(), &ev)
 }

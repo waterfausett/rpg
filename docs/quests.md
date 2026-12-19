@@ -70,10 +70,10 @@ fallback = "You committed. Bold. Now finish the job before your nerve runs out."
 
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `kind` | string | yes | Event kind to count. Any kind except `quest_completed` and `quest_failed`. |
+| `kind` | string | yes | Event kind to count. Any kind except `quest_completed` and `quest_failed`. The deprecated `claude_session_start` and `claude_session_end` count only Claude's agent sessions (see [rules](rules.md#event-kinds)). |
 | `filter` | table | no | Which events of that kind count. It must be able to match `kind` (for example `message` is rejected on `push`). |
 | `count` | integer | no, default 1 | How many matching events the step needs. At least 1. |
-| `label` | string | no | Shown on the pill's card. Defaults by kind: Commit, Resolve a merge conflict, Push, Open a PR, Merge a PR, Review a PR, Start a Claude session, Finish a Claude session, Start an agent session, Finish an agent session. When `count` is above 1, ` ×<count>` is appended. |
+| `label` | string | no | Shown on the pill's card. Defaults by kind: Commit, Resolve a merge conflict, Push, Open a PR, Merge a PR, Review a PR, Start an agent session, Finish an agent session (Start a Claude session and Finish a Claude session for the deprecated kinds). When `count` is above 1, ` ×<count>` is appended. |
 
 Unknown fields in a step are errors too.
 

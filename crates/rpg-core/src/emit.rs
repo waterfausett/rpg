@@ -1,4 +1,4 @@
-use crate::event::{Event, EventKind, Source};
+use crate::event::{Event, EventKind, Source, CLAUDE};
 use crate::proc;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::json;
@@ -131,13 +131,13 @@ pub fn push_event(repo: &Path, remote: &str) -> Result<Event> {
     ))
 }
 
-/// Build a Claude session event from the hook's stdin JSON.
-pub fn claude_event(kind: EventKind, stdin_json: &str) -> Result<Event> {
-    if !matches!(kind, EventKind::ClaudeSessionStart | EventKind::ClaudeSessionEnd) {
-        bail!("not a claude event kind: {}", kind.as_str());
-    }
+/// A Claude Code session event from the hook's stdin JSON, for the hooks `rpg emit
+/// claude-session-start` and `claude-session-end` installed before 0.20: an agent session with
+/// provider `claude`. The subcommand says which hook fired.
+pub fn claude_event(start: bool, stdin_json: &str) -> Result<Event> {
     let v = serde_json::from_str(stdin_json).context("parsing hook stdin")?;
-    session_event(kind, Source::Claude, &v)
+    let kind = if start { EventKind::AgentSessionStart } else { EventKind::AgentSessionEnd };
+    session_event(kind, CLAUDE, &v)
 }
 
 /// One adapter for local agents that use the same lifecycle hook envelope as Codex.
@@ -153,31 +153,26 @@ pub fn agent_event(provider: &str, stdin_json: &str) -> Result<Event> {
         Some("SessionEnd") => EventKind::AgentSessionEnd,
         _ => bail!("expected SessionStart or SessionEnd"),
     };
-    let mut ev = session_event(kind, Source::Agent, &v)?;
-    ev.data["provider"] = json!(provider);
-    Ok(ev)
+    session_event(kind, provider, &v)
 }
 
 // Allowlist the fields we store. Hook payloads can also contain prompts and transcript paths.
-fn session_event(kind: EventKind, source: Source, v: &serde_json::Value) -> Result<Event> {
+fn session_event(kind: EventKind, provider: &str, v: &serde_json::Value) -> Result<Event> {
     let get = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
     let session_id = get("session_id").ok_or_else(|| anyhow!("missing session_id"))?;
-    if source == Source::Agent && session_id.trim().is_empty() {
+    if session_id.trim().is_empty() {
         bail!("empty session_id");
     }
     let cwd = get("cwd").unwrap_or_default();
     let repo = (!cwd.is_empty()).then(|| cwd.clone());
-    let mut data = json!({ "session_id": session_id, "cwd": cwd });
+    let mut data = json!({ "provider": provider, "session_id": session_id, "cwd": cwd });
     // SessionStart says why it fired (startup, resume, clear, compact); SessionEnd says why the
     // session ended (clear, logout, prompt_input_exit, other).
-    let extra = match kind {
-        EventKind::ClaudeSessionStart | EventKind::AgentSessionStart => "source",
-        _ => "reason",
-    };
+    let extra = if kind == EventKind::AgentSessionStart { "source" } else { "reason" };
     if let Some(v) = get(extra) {
         data[extra] = json!(v);
     }
-    Ok(Event::new(kind, source, repo, data))
+    Ok(Event::new(kind, Source::Agent, repo, data))
 }
 
 #[cfg(test)]
@@ -186,12 +181,25 @@ mod tests {
 
     #[test]
     fn claude_event_keeps_why_the_hook_fired() {
-        let s = claude_event(EventKind::ClaudeSessionStart, r#"{"session_id":"s","cwd":"/x","source":"resume"}"#).unwrap();
+        let s = claude_event(true, r#"{"session_id":"s","cwd":"/x","source":"resume"}"#).unwrap();
+        assert_eq!((s.kind, s.source), (EventKind::AgentSessionStart, Source::Agent));
+        assert_eq!(s.data["provider"], "claude");
         assert_eq!(s.data["source"], "resume");
-        let e = claude_event(EventKind::ClaudeSessionEnd, r#"{"session_id":"s","cwd":"/x","reason":"clear"}"#).unwrap();
+        let e = claude_event(false, r#"{"session_id":"s","cwd":"/x","reason":"clear"}"#).unwrap();
+        assert_eq!(e.kind, EventKind::AgentSessionEnd);
         assert_eq!(e.data["reason"], "clear");
         assert!(e.data.get("source").is_none());
-        let bare = claude_event(EventKind::ClaudeSessionStart, r#"{"session_id":"s"}"#).unwrap();
+        let bare = claude_event(true, r#"{"session_id":"s"}"#).unwrap();
         assert!(bare.data.get("source").is_none());
+        assert!(claude_event(true, r#"{"session_id":" "}"#).is_err());
+    }
+
+    #[test]
+    fn claude_and_codex_payloads_store_alike() {
+        let payload = r#"{"hook_event_name":"SessionEnd","session_id":"s","cwd":"/x","reason":"other","prompt":"secret"}"#;
+        let a = claude_event(false, payload).unwrap();
+        let b = agent_event("claude", payload).unwrap();
+        assert_eq!((a.kind, a.source, a.repo.clone(), a.data.clone()), (b.kind, b.source, b.repo, b.data));
+        assert!(a.data.get("prompt").is_none());
     }
 }

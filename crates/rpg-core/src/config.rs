@@ -139,13 +139,26 @@ pub struct XpConfig {
     pub pr_opened: u64,
     pub pr_merged: u64,
     pub review: u64,
-    pub claude_session: u64,
+    /// A finished agent session (Claude Code, Codex, ...).
     pub agent_session: u64,
+    /// Deprecated, from before Claude sessions were agent sessions: when set, a finished
+    /// Claude session earns this instead of `agent_session`.
+    pub claude_session: Option<u64>,
 }
 
 impl Default for XpConfig {
     fn default() -> Self {
-        Self { commit: 10, push: 25, pr_opened: 50, pr_merged: 100, review: 40, claude_session: 15, agent_session: 15 }
+        Self { commit: 10, push: 25, pr_opened: 50, pr_merged: 100, review: 40, agent_session: 15, claude_session: None }
+    }
+}
+
+impl XpConfig {
+    /// Base exp for a finished session of `provider`.
+    pub fn session(&self, provider: &str) -> u64 {
+        match self.claude_session {
+            Some(xp) if provider == crate::event::CLAUDE => xp,
+            _ => self.agent_session,
+        }
     }
 }
 
@@ -388,6 +401,21 @@ enabled = false").unwrap();
     }
 
     use super::*;
+
+    #[test]
+    fn claude_session_xp_is_a_deprecated_override() {
+        let shipped: Config = toml::from_str(include_str!("../assets/config.default.toml")).unwrap();
+        assert_eq!((shipped.xp.session("claude"), shipped.xp.session("codex")), (15, 15));
+        assert_eq!(shipped.xp.claude_session, None);
+        // A config from before 0.19.1, with only the old key.
+        let old = Config::parse("[xp]\nclaude_session = 30\n").unwrap();
+        assert_eq!((old.xp.session("claude"), old.xp.session("codex")), (30, 15));
+        // One written from the 0.19.x default, with both keys.
+        let both = Config::parse("[xp]\nclaude_session = 5\nagent_session = 20\n").unwrap();
+        assert_eq!((both.xp.session("claude"), both.xp.session("codex")), (5, 20));
+        let new = Config::parse("[xp]\nagent_session = 20\n").unwrap();
+        assert_eq!(new.xp.session("claude"), 20);
+    }
 
     #[test]
     fn muted_and_dnd_default_off_and_parse() {

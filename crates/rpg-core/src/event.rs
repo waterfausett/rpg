@@ -11,9 +11,11 @@ pub enum EventKind {
     PrOpened,
     PrMerged,
     ReviewSubmitted,
-    ClaudeSessionStart,
-    ClaudeSessionEnd,
+    /// A local coding agent's session started; `data.provider` names the agent (`claude`,
+    /// `codex`, ...). Before 0.20 Claude Code sessions had their own kinds, still read here.
+    #[serde(alias = "claude_session_start")]
     AgentSessionStart,
+    #[serde(alias = "claude_session_end")]
     AgentSessionEnd,
     QuestCompleted,
     QuestFailed,
@@ -28,8 +30,6 @@ impl EventKind {
             EventKind::PrOpened => "pr_opened",
             EventKind::PrMerged => "pr_merged",
             EventKind::ReviewSubmitted => "review_submitted",
-            EventKind::ClaudeSessionStart => "claude_session_start",
-            EventKind::ClaudeSessionEnd => "claude_session_end",
             EventKind::AgentSessionStart => "agent_session_start",
             EventKind::AgentSessionEnd => "agent_session_end",
             EventKind::QuestCompleted => "quest_completed",
@@ -41,6 +41,63 @@ impl EventKind {
     pub fn is_quest(self) -> bool {
         matches!(self, EventKind::QuestCompleted | EventKind::QuestFailed)
     }
+
+    pub fn is_session(self) -> bool {
+        matches!(self, EventKind::AgentSessionStart | EventKind::AgentSessionEnd)
+    }
+}
+
+/// The provider id Claude Code sessions are stored under.
+pub const CLAUDE: &str = "claude";
+
+/// The pre-0.20 names of Claude Code's session kinds, and the agent kind each now means.
+pub const LEGACY_KINDS: [(&str, EventKind); 2] =
+    [("claude_session_start", EventKind::AgentSessionStart), ("claude_session_end", EventKind::AgentSessionEnd)];
+
+/// A kind as written in a rule, skill or quest file. The legacy names `claude_session_start`
+/// and `claude_session_end` read as the agent kinds, limited to `provider = "claude"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KindSpec {
+    pub kind: EventKind,
+    pub claude_only: bool,
+}
+
+impl<'de> Deserialize<'de> for KindSpec {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::IntoDeserializer;
+        let s = String::deserialize(d)?;
+        if let Some((_, kind)) = LEGACY_KINDS.iter().find(|(name, _)| *name == s) {
+            return Ok(KindSpec { kind: *kind, claude_only: true });
+        }
+        let de: serde::de::value::StrDeserializer<D::Error> = s.as_str().into_deserializer();
+        Ok(KindSpec { kind: EventKind::deserialize(de)?, claude_only: false })
+    }
+}
+
+/// The distinct kinds of `specs`, in order, and those of them limited to Claude: named only
+/// by a legacy alias. A kind also named plainly matches every provider.
+pub fn resolve_kinds(specs: &[KindSpec]) -> (Vec<EventKind>, Vec<EventKind>) {
+    let mut kinds: Vec<EventKind> = Vec::new();
+    for s in specs {
+        if !kinds.contains(&s.kind) {
+            kinds.push(s.kind);
+        }
+    }
+    let claude_only = kinds
+        .iter()
+        .copied()
+        .filter(|k| specs.iter().filter(|s| s.kind == *k).all(|s| s.claude_only))
+        .collect();
+    (kinds, claude_only)
+}
+
+/// A provider id as shown to the player: `Claude`, `Codex`, else the id itself.
+pub fn provider_name(provider: &str) -> &str {
+    match provider {
+        CLAUDE => "Claude",
+        "codex" => "Codex",
+        other => other,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,7 +105,8 @@ impl EventKind {
 pub enum Source {
     Git,
     Github,
-    Claude,
+    /// Local agent hooks. Claude Code sessions stored before 0.20 said `claude`.
+    #[serde(alias = "claude")]
     Agent,
     Quest,
 }
@@ -81,9 +139,17 @@ impl Event {
 
     /// Put `repo` in canonical form (see [`normalize_repo`]) so events from different
     /// sources agree on what "the same repo" is.
+    ///
+    /// Also upgrades a session event written before 0.20 (as `claude_session_*`, read as the
+    /// agent kind): one without a `provider` was Claude Code's.
     pub fn normalize(&mut self) {
         if let Some(r) = &self.repo {
             self.repo = Some(normalize_repo(r));
+        }
+        if self.kind.is_session() && self.data.get("provider").is_none() {
+            if let Some(obj) = self.data.as_object_mut() {
+                obj.insert("provider".into(), serde_json::json!(CLAUDE));
+            }
         }
     }
 }
@@ -131,11 +197,37 @@ mod tests {
 
     #[test]
     fn normalize_event() {
-        let mut e = Event::new(EventKind::Commit, Source::Claude, Some(r"d:\w\x".into()), serde_json::json!({}));
+        let mut e = Event::new(EventKind::Commit, Source::Agent, Some(r"d:\w\x".into()), serde_json::json!({}));
         e.normalize();
         assert_eq!(e.repo.as_deref(), Some("D:/w/x"));
-        let mut e = Event::new(EventKind::Commit, Source::Claude, None, serde_json::json!({}));
+        let mut e = Event::new(EventKind::Commit, Source::Agent, None, serde_json::json!({}));
         e.normalize();
         assert_eq!(e.repo, None);
+    }
+
+    #[test]
+    fn legacy_claude_event_reads_as_an_agent_session() {
+        let raw = r#"{"id":"x","kind":"claude_session_end","ts":"2026-01-01T00:00:00Z","source":"claude",
+            "repo":null,"data":{"session_id":"s"}}"#;
+        let mut e: Event = serde_json::from_str(raw).unwrap();
+        assert_eq!((e.kind, e.source), (EventKind::AgentSessionEnd, Source::Agent));
+        e.normalize();
+        assert_eq!(e.data["provider"], CLAUDE);
+        let mut codex = e.clone();
+        codex.data["provider"] = serde_json::json!("codex");
+        codex.normalize();
+        assert_eq!(codex.data["provider"], "codex", "a provider is kept");
+        assert_eq!(serde_json::to_value(&e).unwrap()["kind"], "agent_session_end");
+    }
+
+    #[test]
+    fn legacy_kind_names_resolve_to_claude_only() {
+        let specs: Vec<KindSpec> = serde_json::from_str(r#"["commit","claude_session_end","agent_session_start"]"#).unwrap();
+        let (kinds, claude) = resolve_kinds(&specs);
+        assert_eq!(kinds, vec![EventKind::Commit, EventKind::AgentSessionEnd, EventKind::AgentSessionStart]);
+        assert_eq!(claude, vec![EventKind::AgentSessionEnd]);
+        let both: Vec<KindSpec> = serde_json::from_str(r#"["claude_session_end","agent_session_end"]"#).unwrap();
+        assert_eq!(resolve_kinds(&both), (vec![EventKind::AgentSessionEnd], vec![]), "a plain name wins");
+        assert!(serde_json::from_str::<KindSpec>(r#""bogus""#).is_err());
     }
 }
