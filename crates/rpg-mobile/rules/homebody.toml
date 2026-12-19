@@ -1,0 +1,8 @@
+id = "homebody"
+name = "Homebody"
+tier = "silver"
+trigger = ["visit"]
+filter = { place = ["home"], visit_minutes = { min = 2880 } }
+counter = { type = "each" }
+hint = "Why leave? Everything's here."
+fallback = "Two whole days at home without leaving. The couch has taken your shape, and honestly, it suits you both."

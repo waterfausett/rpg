@@ -1,0 +1,11 @@
+id = "out_and_about"
+name = "Out and About"
+trigger = ["visit"]
+counter = { type = "lifetime", distinct = "place" }
+tiers = [
+  { tier = "bronze", at = 2 },
+  { tier = "silver", at = 3 },
+  { tier = "gold", at = 5 },
+]
+hint = "Different kinds of tagged places visited (home, work, gym, school, other), all time."
+fallback = "Another kind of place on the map. Home is nice, but so is everywhere else."

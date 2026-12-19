@@ -1,0 +1,13 @@
+id = "break_a_sweat"
+name = "Break a Sweat"
+trigger = ["workout"]
+counter = { type = "lifetime" }
+tiers = [
+  { tier = "bronze", at = 1 },
+  { tier = "silver", at = 10 },
+  { tier = "gold", at = 50 },
+  { tier = "platinum", at = 200 },
+  { tier = "legendary", at = 500 },
+]
+hint = "Workouts logged in Health Connect, all time."
+fallback = "Another workout in the books. The body complained. The body was overruled."

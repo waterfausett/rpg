@@ -1,0 +1,8 @@
+id = "photo_finish"
+name = "Photo Finish"
+tier = "silver"
+trigger = ["photo"]
+filter = { time = "23:59" }
+counter = { type = "each" }
+hint = "The day's last minute deserves a picture."
+fallback = "A photo at 11:59 pm. The day's very last minute, documented."

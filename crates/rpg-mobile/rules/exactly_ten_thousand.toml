@@ -1,0 +1,8 @@
+id = "exactly_ten_thousand"
+name = "Exactly Ten Thousand"
+tier = "gold"
+trigger = ["steps_daily"]
+filter = { steps = { min = 10000, max = 10000 } }
+counter = { type = "each" }
+hint = "Hit the number. Then stop. Do not take one more step."
+fallback = "A day that ended on exactly 10,000 steps. You stood perfectly still until midnight, didn't you."

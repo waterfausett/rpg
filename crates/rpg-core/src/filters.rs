@@ -5,7 +5,7 @@ use chrono::{DateTime, Datelike, FixedOffset, Timelike, Weekday};
 use globset::GlobSet;
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -56,10 +56,46 @@ pub struct RawFilter {
     pub dates: Option<Vec<String>>,
     pub pr_open_minutes: Option<RawRange>,
     pub session_minutes: Option<RawRange>,
+    pub steps: Option<RawRange>,
+    pub screen_minutes: Option<RawRange>,
+    pub unlocks: Option<RawRange>,
+    pub first_use: Option<RawRange>,
+    pub last_use: Option<RawRange>,
+    pub category_minutes: Option<BTreeMap<String, RawRange>>,
+    pub calls: Option<RawRange>,
+    pub call_minutes: Option<RawRange>,
+    pub call_seconds: Option<RawRange>,
+    pub missed: Option<RawRange>,
+    pub sleep_minutes: Option<RawRange>,
+    pub bedtime: Option<RawRange>,
+    pub wake: Option<RawRange>,
+    pub break_minutes: Option<RawRange>,
+    pub first_pickup: Option<RawRange>,
+    pub late_minutes: Option<RawRange>,
+    pub photos: Option<RawRange>,
+    pub workout_minutes: Option<RawRange>,
+    pub data_mb: Option<RawRange>,
+    pub mobile_mb: Option<RawRange>,
+    pub distance_km: Option<RawRange>,
+    /// Workout types (`running`, `cycling`, ...), globs.
+    pub workout: Option<Vec<String>>,
+    pub device_minutes: Option<RawRange>,
+    /// Device tags (`car`, `headphones`, ...), globs.
+    pub device: Option<Vec<String>>,
+    pub visit_minutes: Option<RawRange>,
+    /// Place tags (`home`, `work`, ...), globs.
+    pub place: Option<Vec<String>>,
+    pub battery_min: Option<RawRange>,
+    pub charges: Option<RawRange>,
+    pub move_minutes: Option<RawRange>,
+    /// Ways of moving (`walking`, `running`, `cycling`, `driving`), globs.
+    pub motion: Option<Vec<String>>,
     pub resumed: Option<bool>,
     pub message_length: Option<RawRange>,
     pub open_sessions: Option<RawMin>,
     pub chain: Option<RawRange>,
+    /// Minutes from accepting a quest to finishing or failing it.
+    pub quest_minutes: Option<RawRange>,
     pub quest: Option<Vec<String>>,
     /// Matches when this inner filter does not (see `Filter::not`).
     pub not: Option<Box<RawFilter>>,
@@ -86,11 +122,19 @@ pub struct Filter {
     dates: Option<Vec<(u32, u32)>>,
     pr_open_minutes: Option<RawRange>,
     session_minutes: Option<RawRange>,
+    steps: Option<RawRange>,
+    /// Phone-day number fields (`screen_minutes`, `calls`, ...): `(data key, range)`.
+    phone: Vec<(&'static str, RawRange)>,
+    category_minutes: Option<BTreeMap<String, RawRange>>,
     resumed: Option<bool>,
     message_length: Option<RawRange>,
     open_sessions: Option<u64>,
     chain: Option<RawRange>,
     quest: Option<GlobSet>,
+    workout: Option<GlobSet>,
+    device: Option<GlobSet>,
+    place: Option<GlobSet>,
+    motion: Option<GlobSet>,
     /// Matches when the inner filter doesn't. Like every other condition it needs the fields it
     /// reads: an event without them matches neither the filter nor its `not`.
     not: Option<Box<Filter>>,
@@ -219,11 +263,50 @@ impl TryFrom<RawFilter> for Filter {
             dates,
             pr_open_minutes: r.pr_open_minutes,
             session_minutes: r.session_minutes,
+            steps: r.steps,
+            phone: [
+                ("screen_minutes", r.screen_minutes),
+                ("unlocks", r.unlocks),
+                ("first_use", r.first_use),
+                ("last_use", r.last_use),
+                ("calls", r.calls),
+                ("call_minutes", r.call_minutes),
+                ("call_seconds", r.call_seconds),
+                ("missed", r.missed),
+                ("sleep_minutes", r.sleep_minutes),
+                ("bedtime", r.bedtime),
+                ("wake", r.wake),
+                ("break_minutes", r.break_minutes),
+                ("first_pickup", r.first_pickup),
+                ("late_minutes", r.late_minutes),
+                ("photos", r.photos),
+                ("workout_minutes", r.workout_minutes),
+                ("distance_km", r.distance_km),
+                ("device_minutes", r.device_minutes),
+                ("data_mb", r.data_mb),
+                ("mobile_mb", r.mobile_mb),
+                ("visit_minutes", r.visit_minutes),
+                ("battery_min", r.battery_min),
+                ("charges", r.charges),
+                ("move_minutes", r.move_minutes),
+                ("quest_minutes", r.quest_minutes),
+            ]
+            .into_iter()
+            .filter_map(|(k, r)| Some((k, r?)))
+            .collect(),
+            category_minutes: match r.category_minutes {
+                Some(m) if m.is_empty() => return Err("`category_minutes` is empty (leave it out to match everything)".into()),
+                m => m,
+            },
             resumed: r.resumed,
             message_length: r.message_length,
             open_sessions: r.open_sessions.map(|o| o.min),
             chain: r.chain,
             quest: glob_set("quest", r.quest)?,
+            workout: glob_set("workout", r.workout)?,
+            device: glob_set("device", r.device)?,
+            place: glob_set("place", r.place)?,
+            motion: glob_set("motion", r.motion)?,
             not,
         })
     }
@@ -272,11 +355,18 @@ impl Filter {
             dates,
             pr_open_minutes,
             session_minutes,
+            steps,
+            phone,
+            category_minutes,
             resumed,
             message_length,
             open_sessions,
             chain,
             quest,
+            workout,
+            device,
+            place,
+            motion,
             not,
         } = self;
         message.is_none()
@@ -297,11 +387,18 @@ impl Filter {
             && dates.is_none()
             && pr_open_minutes.is_none()
             && session_minutes.is_none()
+            && steps.is_none()
+            && phone.is_empty()
+            && category_minutes.is_none()
             && resumed.is_none()
             && message_length.is_none()
             && open_sessions.is_none()
             && chain.is_none()
             && quest.is_none()
+            && workout.is_none()
+            && device.is_none()
+            && place.is_none()
+            && motion.is_none()
             && not.is_none()
     }
 
@@ -333,13 +430,32 @@ impl Filter {
             && (!self.wants_files() || data["files"].is_array())
             && (self.lines.is_none() || lines_keys.is_some_and(|(a, r)| num(a) && num(r)))
             && (self.session_minutes.is_none() || num("session_minutes"))
+            && (self.steps.is_none() || num("steps"))
+            && self.phone.iter().all(|(k, _)| num(k))
+            && (self.category_minutes.is_none() || data["categories"].is_object())
             && (self.resumed.is_none() || data["resumed"].is_boolean())
             && (self.chain.is_none() || num("chain"))
             && (self.quest.is_none() || text("quest_id"))
+            && (self.workout.is_none() || text("workout"))
+            && (self.device.is_none() || text("device"))
+            && (self.place.is_none() || text("place"))
+            && (self.motion.is_none() || text("motion"))
             && (self.open_sessions.is_none() || num("open_sessions"))
             && (self.pr_open_minutes.is_none()
                 || data_time(ev, "created_at").is_some() && data_time(ev, "merged_at").is_some())
             && self.not.as_ref().is_none_or(|n| n.has_fields(ev))
+    }
+
+    /// Whether a total in `data` is already above one of this filter's `max`es (`steps`, the
+    /// phone-day numbers, `category_minutes`). For a record still being added to, whose
+    /// numbers only grow: once over, it can't match any more.
+    pub fn over_max(&self, data: &serde_json::Value) -> bool {
+        let over = |r: &RawRange, v: Option<f64>| r.max.zip(v).is_some_and(|(m, v)| v > m);
+        self.steps.as_ref().is_some_and(|r| over(r, data["steps"].as_f64()))
+            || self.phone.iter().any(|(k, r)| over(r, data[*k].as_f64()))
+            || self.category_minutes.as_ref().is_some_and(|cats| {
+                cats.iter().any(|(c, r)| over(r, data["categories"].get(c).and_then(|v| v.as_f64())))
+            })
     }
 
     pub fn matches(&self, ev: &Event, tz: FixedOffset) -> bool {
@@ -423,6 +539,23 @@ impl Filter {
                 return false;
             }
         }
+        if let Some(r) = &self.steps {
+            if !data["steps"].as_f64().is_some_and(|v| in_range(r, v)) {
+                return false;
+            }
+        }
+        for (k, r) in &self.phone {
+            if !data[*k].as_f64().is_some_and(|v| in_range(r, v)) {
+                return false;
+            }
+        }
+        if let Some(cats) = &self.category_minutes {
+            // A category with no use that day is 0 minutes, as long as the day has categories at all.
+            let Some(have) = data["categories"].as_object() else { return false };
+            if !cats.iter().all(|(c, r)| in_range(r, have.get(c).and_then(|v| v.as_f64()).unwrap_or(0.0))) {
+                return false;
+            }
+        }
         if let Some(want) = self.resumed {
             if data["resumed"].as_bool() != Some(want) {
                 return false;
@@ -435,6 +568,26 @@ impl Filter {
         }
         if let Some(g) = &self.quest {
             if !text("quest_id").is_some_and(|q| g.is_match(q)) {
+                return false;
+            }
+        }
+        if let Some(g) = &self.workout {
+            if !text("workout").is_some_and(|w| g.is_match(w)) {
+                return false;
+            }
+        }
+        if let Some(g) = &self.device {
+            if !text("device").is_some_and(|d| g.is_match(d)) {
+                return false;
+            }
+        }
+        if let Some(g) = &self.place {
+            if !text("place").is_some_and(|p| g.is_match(p)) {
+                return false;
+            }
+        }
+        if let Some(g) = &self.motion {
+            if !text("motion").is_some_and(|m| g.is_match(m)) {
                 return false;
             }
         }
@@ -489,7 +642,10 @@ impl Filter {
         use EventKind::*;
         let commit_only =
             self.message.is_some() || self.hash.is_some() || self.hash_palindrome.is_some() || self.message_length.is_some();
-        let checks: [(&str, bool, &[EventKind]); 9] = [
+        let has = |k: &str| self.phone.iter().any(|(p, _)| *p == k);
+        let screen = has("screen_minutes") || has("unlocks") || has("first_use") || has("data_mb") || has("mobile_mb") || self.category_minutes.is_some();
+        let sleep = has("sleep_minutes") || has("bedtime") || has("wake");
+        let checks: [(&str, bool, &[EventKind]); 27] = [
             ("message/hash/message_length", commit_only, &[Commit]),
             ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
@@ -497,8 +653,26 @@ impl Filter {
             ("session_minutes", self.session_minutes.is_some(), &[ClaudeSessionEnd]),
             ("resumed", self.resumed.is_some(), &[ClaudeSessionEnd]),
             ("open_sessions", self.open_sessions.is_some(), &[ClaudeSessionStart]),
+            ("steps", self.steps.is_some(), &[StepsDaily, StepsReached]),
+            ("screen_minutes/unlocks/first_use/data_mb/mobile_mb/category_minutes", screen, &[ScreenDaily]),
+            ("last_use", has("last_use"), &[ScreenDaily, Night]),
+            ("late_minutes", has("late_minutes"), &[Night]),
+            ("calls", has("calls"), &[CallsDaily]),
+            ("call_minutes", has("call_minutes"), &[CallsDaily, Call]),
+            ("call_seconds", has("call_seconds"), &[Call]),
+            ("missed", has("missed"), &[CallsDaily]),
+            ("break_minutes", has("break_minutes"), &[PhoneBreak]),
+            ("first_pickup", has("first_pickup"), &[Morning]),
+            ("photos", has("photos"), &[PhotosDaily]),
+            ("device/device_minutes", self.device.is_some() || has("device_minutes"), &[DeviceSession]),
+            ("place/visit_minutes", self.place.is_some() || has("visit_minutes"), &[Visit]),
+            ("battery_min/charges", has("battery_min") || has("charges"), &[BatteryDaily]),
+            ("motion/move_minutes", self.motion.is_some() || has("move_minutes"), &[Move]),
+            ("workout/workout_minutes/distance_km", self.workout.is_some() || has("workout_minutes") || has("distance_km"), &[Workout]),
+            ("sleep_minutes/bedtime/wake", sleep, &[SleepDaily]),
             ("chain", self.chain.is_some(), &[QuestCompleted]),
             ("quest", self.quest.is_some(), &[QuestCompleted, QuestFailed]),
+            ("quest_minutes", has("quest_minutes"), &[QuestCompleted, QuestFailed]),
         ];
         for (name, used, ok) in checks {
             if used {
@@ -755,6 +929,93 @@ not = { files_any = ['tests/**', '*.test.*'] }";
         assert!(kinds.starts_with("`not`: filter `message"), "{kinds}");
         assert!(filt(UNTESTED).kinds_ok(&[EventKind::Commit, EventKind::PrOpened, EventKind::PrMerged]).is_ok());
         assert!(filt(UNTESTED).kinds_ok(&[EventKind::Push]).is_err());
+    }
+
+    #[test]
+    fn steps_range() {
+        let day = |steps| ev(EventKind::StepsDaily, "2026-01-05T23:59:59Z", json!({"date": "2026-01-05", "steps": steps}));
+        let f = filt("steps = { min = 10000 }");
+        assert!(f.matches(&day(10000), utc()));
+        assert!(!f.matches(&day(9999), utc()));
+        assert!(!f.matches(&ev(EventKind::StepsDaily, "2026-01-05T23:59:59Z", json!({})), utc()));
+        assert!(f.kinds_ok(&[EventKind::StepsDaily]).is_ok());
+        assert!(f.kinds_ok(&[EventKind::Commit]).is_err());
+    }
+
+    #[test]
+    fn phone_day_ranges() {
+        let day = |d: Value| ev(EventKind::ScreenDaily, "2026-01-05T23:59:59Z", d);
+        let f = filt("screen_minutes = { max = 120 }\nlast_use = { max = 23 }");
+        assert!(f.matches(&day(json!({"screen_minutes": 95, "last_use": 22.5})), utc()));
+        assert!(!f.matches(&day(json!({"screen_minutes": 95, "last_use": 23.25})), utc()));
+        assert!(!f.matches(&day(json!({"screen_minutes": 121, "last_use": 20.0})), utc()));
+        assert!(!f.matches(&day(json!({"screen_minutes": 0})), utc()), "no use: no last_use, never matches");
+        assert!(f.kinds_ok(&[EventKind::ScreenDaily]).is_ok());
+        assert!(f.kinds_ok(&[EventKind::CallsDaily]).is_err());
+
+        let calls = filt("call_minutes = { min = 30 }");
+        let c = |m| ev(EventKind::CallsDaily, "2026-01-05T23:59:59Z", json!({"calls": 2, "call_minutes": m}));
+        assert!(calls.matches(&c(45), utc()));
+        assert!(!calls.matches(&c(10), utc()));
+        assert!(calls.kinds_ok(&[EventKind::CallsDaily]).is_ok());
+        assert!(calls.kinds_ok(&[EventKind::ScreenDaily]).is_err());
+    }
+
+    #[test]
+    fn live_phone_kinds() {
+        let reached = filt("steps = { min = 10000, max = 10000 }");
+        let r = |s| ev(EventKind::StepsReached, "2026-01-05T15:00:00Z", json!({"date": "2026-01-05", "steps": s}));
+        assert!(reached.matches(&r(10000), utc()) && !reached.matches(&r(12500), utc()));
+        assert!(reached.kinds_ok(&[EventKind::StepsDaily, EventKind::StepsReached]).is_ok());
+        let long = filt("call_minutes = { min = 60 }");
+        assert!(long.kinds_ok(&[EventKind::Call]).is_ok() && long.kinds_ok(&[EventKind::CallsDaily]).is_ok());
+        assert!(filt("calls = { min = 1 }").kinds_ok(&[EventKind::Call]).is_err(), "a call has no `calls`");
+        assert!(filt("break_minutes = { min = 180 }").kinds_ok(&[EventKind::PhoneBreak]).is_ok());
+        let morning = filt("first_pickup = { min = 7 }");
+        assert!(morning.matches(&ev(EventKind::Morning, "2026-01-05T15:00:00Z", json!({"first_pickup": 7.25})), utc()));
+        assert!(morning.kinds_ok(&[EventKind::ScreenDaily]).is_err());
+        let night = filt("late_minutes = { max = 0 }");
+        let n = |m| ev(EventKind::Night, "2026-01-06T10:00:00Z", json!({"late_minutes": m}));
+        assert!(night.matches(&n(0), utc()) && !night.matches(&n(1), utc()));
+        assert!(night.kinds_ok(&[EventKind::Night]).is_ok() && night.kinds_ok(&[EventKind::ScreenDaily]).is_err());
+        assert!(filt("last_use = { max = 22.5 }").kinds_ok(&[EventKind::Night, EventKind::ScreenDaily]).is_ok());
+        let photos = filt("photos = { min = 1 }");
+        let p = |n| ev(EventKind::PhotosDaily, "2026-01-05T23:59:59Z", json!({"photos": n}));
+        assert!(photos.matches(&p(3), utc()) && !photos.matches(&p(0), utc()));
+        assert!(photos.kinds_ok(&[EventKind::PhotosDaily]).is_ok() && photos.kinds_ok(&[EventKind::Photo]).is_err());
+    }
+
+    #[test]
+    fn sleep_ranges() {
+        let night = |m, bed| ev(EventKind::SleepDaily, "2026-01-05T23:59:59Z", json!({"sleep_minutes": m, "bedtime": bed, "wake": 7.0}));
+        let f = filt("sleep_minutes = { min = 420 }\nbedtime = { max = 23.5 }");
+        assert!(f.matches(&night(450, 23.0), utc()));
+        assert!(!f.matches(&night(450, 24.5), utc()), "00:30 is 24.5");
+        assert!(!f.matches(&night(400, 22.0), utc()));
+        assert!(f.kinds_ok(&[EventKind::SleepDaily]).is_ok());
+        assert!(f.kinds_ok(&[EventKind::StepsDaily]).is_err());
+    }
+
+    #[test]
+    fn category_minutes_treats_unused_categories_as_zero() {
+        let day = |d: Value| ev(EventKind::ScreenDaily, "2026-01-05T23:59:59Z", d);
+        let over = |f: &str, data: Value| filt(f).over_max(&data);
+        assert!(over("screen_minutes = { max = 150 }", json!({ "screen_minutes": 151 })));
+        assert!(!over("screen_minutes = { max = 150 }", json!({ "screen_minutes": 150 })));
+        assert!(!over("screen_minutes = { min = 150 }", json!({ "screen_minutes": 500 })), "only maxes");
+        assert!(!over("last_use = { max = 22.5 }", json!({})), "nothing yet");
+        assert!(over("last_use = { max = 22.5 }", json!({ "last_use": 23.0 })));
+        assert!(over("category_minutes = { scroll = { max = 20 } }", json!({ "categories": { "scroll": 21 } })));
+        assert!(!over("category_minutes = { scroll = { max = 20 } }", json!({ "categories": { "game": 90 } })));
+        assert!(over("steps = { max = 3000 }", json!({ "steps": 3001 })));
+
+        let f = filt("category_minutes = { social = { max = 30 }, game = { min = 1 } }");
+        assert!(f.matches(&day(json!({"categories": {"social": 12, "game": 40}})), utc()));
+        assert!(!f.matches(&day(json!({"categories": {"social": 31, "game": 40}})), utc()));
+        assert!(!f.matches(&day(json!({"categories": {"social": 5}})), utc()), "no games is 0 minutes");
+        assert!(!f.matches(&day(json!({"screen_minutes": 3})), utc()), "no categories at all");
+        let raw: RawFilter = toml::from_str("category_minutes = {}").unwrap();
+        assert!(Filter::try_from(raw).is_err());
     }
 
     #[test]

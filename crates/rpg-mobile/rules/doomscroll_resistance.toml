@@ -1,0 +1,13 @@
+id = "doomscroll_resistance"
+name = "Doomscroll Resistance"
+trigger = ["screen_daily"]
+filter = { category_minutes = { scroll = { max = 30 } } }
+counter = { type = "lifetime" }
+tiers = [
+  { tier = "bronze", at = 7 },
+  { tier = "silver", at = 30 },
+  { tier = "gold", at = 100 },
+  { tier = "platinum", at = 365 },
+]
+hint = "Thirty minutes or less in scrolling apps (Reddit, YouTube, Instagram, TikTok...) in a day."
+fallback = "A whole day with under thirty minutes of endless feeds. The feed kept scrolling without you. It will survive."

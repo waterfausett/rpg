@@ -1,0 +1,8 @@
+id = "living_on_the_edge"
+name = "Living on the Edge"
+tier = "silver"
+trigger = ["battery_daily"]
+filter = { battery_min = { max = 5 } }
+counter = { type = "each" }
+hint = "How low can it go?"
+fallback = "The battery went down to 5% or less. The low battery warning was more of a suggestion, really."

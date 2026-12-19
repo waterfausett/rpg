@@ -1,0 +1,13 @@
+id = "soundtrack"
+name = "Soundtrack"
+trigger = ["device_session"]
+filter = { device = ["headphones", "speaker"] }
+counter = { type = "lifetime", sum = "device_minutes" }
+tiers = [
+  { tier = "bronze", at = 600 },
+  { tier = "silver", at = 3000 },
+  { tier = "gold", at = 12000 },
+  { tier = "platinum", at = 30000 },
+]
+hint = "Time connected to devices tagged as headphones or a speaker, all time."
+fallback = "Another stack of hours with something playing. Life has a soundtrack, and it's mostly the same twelve songs."

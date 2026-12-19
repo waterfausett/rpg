@@ -1,0 +1,12 @@
+id = "photo_walk"
+name = "Photo Walk"
+tier = "silver"
+trigger = ["photos_daily"]
+filter = { photos = { min = 1 } }
+chance = 0.3
+cooldown_hours = 96
+minutes = 1440
+xp = 150
+steps = [{ kind = "photo", count = 5, label = "Take a photo today" }]
+hint = "Five photos today. Go find them."
+fallback = "Yesterday the camera came out. Today it comes out five times. Take a walk and look for things worth a picture."

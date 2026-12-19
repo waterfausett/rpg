@@ -1,0 +1,14 @@
+id = "clocked_in"
+name = "Clocked In"
+trigger = ["visit"]
+filter = { place = ["work"] }
+counter = { type = "lifetime" }
+tiers = [
+  { tier = "bronze", at = 5 },
+  { tier = "silver", at = 25 },
+  { tier = "gold", at = 100 },
+  { tier = "platinum", at = 250 },
+  { tier = "legendary", at = 1000 },
+]
+hint = "Stays on the Wi-Fi you tagged as work, all time."
+fallback = "Another shift on the books. The coffee machine recognizes you now."

@@ -1,0 +1,8 @@
+id = "leet_steps"
+name = "1337 Steps"
+tier = "silver"
+trigger = ["steps_daily"]
+filter = { steps = { min = 1337, max = 1337 } }
+counter = { type = "each" }
+hint = "There is a very particular number of steps."
+fallback = "Exactly 1,337 steps in a day. Not 1,336. Not 1,338. Elite."

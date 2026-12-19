@@ -1,0 +1,14 @@
+id = "gym_rat"
+name = "Gym Rat"
+trigger = ["visit"]
+filter = { place = ["gym"], visit_minutes = { min = 20 } }
+counter = { type = "lifetime" }
+tiers = [
+  { tier = "bronze", at = 1 },
+  { tier = "silver", at = 10 },
+  { tier = "gold", at = 50 },
+  { tier = "platinum", at = 150 },
+  { tier = "legendary", at = 365 },
+]
+hint = "Gym visits of 20 minutes or more, all time (on the Wi-Fi you tagged as the gym)."
+fallback = "Back at the gym. The front desk has stopped asking for your card."

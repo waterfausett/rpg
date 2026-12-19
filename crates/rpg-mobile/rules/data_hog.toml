@@ -1,0 +1,8 @@
+id = "data_hog"
+name = "Data Hog"
+tier = "bronze"
+trigger = ["screen_daily"]
+filter = { mobile_mb = { min = 5000 } }
+counter = { type = "each" }
+hint = "Somewhere, a phone plan is crying."
+fallback = "Five gigabytes of mobile data in one day. The cell tower would like a word."

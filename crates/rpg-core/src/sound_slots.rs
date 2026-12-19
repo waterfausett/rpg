@@ -1,13 +1,9 @@
 //! The Settings window's sound rows: which folder and config key each slot uses,
 //! whether a pin exists, what plays when nothing is pinned, and safe file copying.
-use crate::presenter::SoundKey;
-use crate::sound::{is_audio, resolve_sound};
-use rpg_core::config::SoundConfig;
-use rpg_core::rules::Tier;
+use crate::config::SoundConfig;
+use crate::rules::Tier;
+use crate::sound::{is_audio, resolve_sound, SoundKey, ACHIEVEMENTS, LEVELS};
 use std::path::{Path, PathBuf};
-
-const ACHIEVEMENTS: &str = "achievements";
-const LEVELS: &str = "levels";
 
 const TIERS: [Tier; 6] = [Tier::Bronze, Tier::Silver, Tier::Gold, Tier::Platinum, Tier::Legendary, Tier::Celestial];
 

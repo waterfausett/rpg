@@ -15,6 +15,40 @@ pub enum EventKind {
     ClaudeSessionEnd,
     QuestCompleted,
     QuestFailed,
+    /// One local day's step total from Health Connect (Android), sent once the day is over.
+    StepsDaily,
+    /// One local day of screen use from Android's usage stats, sent once the day is over.
+    ScreenDaily,
+    /// One local day of phone calls from the call log, sent once the day is over.
+    CallsDaily,
+    /// One night's sleep from Health Connect, dated the morning it ended.
+    SleepDaily,
+    /// Today's steps crossed a milestone (Android), sent when the phone sees it.
+    StepsReached,
+    /// One phone call that connected, sent after it ends.
+    Call,
+    /// A stretch with the screen off during waking hours, sent when the screen comes back on.
+    PhoneBreak,
+    /// The day's first pickup after 4 am, sent when it happens.
+    Morning,
+    /// One night of phone use (4 am to 4 am), sent at the 4 am that ends it.
+    Night,
+    /// One local day of photos taken with the phone's camera, sent once the day is over.
+    PhotosDaily,
+    /// One photo taken with the phone's camera, at the time it was taken.
+    Photo,
+    /// One workout (an exercise session from Health Connect), at the time it ended.
+    Workout,
+    /// One stretch a Bluetooth device the player tagged (car, headphones, ...) was connected,
+    /// at the time it disconnected.
+    DeviceSession,
+    /// One stretch on a Wi-Fi network the player tagged as a place (home, work, ...), at the
+    /// time it began (the arrival), sent once it's over.
+    Visit,
+    /// One local day of battery readings, sent once the day is over.
+    BatteryDaily,
+    /// One stretch of walking, running, cycling or driving the phone detected, at the time it ended.
+    Move,
 }
 
 impl EventKind {
@@ -30,6 +64,22 @@ impl EventKind {
             EventKind::ClaudeSessionEnd => "claude_session_end",
             EventKind::QuestCompleted => "quest_completed",
             EventKind::QuestFailed => "quest_failed",
+            EventKind::StepsDaily => "steps_daily",
+            EventKind::ScreenDaily => "screen_daily",
+            EventKind::CallsDaily => "calls_daily",
+            EventKind::SleepDaily => "sleep_daily",
+            EventKind::StepsReached => "steps_reached",
+            EventKind::Call => "call",
+            EventKind::PhoneBreak => "phone_break",
+            EventKind::Morning => "morning",
+            EventKind::Night => "night",
+            EventKind::PhotosDaily => "photos_daily",
+            EventKind::Photo => "photo",
+            EventKind::Workout => "workout",
+            EventKind::DeviceSession => "device_session",
+            EventKind::Visit => "visit",
+            EventKind::BatteryDaily => "battery_daily",
+            EventKind::Move => "move",
         }
     }
 
@@ -46,6 +96,9 @@ pub enum Source {
     Github,
     Claude,
     Quest,
+    Health,
+    /// The phone itself: usage stats, the call log, photos, Bluetooth, Wi-Fi, the battery and motion.
+    Phone,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

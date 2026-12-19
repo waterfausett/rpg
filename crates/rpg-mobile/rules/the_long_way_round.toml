@@ -1,0 +1,8 @@
+id = "the_long_way_round"
+name = "The Long Way Round"
+tier = "silver"
+trigger = ["move"]
+filter = { motion = ["walking"], move_minutes = { min = 60 } }
+counter = { type = "each" }
+hint = "Why take the short way?"
+fallback = "An hour or more of walking in one go. That wasn't a stroll, that was an expedition."

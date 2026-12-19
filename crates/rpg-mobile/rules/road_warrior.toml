@@ -1,0 +1,13 @@
+id = "road_warrior"
+name = "Road Warrior"
+trigger = ["move"]
+filter = { motion = ["driving"] }
+counter = { type = "lifetime", sum = "move_minutes" }
+tiers = [
+  { tier = "bronze", at = 600 },
+  { tier = "silver", at = 3000 },
+  { tier = "gold", at = 12000 },
+  { tier = "platinum", at = 30000 },
+]
+hint = "Time in a vehicle, all time (as the phone detects it, any car, bus or train)."
+fallback = "Hours on the road, added up. The scenery changes; the seat doesn't."

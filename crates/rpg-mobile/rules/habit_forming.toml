@@ -1,0 +1,13 @@
+id = "habit_forming"
+name = "Habit Forming"
+trigger = ["workout"]
+filter = { workout_minutes = { min = 15 } }
+counter = { type = "streak_days" }
+tiers = [
+  { tier = "bronze", at = 3 },
+  { tier = "silver", at = 7 },
+  { tier = "gold", at = 30 },
+  { tier = "platinum", at = 100 },
+]
+hint = "Days in a row with a workout of 15 minutes or more."
+fallback = "Day after day, the workout happened. At this point it isn't motivation, it's just what you do."

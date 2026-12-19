@@ -1,0 +1,8 @@
+id = "evening_stroll"
+name = "Evening Stroll"
+tier = "bronze"
+trigger = ["move"]
+filter = { motion = ["walking"], move_minutes = { min = 20 }, hours = { start = 18, end = 22 } }
+counter = { type = "each" }
+hint = "Some walks are better after dinner."
+fallback = "A walk of 20 minutes or more in the evening. The best way to end a day, or at least to digest it."

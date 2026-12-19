@@ -1,0 +1,13 @@
+id = "off_the_grid"
+name = "Off the Grid"
+trigger = ["phone_break"]
+filter = { break_minutes = { min = 180 } }
+counter = { type = "lifetime" }
+tiers = [
+  { tier = "bronze", at = 1 },
+  { tier = "silver", at = 10 },
+  { tier = "gold", at = 50 },
+  { tier = "platinum", at = 100 },
+]
+hint = "Three waking hours with the screen off. A dead battery doesn't count."
+fallback = "Three hours without the screen. The notifications piled up like unopened mail, and the world kept turning anyway."

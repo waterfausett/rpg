@@ -1,0 +1,31 @@
+# rpg phone settings. Edit freely: this file is only written when it's missing.
+
+# Apps whose time isn't counted as screen time at all (minutes, first and last use).
+ignore = [
+  "com.google.android.apps.dreamliner",     # Pixel Stand charging screen
+  "com.google.android.projection.gearhead", # Android Auto
+]
+
+# The category an app's time counts toward, in place of the one it declares. Rules match
+# categories with `category_minutes`; only the per-category totals are stored, never app ids.
+#
+# `scroll`: endless feeds (Doomscroll Resistance watches this one).
+# `messaging`: chat apps, which mostly declare themselves `social`.
+[categories]
+"com.reddit.frontpage" = "scroll"
+"com.google.android.youtube" = "scroll"
+"com.instagram.android" = "scroll"
+"com.zhiliaoapp.musically" = "scroll"     # TikTok
+"com.ss.android.ugc.trill" = "scroll"     # TikTok (some regions)
+"com.twitter.android" = "scroll"          # X
+"com.facebook.katana" = "scroll"          # Facebook
+"com.snapchat.android" = "scroll"
+"com.pinterest" = "scroll"
+"com.tumblr" = "scroll"
+"com.google.android.apps.messaging" = "messaging"
+"com.discord" = "messaging"
+"org.thoughtcrime.securesms" = "messaging" # Signal
+"com.whatsapp" = "messaging"
+"com.facebook.orca" = "messaging"          # Messenger
+"org.telegram.messenger" = "messaging"
+"com.google.android.apps.tachyon" = "messaging" # Meet

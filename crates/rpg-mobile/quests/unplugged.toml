@@ -1,0 +1,12 @@
+id = "unplugged"
+name = "Unplugged"
+tier = "gold"
+trigger = ["screen_daily"]
+filter = { screen_minutes = { min = 240 } }
+chance = 0.35
+cooldown_hours = 72
+minutes = 1440
+xp = 300
+steps = [{ kind = "screen_daily", filter = { screen_minutes = { max = 150 } }, label = "Under 2.5 hours of screen time today" }]
+hint = "Four hours on screen yesterday. Keep it under two and a half today."
+fallback = "Yesterday the screen got four hours of your life. Today it gets two and a half, tops. It will cope."

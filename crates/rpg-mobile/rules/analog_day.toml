@@ -1,0 +1,8 @@
+id = "analog_day"
+name = "Analog Day"
+tier = "silver"
+trigger = ["screen_daily"]
+filter = { data_mb = { max = 100 } }
+counter = { type = "each" }
+hint = "A day the internet barely noticed you."
+fallback = "Under a hundred megabytes all day, Wi-Fi and mobile together. The phone mostly just sat there being a phone."

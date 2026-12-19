@@ -398,7 +398,14 @@ pub(crate) fn advance(store: &Store, rules: &Rules, cfg: &Config, ev: &Event, tz
     set_meta_u32(store, QUEST_CHAIN, n)?;
     set_meta_u32(store, QUEST_BEST_CHAIN, ch.best.max(n))?;
     let xp = reward(row.xp, row.multiplier);
-    let data = json!({ "quest_id": row.quest_id, "tier": row.tier, "chain": n, "multiplier": row.multiplier, "xp": xp });
+    let data = json!({
+        "quest_id": row.quest_id,
+        "tier": row.tier,
+        "chain": n,
+        "multiplier": row.multiplier,
+        "xp": xp,
+        "quest_minutes": quest_minutes(&row, ev.ts),
+    });
     let mut qev = Event::new(EventKind::QuestCompleted, Source::Quest, None, data);
     qev.ts = ev.ts;
     store.insert_event(&qev)?;
@@ -414,17 +421,38 @@ pub(crate) fn advance(store: &Store, rules: &Rules, cfg: &Config, ev: &Event, tz
     Ok(())
 }
 
-/// Fail `row` (the active quest, past its deadline): reset the chain, record `quest_failed` at the
-/// deadline and run its rules into `out`. The caller holds the transaction.
-pub(crate) fn fail(store: &Store, rules: &Rules, cfg: &Config, row: &QuestRow, tz: FixedOffset, out: &mut Outcome) -> Result<(Event, QuestView)> {
+/// Whether `ev` (a record, maybe still being added to) already puts one of the active quest's
+/// unfinished steps out of reach: the step's kind, within the quest's time, and over a `max`.
+pub(crate) fn out_of_reach(row: &QuestRow, ev: &Event) -> bool {
+    if ev.ts < row.accepted_at || ev.ts > row.deadline || ev.id == row.trigger_event_id {
+        return false;
+    }
+    let binding: Binding = serde_json::from_value(row.binding.clone()).unwrap_or_default();
+    let mut progress = row.progress.clone();
+    let steps = snap_steps(&row.steps);
+    progress.resize(steps.len(), 0);
+    binding.matches(ev)
+        && steps.iter().zip(&progress).any(|(s, have)| {
+            *have < s.need && s.kind == Some(ev.kind) && s.filter.as_ref().is_some_and(|f| f.over_max(&ev.data))
+        })
+}
+
+/// Whole minutes from accepting `row` to `at`, when it ended.
+fn quest_minutes(row: &QuestRow, at: DateTime<Utc>) -> i64 {
+    (at - row.accepted_at).num_minutes().max(0)
+}
+
+/// Fail `row` (the active quest) at `at`: reset the chain, record `quest_failed` then and run
+/// its rules into `out`. The caller holds the transaction.
+pub(crate) fn fail(store: &Store, rules: &Rules, cfg: &Config, row: &QuestRow, at: DateTime<Utc>, tz: FixedOffset, out: &mut Outcome) -> Result<(Event, QuestView)> {
     let lost = chain(store)?.n;
     set_meta_u32(store, QUEST_CHAIN, 0)?;
-    let data = json!({ "quest_id": row.quest_id, "tier": row.tier, "chain_lost": lost });
+    let data = json!({ "quest_id": row.quest_id, "tier": row.tier, "chain_lost": lost, "quest_minutes": quest_minutes(row, at) });
     let mut qev = Event::new(EventKind::QuestFailed, Source::Quest, None, data);
-    qev.ts = row.deadline;
+    qev.ts = at;
     store.insert_event(&qev)?;
     let broken = records::update(store, &qev, tz)?;
-    store.resolve_quest(row.id, "failed", Some(&qev.id), row.deadline)?;
+    store.resolve_quest(row.id, "failed", Some(&qev.id), at)?;
     apply_rules(store, rules, cfg, &qev, &[], tz, &broken, out)?;
     Ok((qev, view(row, QuestStatus::Failed)))
 }

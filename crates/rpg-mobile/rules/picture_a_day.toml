@@ -1,0 +1,13 @@
+id = "picture_a_day"
+name = "Picture a Day"
+trigger = ["photos_daily"]
+filter = { photos = { min = 1 } }
+counter = { type = "streak_days" }
+tiers = [
+  { tier = "bronze", at = 3 },
+  { tier = "silver", at = 7 },
+  { tier = "gold", at = 30 },
+  { tier = "platinum", at = 100 },
+]
+hint = "At least one photo, every day."
+fallback = "A photo every day, without missing one. Future you will scroll back through these and remember Tuesdays."

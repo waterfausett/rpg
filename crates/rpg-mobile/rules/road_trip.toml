@@ -1,0 +1,8 @@
+id = "road_trip"
+name = "Road Trip"
+tier = "gold"
+trigger = ["device_session"]
+filter = { device = ["car"], device_minutes = { min = 120 } }
+counter = { type = "each" }
+hint = "Snacks, a playlist, and a long way to go."
+fallback = "Two hours or more connected to the car in one go. Are we there yet? Apparently, eventually."
