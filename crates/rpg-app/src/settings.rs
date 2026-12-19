@@ -99,6 +99,7 @@ pub fn snapshot(text: Option<&str>, sounds_root: &Path, files: &[PathBuf]) -> Va
         "invalid": null,
         "profile": { "name": cfg.profile.display_name() },
         "notifications": {
+            "style": a.style.as_str(),
             "dnd": a.dnd,
             "first_banner": a.first_banner,
             "all": a.all.map(announce),
@@ -319,6 +320,7 @@ mod tests {
         assert_eq!(slot(&s, "tier:silver")["fallback"], "none");
         assert_eq!(slot(&s, "tier:silver")["label"], "Silver");
         assert_eq!(s["notifications"]["tiers"]["bronze"], "toast");
+        assert_eq!(s["notifications"]["style"], "broadcast");
     }
 
     #[test]

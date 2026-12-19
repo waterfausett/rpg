@@ -37,6 +37,7 @@ const TIERS: [&str; 6] = ["bronze", "silver", "gold", "platinum", "legendary", "
 enum Kind {
     Bool,
     Announce,
+    BannerStyle,
     Volume,
     FileName,
     IntRange(i64, i64),
@@ -53,6 +54,7 @@ fn kind_of(key: &str) -> Option<Kind> {
         "sound.muted" | "announce.dnd" | "announce.first_banner" | "github.enabled"
         | "llm.enabled" | "quests.enabled" => Kind::Bool,
         "announce.all" => Kind::Announce,
+        "announce.style" => Kind::BannerStyle,
         "sound.volume" => Kind::Volume,
         "sound.achievement" | "sound.level_up" => Kind::FileName,
         "github.poll_minutes" => Kind::IntRange(1, 1440),
@@ -95,6 +97,10 @@ fn to_item(key: &str, kind: Kind, v: &Value) -> Result<Item, EditError> {
         Kind::Announce => match v.as_str() {
             Some(s @ ("banner" | "toast")) => Ok(toml_edit::value(s)),
             _ => Err(bad(key, "expected \"banner\" or \"toast\"")),
+        },
+        Kind::BannerStyle => match v.as_str() {
+            Some(s @ ("broadcast" | "classic")) => Ok(toml_edit::value(s)),
+            _ => Err(bad(key, "expected \"broadcast\" or \"classic\"")),
         },
         Kind::Volume => match v.as_f64() {
             Some(f) if (0.0..=1.0).contains(&f) => Ok(toml_edit::value(f)),
@@ -280,6 +286,12 @@ mod tests {
                        ("sound.achievement", json!("../x.wav")), ("paths.exclude", json!(["["])), ("llm.model", json!(""))] {
             assert!(matches!(apply_edit(SAMPLE, k, &v), Err(EditError::BadValue { .. })), "{k}");
         }
+    }
+    #[test] fn banner_style_is_saved_and_validated() {
+        let (t, c) = apply_edit(SAMPLE, "announce.style", &json!("classic")).unwrap();
+        assert!(t.contains("style = \"classic\""));
+        assert_eq!(c.announce.style, crate::config::BannerStyle::Classic);
+        assert!(matches!(apply_edit(SAMPLE, "announce.style", &json!("loud")), Err(EditError::BadValue { .. })));
     }
     #[test] fn quests_toggle_is_saved() {
         let (t, c) = apply_edit(SAMPLE, "quests.enabled", &json!(false)).unwrap();

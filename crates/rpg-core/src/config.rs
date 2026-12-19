@@ -59,12 +59,33 @@ impl Default for QuestsConfig {
     }
 }
 
+/// How banners look. `Broadcast`: the System announces it in a band across the screen.
+/// `Classic`: the framed gold card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BannerStyle {
+    #[default]
+    Broadcast,
+    Classic,
+}
+
+impl BannerStyle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BannerStyle::Broadcast => "broadcast",
+            BannerStyle::Classic => "classic",
+        }
+    }
+}
+
 /// How an unlock of each tier is announced when its rule doesn't say: a banner or just a toast.
 /// `all`, when set, overrides every rule, step and tier setting (and `first_banner`).
 /// `first_banner` makes an achievement's first-ever unlock a banner.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct AnnounceConfig {
+    /// How every banner looks.
+    pub style: BannerStyle,
     pub all: Option<Announce>,
     pub first_banner: bool,
     /// Do not disturb: suppress unlock announcements. Set from the tray.
@@ -79,7 +100,7 @@ pub struct AnnounceConfig {
 
 impl Default for AnnounceConfig {
     fn default() -> Self {
-        Self { all: None, first_banner: true, dnd: false, bronze: Announce::Toast, silver: Announce::Banner, gold: Announce::Banner, platinum: Announce::Banner, legendary: Announce::Banner, celestial: Announce::Banner }
+        Self { style: BannerStyle::Broadcast, all: None, first_banner: true, dnd: false, bronze: Announce::Toast, silver: Announce::Banner, gold: Announce::Banner, platinum: Announce::Banner, legendary: Announce::Banner, celestial: Announce::Banner }
     }
 }
 
@@ -424,8 +445,12 @@ enabled = false").unwrap();
 first_banner = false
 ").unwrap();
         assert!(!c.announce.first_banner);
+        assert_eq!(c.announce.style, BannerStyle::Broadcast);
         let c: Config = toml::from_str("[announce]\nall = \"toast\"\n").unwrap();
         assert_eq!((c.announce.all, c.announce.gold), (Some(Announce::Toast), Announce::Banner));
+        let c: Config = toml::from_str("[announce]\nstyle = \"classic\"\n").unwrap();
+        assert_eq!(c.announce.style, BannerStyle::Classic);
+        assert!(toml::from_str::<Config>("[announce]\nstyle = \"loud\"\n").is_err());
     }
 
     fn filter(toml_text: &str) -> PathFilter {

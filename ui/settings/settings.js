@@ -10,6 +10,7 @@
     exclude: { title: "Never count these", note: "" },
   };
   const ANNOUNCE = { banner: "a banner", toast: "a pop-up" };
+  const STYLES = { broadcast: "Broadcast", classic: "Classic" };
 
   const $ = (id) => document.getElementById(id);
   const tauri = window.__TAURI__;
@@ -174,6 +175,9 @@
     });
     return [
       h("h2", null, "Notifications"),
+      field("Banner style", "▶ Test below shows a sample in this style",
+        seg("style", [["broadcast", "Broadcast"], ["classic", "Classic"]], n.style, false, "Banner style",
+          (v) => set("announce.style", v, "Banners now use the " + STYLES[v] + " style"))),
       field("Do not disturb", "hold banners and drop pop-ups until you turn it off",
         sw("dnd", n.dnd, "Do not disturb", (on) => set("announce.dnd", on, "Do not disturb " + (on ? "on" : "off")))),
       field("First unlock is always a banner", null,
