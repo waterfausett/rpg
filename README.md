@@ -100,7 +100,7 @@ Claude Code sessions are agent sessions too, with provider `claude`: the same `a
 | `claude_session_start` / `claude_session_end` in a rule's `trigger`, a skill's `events` or a quest's `trigger` or step `kind` | `agent_session_start` / `agent_session_end`, but only Claude's sessions |
 | `[xp] claude_session` | exp for a finished Claude session (other agents get `agent_session`) |
 
-On the first start of 0.20 the database's stored Claude sessions are rewritten as agent sessions with provider `claude`. Their exp, skill exp and achievements stay as they were. A starter rule or skill file you never edited is updated to its new version; one you changed is left alone, and its `claude_session_*` names keep meaning Claude's sessions.
+On the first start of 0.20 the database's stored Claude sessions are rewritten as agent sessions with provider `claude`. Their exp, skill exp and achievements stay as they were. A starter rule, skill or quest file you never edited is updated to its new version; one you changed is left alone, and its `claude_session_*` names keep meaning Claude's sessions.
 
 ## Updates
 
@@ -199,7 +199,7 @@ Counters (set `type` plus the params):
 
 **Upgrading from 0.2:** the old `detector = {...}` field is gone, and a rule file that still has it fails to load. After upgrading to this version, empty your `rules/` folder, `skills/` included; the app reseeds it on the next start (move custom rules or skills aside first and copy them back after).
 
-The starter rules in `rules/` (copied from `crates/rpg-core/assets/rules/` on first run; starters added by later versions are copied on upgrade, and one you delete stays deleted; a `rules/` folder with no rule files left in it is reseeded in full on the next start) are working examples.
+The starter rules in `rules/` (copied from `crates/rpg-core/assets/rules/` on first run; starters added by later versions are copied on upgrade, and one you delete stays deleted; a `rules/` folder with no rule files left in it is reseeded in full on the next start) are working examples. When an upgrade changes a starter, a copy you haven't edited is updated to match and one you've edited is left alone: rpg keeps a fingerprint of each starter as it wrote it in `<data>/seeded-rules.hashes` (and `seeded-skills.hashes`, `seeded-quests.hashes`).
 
 ## Quests
 
@@ -209,7 +209,7 @@ Now and then something you just did raises a quest offer: a crimson banner with 
 
 Skills show where your time goes: *Rust Lv 12*, *YAML Wrangling Lv 7*, *Code Review Lv 4*. Each event that earns character exp also gives skill exp to every skill it matches. Skill exp is kept apart from your character exp (nothing counts twice), and skills start from zero (history is not replayed). The character sheet lists them biggest first, and a level-up shows a small `▲ Rust Lv 12` pop-up.
 
-Skills are TOML files in `rules/skills/`, one per file, hot-reloaded like achievements. A starter set (languages, YAML, config, docs, tests, reviews, Claude sessions, merged PRs) is copied from `crates/rpg-core/assets/skills/` on first run. As with rules, starters added by later versions are copied on upgrade, one you delete stays deleted, and a folder with no skill files left is reseeded in full.
+Skills are TOML files in `rules/skills/`, one per file, hot-reloaded like achievements. A starter set (languages, YAML, config, docs, tests, reviews, Claude sessions, merged PRs) is copied from `crates/rpg-core/assets/skills/` on first run. As with rules, starters added by later versions are copied on upgrade, one you delete stays deleted, an unedited copy follows changes to its starter, and a folder with no skill files left is reseeded in full.
 
 ```toml
 id = "typescript"              # unique; first file wins on duplicates

@@ -1,15 +1,14 @@
 use anyhow::{anyhow, Context, Result};
 use include_dir::{include_dir, Dir};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 static STARTER_RULES: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/rules");
 static STARTER_SKILLS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/skills");
 static STARTER_QUESTS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/quests");
-/// Earlier shipped versions of starters, as `<file name>.<n>`, so a copy nobody edited can be
-/// brought up to date (see `refresh_untouched`).
-static SUPERSEDED_RULES: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/superseded/rules");
-static SUPERSEDED_SKILLS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/superseded/skills");
+/// `<kind>/<file name>\t<fingerprint>` of each starter version shipped before installs recorded
+/// fingerprints (see `refresh_untouched`). Frozen.
+const PRE_HASH_STARTERS: &str = include_str!("../assets/starter-hashes.txt");
 const DEFAULT_CONFIG: &str = include_str!("../assets/config.default.toml");
 
 #[derive(Debug, Clone)]
@@ -82,6 +81,20 @@ impl Paths {
     pub fn seeded_quests_manifest(&self) -> PathBuf {
         self.data.join("seeded-quests.txt")
     }
+    /// `name\tfingerprint` of each starter rule file as rpg last wrote it (see `refresh_untouched`).
+    /// Kept apart from the manifest so an older rpg, which reads every manifest line as a name,
+    /// is not confused by it.
+    pub fn seeded_hashes(&self) -> PathBuf {
+        self.data.join("seeded-rules.hashes")
+    }
+    /// As `seeded_hashes`, for starter skills.
+    pub fn seeded_skills_hashes(&self) -> PathBuf {
+        self.data.join("seeded-skills.hashes")
+    }
+    /// As `seeded_hashes`, for starter quests.
+    pub fn seeded_quests_hashes(&self) -> PathBuf {
+        self.data.join("seeded-quests.hashes")
+    }
     pub fn sounds(&self) -> PathBuf {
         self.config.join("sounds")
     }
@@ -108,8 +121,9 @@ impl Paths {
         seed_starters(&STARTER_RULES, &self.rules(), &self.seeded_manifest(), &[], "rule")?;
         seed_starters(&STARTER_SKILLS, &self.skills(), &self.seeded_skills_manifest(), SKILLS_BEFORE_MANIFEST, "skill")?;
         seed_starters(&STARTER_QUESTS, &self.quests(), &self.seeded_quests_manifest(), QUESTS_BEFORE_MANIFEST, "quest")?;
-        refresh_untouched(&STARTER_RULES, &SUPERSEDED_RULES, &self.rules(), "rule")?;
-        refresh_untouched(&STARTER_SKILLS, &SUPERSEDED_SKILLS, &self.skills(), "skill")?;
+        refresh_untouched(&STARTER_RULES, &self.rules(), &self.seeded_hashes(), "rules", "rule")?;
+        refresh_untouched(&STARTER_SKILLS, &self.skills(), &self.seeded_skills_hashes(), "skills", "skill")?;
+        refresh_untouched(&STARTER_QUESTS, &self.quests(), &self.seeded_quests_hashes(), "quests", "quest")?;
         Ok(())
     }
 }
@@ -188,26 +202,64 @@ fn seed_starters(from: &Dir, dir: &Path, manifest_path: &Path, before_manifest: 
     Ok(())
 }
 
-/// Replace each starter in `dir` that is exactly an earlier shipped version of itself (line
-/// endings aside) with the current one, so a starter nobody edited follows changes to it, such
-/// as the session rules counting every agent in 0.20. An edited or deleted file is left alone.
-fn refresh_untouched(from: &Dir, superseded: &Dir, dir: &Path, what: &str) -> Result<()> {
-    let text = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n");
+/// FNV-1a (64-bit) of `bytes` with CRLF read as LF, as 16 hex digits: stable across Rust versions
+/// (unlike `std`'s hasher), and blind to an editor or checkout that only changed line endings.
+pub fn fingerprint(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut i = 0;
+    while i < bytes.len() {
+        if !(bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n')) {
+            h ^= u64::from(bytes[i]);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        i += 1;
+    }
+    format!("{h:016x}")
+}
+
+/// Bring each starter copy in `dir` that nobody edited up to the current version, so changes
+/// to starters (such as the session rules counting every agent in 0.20) reach existing installs.
+/// The file at `hashes_path` records the fingerprint of what rpg last wrote for each starter:
+/// a copy that still has it is untouched and is replaced; one that differs was edited and stays.
+/// A copy with no record (seeded before 0.20) counts as untouched if it is any version that
+/// shipped before then (`PRE_HASH_STARTERS`, `kind` being its folder there). A deleted starter
+/// stays deleted (`seed_starters` never writes it again). Run after `seed_starters`.
+fn refresh_untouched(from: &Dir, dir: &Path, hashes_path: &Path, kind: &str, what: &str) -> Result<()> {
+    let before = std::fs::read_to_string(hashes_path).unwrap_or_default();
+    let mut hashes: BTreeMap<String, String> = before
+        .lines()
+        .filter_map(|l| l.trim_end().split_once('\t'))
+        .map(|(n, h)| (n.to_string(), h.to_string()))
+        .collect();
+    let shipped = |name: &str, fp: &str| {
+        PRE_HASH_STARTERS.lines().filter_map(|l| l.trim_end().split_once('\t')).any(|(k, h)| {
+            h == fp && k.split_once('/').is_some_and(|(kd, n)| kd == kind && n == name)
+        })
+    };
     for f in from.files() {
         let Some(name) = f.path().file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
         let dest = dir.join(&name);
-        let Ok(on_disk) = std::fs::read(&dest) else { continue };
-        let on_disk = text(&on_disk);
-        if on_disk == text(f.contents()) {
+        let Ok(on_disk) = std::fs::read(&dest) else {
+            hashes.remove(&name);
+            continue;
+        };
+        let (current, now) = (fingerprint(f.contents()), fingerprint(&on_disk));
+        let untouched = match hashes.get(&name) {
+            _ if now == current => true,
+            Some(last) => *last == now,
+            None => shipped(&name, &now),
+        };
+        if !untouched {
             continue;
         }
-        let prefix = format!("{name}.");
-        let untouched = superseded.files().any(|old| {
-            old.path().file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)) && text(old.contents()) == on_disk
-        });
-        if untouched {
+        if now != current {
             std::fs::write(&dest, f.contents()).with_context(|| format!("updating {what} {name}"))?;
         }
+        hashes.insert(name, current);
+    }
+    let text: String = hashes.iter().map(|(n, h)| format!("{n}\t{h}\n")).collect();
+    if text != before {
+        std::fs::write(hashes_path, text).with_context(|| format!("writing {}", hashes_path.display()))?;
     }
     Ok(())
 }
@@ -248,37 +300,108 @@ mod tests {
     }
 
     #[test]
-    fn untouched_starters_are_updated_and_edited_ones_kept() {
+    fn fingerprint_is_fnv1a_blind_to_crlf() {
+        assert_eq!(fingerprint(b""), "cbf29ce484222325");
+        assert_eq!(fingerprint(b"a"), "af63dc4c8601ec8c");
+        assert_eq!(fingerprint(b"a\r\nb\r\n"), fingerprint(b"a\nb\n"));
+        assert_ne!(fingerprint(b"a\rb"), fingerprint(b"ab"), "a lone CR counts");
+    }
+
+    fn home() -> (tempfile::TempDir, Paths) {
         let tmp = tempfile::tempdir().unwrap();
         let p = Paths::from_home(Some(tmp.path().to_path_buf())).unwrap();
         p.ensure().unwrap();
-        // LF whatever the checkout did (CI's Windows checkout embeds the assets with CRLF).
-        let old = |name: &str| SUPERSEDED_RULES.get_file(name).unwrap().contents_utf8().unwrap().replace("\r\n", "\n");
-        let marathon = p.rules().join("marathon.toml");
-        let speed = p.rules().join("speed_date.toml");
-        let skill = p.skills().join("claude.toml");
-        std::fs::write(&marathon, old("marathon.toml.1").replace('\n', "\r\n")).unwrap();
-        std::fs::write(&speed, old("speed_date.toml.2") + "# mine\n").unwrap();
-        std::fs::write(&skill, SUPERSEDED_SKILLS.get_file("claude.toml.1").unwrap().contents()).unwrap();
-        std::fs::remove_file(p.rules().join("codependent.toml")).unwrap();
-        p.ensure().unwrap();
-        let read = |f: &Path| std::fs::read_to_string(f).unwrap();
-        assert!(read(&marathon).contains("agent_session_end"), "untouched (CRLF) copy updated");
-        assert!(read(&skill).contains("provider = \"claude\""));
-        assert!(read(&speed).contains("claude_session_end"), "an edited copy is kept");
-        assert!(!p.rules().join("codependent.toml").exists(), "a deleted starter stays deleted");
+        (tmp, p)
+    }
+
+    fn read(f: &Path) -> String {
+        std::fs::read_to_string(f).unwrap()
+    }
+
+    /// Record `fp` as what rpg last wrote for `name` in the hashes file at `hashes`.
+    fn record(hashes: &Path, name: &str, fp: &str) {
+        let text: String = read(hashes)
+            .lines()
+            .map(|l| if l.split('\t').next() == Some(name) { format!("{name}\t{fp}\n") } else { format!("{l}\n") })
+            .collect();
+        assert!(text.contains(&format!("{name}\t{fp}")), "{name} is in {}", hashes.display());
+        std::fs::write(hashes, text).unwrap();
     }
 
     #[test]
-    fn superseded_starters_are_not_current() {
-        for (current, old) in [(&STARTER_RULES, &SUPERSEDED_RULES), (&STARTER_SKILLS, &SUPERSEDED_SKILLS)] {
-            for f in old.files() {
-                let name = f.path().file_name().unwrap().to_string_lossy().into_owned();
-                let (base, n) = name.rsplit_once('.').unwrap();
-                assert!(n.parse::<u32>().is_ok(), "{name}");
-                let now = current.get_file(base).unwrap_or_else(|| panic!("{name}: no starter {base}"));
-                assert_ne!(now.contents(), f.contents(), "{name} is the current version");
+    fn seeding_records_what_was_written() {
+        let (_tmp, p) = home();
+        for (from, hashes) in
+            [(&STARTER_RULES, p.seeded_hashes()), (&STARTER_SKILLS, p.seeded_skills_hashes()), (&STARTER_QUESTS, p.seeded_quests_hashes())]
+        {
+            let text = read(&hashes);
+            assert_eq!(text.lines().count(), from.files().count(), "{}", hashes.display());
+            for f in from.files() {
+                let name = f.path().file_name().unwrap().to_string_lossy();
+                assert!(text.contains(&format!("{name}\t{}\n", fingerprint(f.contents()))), "{name}");
             }
+        }
+    }
+
+    #[test]
+    fn a_copy_still_as_rpg_wrote_it_follows_the_starter() {
+        let (_tmp, p) = home();
+        let marathon = p.rules().join("marathon.toml");
+        let shipped = read(&marathon);
+        // Written by an older rpg and never touched: updated.
+        std::fs::write(&marathon, "old").unwrap();
+        record(&p.seeded_hashes(), "marathon.toml", &fingerprint(b"old"));
+        p.ensure().unwrap();
+        assert_eq!(read(&marathon), shipped);
+        assert!(read(&p.seeded_hashes()).contains(&format!("marathon.toml\t{}", fingerprint(shipped.as_bytes()))));
+        // Edited after rpg wrote it: kept, and still known as edited on the next start.
+        std::fs::write(&marathon, "old, edited").unwrap();
+        record(&p.seeded_hashes(), "marathon.toml", &fingerprint(b"old"));
+        p.ensure().unwrap();
+        p.ensure().unwrap();
+        assert_eq!(read(&marathon), "old, edited");
+        // Quests too.
+        let quest = p.quests().join("hot_streak.toml");
+        let shipped = read(&quest);
+        std::fs::write(&quest, "old\r\n").unwrap();
+        record(&p.seeded_quests_hashes(), "hot_streak.toml", &fingerprint(b"old\n"));
+        p.ensure().unwrap();
+        assert_eq!(read(&quest), shipped, "line endings alone are not an edit");
+    }
+
+    #[test]
+    fn copies_from_before_fingerprints_update_if_they_are_a_shipped_version() {
+        let (_tmp, p) = home();
+        // An install from before 0.20: manifests, but no hashes files.
+        for h in [p.seeded_hashes(), p.seeded_skills_hashes(), p.seeded_quests_hashes()] {
+            std::fs::remove_file(h).unwrap();
+        }
+        let claude = p.skills().join("claude.toml");
+        let rust = p.skills().join("rust.toml");
+        // The Claude skill as 0.19 shipped it, checked out with CRLF.
+        std::fs::write(&claude, "id = \"claude\"\r\nname = \"Claude Whispering\"\r\nevents = [\"claude_session_end\"]\r\n").unwrap();
+        let edited = read(&rust) + "# mine\n";
+        std::fs::write(&rust, &edited).unwrap();
+        std::fs::remove_file(p.rules().join("codependent.toml")).unwrap();
+        let marathon = read(&p.rules().join("marathon.toml"));
+        p.ensure().unwrap();
+        assert!(read(&claude).contains("provider = \"claude\""), "an untouched 0.19 copy is updated");
+        assert_eq!(read(&rust), edited, "an edited copy is kept");
+        assert!(!p.rules().join("codependent.toml").exists(), "a deleted starter stays deleted");
+        assert_eq!(read(&p.rules().join("marathon.toml")), marathon, "a current copy is left as is");
+        let hashes = read(&p.seeded_skills_hashes());
+        assert!(hashes.contains("claude.toml\t") && !hashes.contains("rust.toml\t"), "{hashes}");
+    }
+
+    #[test]
+    fn pre_hash_list_is_well_formed() {
+        let lines: Vec<&str> = PRE_HASH_STARTERS.lines().map(str::trim_end).filter(|l| !l.starts_with('#')).collect();
+        assert!(lines.len() > 100);
+        for l in lines {
+            let (path, fp) = l.split_once('\t').unwrap_or_else(|| panic!("{l:?}"));
+            let (kind, name) = path.split_once('/').unwrap();
+            assert!(["rules", "skills", "quests"].contains(&kind) && name.ends_with(".toml"), "{l}");
+            assert!(fp.len() == 16 && fp.bytes().all(|b| b.is_ascii_hexdigit()), "{l}");
         }
     }
 
