@@ -579,6 +579,8 @@
   }
 
   async function init() {
+    // These windows are notifications, not pages: no browser menu (Reload, Inspect, ...) on right-click.
+    window.addEventListener("contextmenu", (e) => e.preventDefault());
     if (mode === "toast") {
       await ev.listen("toast", (e) => e.payload.forEach(addToast));
       // The pill's own window sits in this corner: start the stack above it.
