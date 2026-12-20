@@ -252,7 +252,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = Paths::from_home(Some(tmp.path().to_path_buf())).unwrap();
         p.ensure().unwrap();
-        let old = |name: &str| SUPERSEDED_RULES.get_file(name).unwrap().contents_utf8().unwrap().to_string();
+        // LF whatever the checkout did (CI's Windows checkout embeds the assets with CRLF).
+        let old = |name: &str| SUPERSEDED_RULES.get_file(name).unwrap().contents_utf8().unwrap().replace("\r\n", "\n");
         let marathon = p.rules().join("marathon.toml");
         let speed = p.rules().join("speed_date.toml");
         let skill = p.skills().join("claude.toml");
