@@ -1,3 +1,4 @@
 id = "claude"
 name = "Claude Whispering"
-events = ["claude_session_end"]
+events = ["agent_session_end"]
+provider = "claude"

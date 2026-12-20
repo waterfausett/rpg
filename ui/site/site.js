@@ -47,8 +47,8 @@
   // Plain names for event kinds that arrive without a label of their own.
   const KIND_LABELS = {
     commit: "Commit", push: "Push", pr_opened: "Opened a PR", pr_merged: "Merged a PR", review_submitted: "Review",
-    merge_conflict_resolved: "Resolved a merge conflict", claude_session_start: "Claude session started",
-    claude_session_end: "Claude session ended",
+    merge_conflict_resolved: "Resolved a merge conflict", agent_session_start: "Agent session started",
+    agent_session_end: "Agent session ended",
   };
 
   function eventRow(ev) {
@@ -93,7 +93,7 @@
 
   const TOTAL_LABELS = [
     ["commits", "Commits"], ["prs_opened", "PRs opened"], ["prs_merged", "PRs merged"],
-    ["reviews", "Reviews"], ["sessions", "Claude sessions"], ["agent_sessions", "Agent sessions"],
+    ["reviews", "Reviews"], ["sessions", "Agent sessions"],
   ];
 
   async function loadCharacter() {
@@ -110,7 +110,6 @@
     const totals = $("totals");
     totals.replaceChildren();
     TOTAL_LABELS.forEach(([k, label]) => {
-      if (k === "agent_sessions" && !c.totals[k]) return;
       const s = el("div", "stat");
       s.appendChild(el("b", null, c.totals[k]));
       s.appendChild(el("span", null, label));
@@ -177,9 +176,15 @@
 
   const EVENT_PHRASES = {
     commit: "commit", push: "push", pr_opened: "opened PR", pr_merged: "merged PR", review_submitted: "review",
-    merge_conflict_resolved: "resolved merge conflict", claude_session_start: "Claude session start", claude_session_end: "Claude session",
+    merge_conflict_resolved: "resolved merge conflict",
     agent_session_start: "agent session start", agent_session_end: "agent session",
   };
+
+  // A skill limited to one agent names it: "Claude session".
+  function eventPhrase(kind, provider) {
+    const phrase = EVENT_PHRASES[kind] || kind;
+    return provider && kind.startsWith("agent_session") ? phrase.replace("agent", provider) : phrase;
+  }
 
   // "+10 exp per commit touching *.rs in repos matching **/rpg", patterns as code.
   function earnedLine(earned) {
@@ -196,7 +201,7 @@
       });
     };
     p.appendChild(el("b", null, "+" + num(earned.xp) + " exp"));
-    p.appendChild(document.createTextNode(" per " + earned.events.map((k) => EVENT_PHRASES[k] || k).join(" or ")));
+    p.appendChild(document.createTextNode(" per " + earned.events.map((k) => eventPhrase(k, earned.provider)).join(" or ")));
     if (earned.globs) patterns(" touching ", earned.globs);
     if (earned.repos) patterns(" in repos matching ", earned.repos);
     return p;

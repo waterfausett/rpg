@@ -1,5 +1,5 @@
 //! Quest files as data: TOML files describing a timed challenge offered after a trigger event.
-use crate::event::EventKind;
+use crate::event::{resolve_kinds, EventKind, KindSpec};
 use crate::filters::{Filter, RawFilter};
 use crate::rules::{Flavor, RuleError, Tier};
 use serde::Deserialize;
@@ -63,7 +63,7 @@ fn is_pr_kind(k: EventKind) -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawQuestStep {
-    kind: EventKind,
+    kind: KindSpec,
     filter: Option<RawFilter>,
     count: Option<u32>,
     label: Option<String>,
@@ -75,7 +75,7 @@ struct RawQuest {
     id: String,
     name: String,
     tier: Tier,
-    trigger: Vec<EventKind>,
+    trigger: Vec<KindSpec>,
     filter: Option<RawFilter>,
     chance: f64,
     #[serde(default)]
@@ -106,8 +106,6 @@ fn default_label(kind: EventKind) -> &'static str {
         EventKind::PrOpened => "Open a PR",
         EventKind::PrMerged => "Merge a PR",
         EventKind::ReviewSubmitted => "Review a PR",
-        EventKind::ClaudeSessionStart => "Start a Claude session",
-        EventKind::ClaudeSessionEnd => "Finish a Claude session",
         EventKind::AgentSessionStart => "Start an agent session",
         EventKind::AgentSessionEnd => "Finish an agent session",
         EventKind::QuestCompleted => "Complete a quest",
@@ -115,10 +113,16 @@ fn default_label(kind: EventKind) -> &'static str {
     }
 }
 
+/// The label of a step named by a legacy `claude_session_*` alias.
+fn claude_label(kind: EventKind) -> &'static str {
+    if kind == EventKind::AgentSessionStart { "Start a Claude session" } else { "Finish a Claude session" }
+}
+
 fn parse_step(n: usize, source: toml::Value) -> Result<QuestStep, String> {
     let at = |e: String| format!("`steps[{n}]`: {e}");
     let raw: RawQuestStep = source.clone().try_into().map_err(|e: toml::de::Error| at(e.to_string()))?;
-    if raw.kind.is_quest() {
+    let KindSpec { kind, claude_only } = raw.kind;
+    if kind.is_quest() {
         return Err(at("`kind` can't be a quest event (quest_completed, quest_failed)".into()));
     }
     let count = raw.count.unwrap_or(1);
@@ -126,23 +130,26 @@ fn parse_step(n: usize, source: toml::Value) -> Result<QuestStep, String> {
         return Err(at("`count` must be at least 1".into()));
     }
     let filter = Filter::try_from(raw.filter.unwrap_or_default()).map_err(|e| at(format!("`filter`: {e}")))?;
-    filter.kinds_ok(&[raw.kind]).map_err(|e| at(format!("`filter`: {e}")))?;
-    let mut label = raw.label.unwrap_or_else(|| default_label(raw.kind).to_string());
+    filter.kinds_ok(&[kind]).map_err(|e| at(format!("`filter`: {e}")))?;
+    let filter = filter.claude_only(if claude_only { vec![kind] } else { vec![] });
+    let default = if claude_only { claude_label(kind) } else { default_label(kind) };
+    let mut label = raw.label.unwrap_or_else(|| default.to_string());
     if count > 1 {
         label.push_str(&format!(" \u{d7}{count}"));
     }
-    Ok(QuestStep { kind: raw.kind, filter, count, label, source })
+    Ok(QuestStep { kind, filter, count, label, source })
 }
 
 pub fn parse_quest(text: &str) -> Result<QuestDef, String> {
     let r: RawQuest = toml::from_str(text).map_err(|e| e.to_string())?;
+    let (trigger, claude_only) = resolve_kinds(&r.trigger);
     if r.id.is_empty() || !r.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
         return Err(format!("bad `id` `{}`: use only letters, digits, `_` and `-`", r.id));
     }
-    if r.trigger.is_empty() {
+    if trigger.is_empty() {
         return Err("`trigger` is empty".into());
     }
-    if r.trigger.iter().any(|k| k.is_quest()) {
+    if trigger.iter().any(|k| k.is_quest()) {
         return Err("`trigger` can't include quest events (quest_completed, quest_failed)".into());
     }
     if !(r.chance > 0.0 && r.chance <= 1.0) {
@@ -154,14 +161,15 @@ pub fn parse_quest(text: &str) -> Result<QuestDef, String> {
     if r.steps.is_empty() {
         return Err("`steps` is empty (a quest needs at least one step)".into());
     }
-    if r.same == Some(Same::Pr) && !r.trigger.iter().all(|&k| is_pr_kind(k)) {
+    if r.same == Some(Same::Pr) && !trigger.iter().all(|&k| is_pr_kind(k)) {
         return Err("`same = \"pr\"` needs a `trigger` made only of PR kinds (pr_opened, pr_merged, review_submitted)".into());
     }
-    if r.unless_open_pr && !r.trigger.iter().all(|&k| is_branch_kind(k)) {
+    if r.unless_open_pr && !trigger.iter().all(|&k| is_branch_kind(k)) {
         return Err("`unless_open_pr` needs a `trigger` made only of kinds with a branch (commit, merge_conflict_resolved, push)".into());
     }
     let filter = Filter::try_from(r.filter.unwrap_or_default()).map_err(|e| format!("`filter`: {e}"))?;
-    filter.kinds_ok(&r.trigger).map_err(|e| format!("`filter`: {e}"))?;
+    filter.kinds_ok(&trigger).map_err(|e| format!("`filter`: {e}"))?;
+    let filter = filter.claude_only(claude_only);
     let steps = r.steps.into_iter().enumerate().map(|(i, s)| parse_step(i + 1, s)).collect::<Result<Vec<_>, _>>()?;
     if r.same == Some(Same::Branch) && steps.iter().any(|s| is_pr_kind(s.kind)) {
         return Err("`same = \"branch\"` can't have a PR step (pr_opened, pr_merged, review_submitted): PR events have no branch. Use `same = \"repo\"`".into());
@@ -171,7 +179,7 @@ pub fn parse_quest(text: &str) -> Result<QuestDef, String> {
         id: r.id,
         name: r.name,
         tier: r.tier,
-        trigger: r.trigger,
+        trigger,
         filter,
         chance: r.chance,
         cooldown_hours: r.cooldown_hours,
@@ -237,6 +245,27 @@ steps = [
 hint = "Commit, push, PR. Go."
 fallback = "You committed. Bold."
 "#;
+
+    #[test]
+    fn legacy_session_kinds_mean_claude_sessions() {
+        use crate::event::{Event, Source};
+        let q = parse_quest(&SHIP_IT.replace("trigger = [\"commit\"]", "trigger = [\"claude_session_start\"]")
+            .replace("same = \"repo\"", "")
+            .replace("filter = { }", "")
+            .replace("steps = [", "steps = [{ kind = \"claude_session_end\" }, { kind = \"agent_session_end\" }, "))
+            .unwrap();
+        assert_eq!(q.trigger, vec![EventKind::AgentSessionStart]);
+        let (legacy, plain) = (&q.steps[0], &q.steps[1]);
+        assert_eq!((legacy.kind, legacy.label.as_str()), (EventKind::AgentSessionEnd, "Finish a Claude session"));
+        assert_eq!(plain.label, "Finish an agent session");
+        let tz = chrono::FixedOffset::east_opt(0).unwrap();
+        let ev = |kind, provider: &str| Event::new(kind, Source::Agent, None, serde_json::json!({ "provider": provider }));
+        assert!(q.filter.matches(&ev(EventKind::AgentSessionStart, "claude"), tz));
+        assert!(!q.filter.matches(&ev(EventKind::AgentSessionStart, "codex"), tz));
+        assert!(legacy.filter.matches(&ev(EventKind::AgentSessionEnd, "claude"), tz));
+        assert!(!legacy.filter.matches(&ev(EventKind::AgentSessionEnd, "codex"), tz));
+        assert!(plain.filter.matches(&ev(EventKind::AgentSessionEnd, "codex"), tz));
+    }
 
     #[test]
     fn parses_ship_it() {

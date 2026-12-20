@@ -56,14 +56,16 @@ Unknown fields are a load error, so a typo is reported rather than silently igno
 | `pr_opened` | GitHub | `number`, `title`, `url`, `additions`, `deletions`, `created_at`, `head_branch`, `head_repo` (the repo the branch lives in, a fork's for a PR from a fork), `state` (`OPEN`, `MERGED` or `CLOSED` when the app first saw the event; events from before 0.18.5 have none of these three), `files` (`path`, `added`, `removed`; left out when the PR changes more than 100 files) |
 | `pr_merged` | GitHub | as `pr_opened`, plus `merged_at` |
 | `review_submitted` | GitHub | `url` (of the PR) |
-| `agent_session_start` | Local agent hook | `provider`, `session_id`, `source` (when supplied) |
-| `agent_session_end` | Local agent hook | `provider`, `session_id`, `reason` (when supplied), `session_minutes` and `resumed` |
-| `claude_session_start` | Claude Code hook | `session_id`, `source` (`startup`, `resume`, `clear` or `compact`), `open_sessions` |
-| `claude_session_end` | Claude Code hook | `session_id`, `reason`, and when the start is known `session_minutes` and `resumed` |
+| `agent_session_start` | Claude Code or another local agent's hook | `provider` (`claude`, `codex`, ...), `session_id`, `source` (`startup`, `resume`, `clear` or `compact`, when supplied), `open_sessions` |
+| `agent_session_end` | Claude Code or another local agent's hook | `provider`, `session_id`, `reason` (when supplied), `session_minutes` and `resumed` |
 | `quest_completed` | quest (internal) | `quest_id`, `tier`, `chain` (level reached after this completion), `multiplier`, `xp` |
 | `quest_failed` | quest (internal) | `quest_id`, `tier`, `chain_lost` (the chain level that was lost) |
 
 Older events may lack newer fields. A filter on a missing field never matches.
+
+**Deprecated kinds.** Before 0.20 Claude Code sessions had their own kinds, `claude_session_start` and `claude_session_end`. They are now agent sessions with `provider = "claude"`, and those names still work anywhere a kind is named (a rule's `trigger`, a skill's `events`, a quest's `trigger` and step `kind`): they match only Claude's sessions, as `agent_session_end` with `filter = { provider = "claude" }` would. Name `agent_session_end` instead to count every agent. A list that names both counts every agent. Stored Claude sessions were rewritten as agent sessions on upgrade; nothing earned changes.
+
+Every session end needs a start: an end with no start since the session's last end (or none at all) is dropped before rules see it, with a line in `rpg.log`.
 
 `merge_conflict_resolved` fires alongside the `commit` event, on the commit that concludes a `git merge` (or a `git pull` that merges) which stopped on conflicts. `files` lists the paths git reported as conflicted. It earns no base exp of its own: the commit already did. It doesn't fire for a clean merge, an aborted merge, a fast-forward or `git pull --rebase`, or conflicts during a rebase, cherry-pick, revert or `git stash pop`. A conflict git's `rerere` resolved from a recorded resolution still counts.
 
@@ -93,9 +95,9 @@ A filter that can never match one of the rule's `trigger` kinds is a load error 
 | `dates` | list of `"MM-DD"` | any | the local date is listed (`"02-29"` is allowed) |
 | `pr_open_minutes` | `{ min, max }` | `pr_merged` | merged minus created, in minutes, is within the range |
 | `provider` | string | `agent_session_start`, `agent_session_end` | exact provider id, e.g. `"codex"` |
-| `session_minutes` | `{ min, max }` | `claude_session_end`, `agent_session_end` | the session length is within the range (only for sessions with a known start). A resumed session is timed from its latest resume; compacting doesn't restart the clock |
-| `resumed` | `true` or `false` | `claude_session_end`, `agent_session_end` | the session was resumed at some point (`claude --resume`, or an app restoring it) or not (only for sessions with a known start) |
-| `open_sessions` | `{ min }` | `claude_session_start` | at least this many Claude sessions are open, this one included |
+| `session_minutes` | `{ min, max }` | `agent_session_end` | the session length is within the range (only for sessions with a known start). A resumed session is timed from its latest resume; compacting doesn't restart the clock |
+| `resumed` | `true` or `false` | `agent_session_end` | the session was resumed at some point (`claude --resume`, or an app restoring it) or not (only for sessions with a known start) |
+| `open_sessions` | `{ min }` | `agent_session_start` | at least this many agent sessions are open, of any provider, this one included (a start older than 12 hours with no end doesn't count) |
 | `chain` | `{ min, max }` | `quest_completed` | the chain level reached is within the range |
 | `quest` | list of globs | `quest_completed`, `quest_failed` | the quest id matches one of the globs |
 | `not` | a filter table | as its inner filters | the inner filter does **not** match. It takes the same fields as `filter` (`not = { files_any = ["tests/*"] }` is "touches no tests") and is checked against the trigger kinds the same way. An event missing a field the inner filter reads matches neither: "touches no tests" never matches an event without a file list. |
@@ -273,7 +275,7 @@ fallback = "Seven days in a row with a commit."
 # meta
 id = "achievement_hunter"
 name = "Achievement Hunter"
-trigger = ["commit", "merge_conflict_resolved", "push", "pr_opened", "pr_merged", "review_submitted", "claude_session_end"]
+trigger = ["commit", "merge_conflict_resolved", "push", "pr_opened", "pr_merged", "review_submitted", "agent_session_end"]
 counter = { type = "meta", of = "distinct_unlocks" }
 tiers = [
   { tier = "silver", at = 25 },
@@ -286,7 +288,7 @@ fallback = "Many achievements, collected."
 # skill_level
 id = "skill_master"
 name = "Skill Master"
-trigger = ["commit", "pr_merged", "review_submitted", "claude_session_end"]
+trigger = ["commit", "pr_merged", "review_submitted", "agent_session_end"]
 counter = { type = "skill_level" }
 tiers = [
   { tier = "bronze", at = 5 },
@@ -296,7 +298,7 @@ tiers = [
 fallback = "A skill, levelled."
 ```
 
-A threshold rule only runs on its `trigger` kinds, so a `meta` rule should list every kind that can unlock achievements, and a `skill_level` rule every kind a skill earns exp on (the starter skills earn on `commit`, `pr_merged`, `review_submitted` and `claude_session_end`).
+A threshold rule only runs on its `trigger` kinds, so a `meta` rule should list every kind that can unlock achievements, and a `skill_level` rule every kind a skill earns exp on (the starter skills earn on `commit`, `pr_merged`, `review_submitted` and `agent_session_end`).
 
 ## Tiers
 

@@ -397,7 +397,7 @@ repeatable = true
 
     #[test]
     fn context_sends_repo_name_not_local_path() {
-        for (source, full) in [(Source::Git, "C:/Users/x/work/proj"), (Source::Claude, r"C:\Users\x\work\proj\"), (Source::Git, "/home/x/proj/")] {
+        for (source, full) in [(Source::Git, "C:/Users/x/work/proj"), (Source::Agent, r"C:\Users\x\work\proj\"), (Source::Git, "/home/x/proj/")] {
             let mut ev = event();
             ev.source = source;
             ev.repo = Some(full.into());
