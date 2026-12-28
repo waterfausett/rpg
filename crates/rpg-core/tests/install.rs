@@ -241,6 +241,105 @@ fn failed_lfs_upload_blocks_the_push() {
     assert_eq!(sb.git_ok(&remote, &["for-each-ref"]), "", "no ref may reach the remote");
 }
 
+/// Every shim's name and content.
+fn shims(sb: &Sandbox) -> Vec<(String, String)> {
+    let mut v: Vec<_> = std::fs::read_dir(sb.paths.git_hooks())
+        .unwrap()
+        .map(|e| e.unwrap())
+        .map(|e| (e.file_name().into_string().unwrap(), std::fs::read_to_string(e.path()).unwrap()))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Rewrite every shim as another rpg version would have left it.
+fn restamp(sb: &Sandbox, version_line: &str) {
+    for (name, text) in shims(sb) {
+        let old: String = text
+            .lines()
+            .map(|l| if l.starts_with("# rpg version: ") { version_line } else { l })
+            .filter(|l| !l.is_empty())
+            .map(|l| format!("{l}\n"))
+            .collect();
+        write_raw(&sb.paths.git_hooks().join(name), &old);
+    }
+}
+
+fn write_raw(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap(); // keeps the mode of an existing file
+}
+
+#[test]
+fn refresh_updates_old_shims_and_keeps_their_paths() {
+    let sb = Sandbox::new();
+    let prev = sb.root().join("it's my hooks");
+    write_hook(&prev.join("pre-commit"), "exit 1");
+    sb.git_ok(sb.root(), &["config", "--global", "core.hooksPath", &slash(&prev)]);
+    sb.install(&sb.root().join("installed rpg"));
+    let want = shims(&sb);
+    let config = std::fs::read(sb.gitconfig()).unwrap();
+    restamp(&sb, ""); // 0.20.2 and older had no version line
+    std::fs::remove_file(sb.paths.git_hooks().join("post-merge")).unwrap();
+    write_raw(&sb.paths.git_hooks().join("post-index-change"), "retired\n");
+
+    assert_eq!(install::refresh_git_hooks(&sb.paths, &sb.genv()).unwrap(), install::HOOK_NAMES.len());
+    assert_eq!(shims(&sb), want, "same shims as a fresh install, with the paths they had");
+    assert_eq!(std::fs::read(sb.gitconfig()).unwrap(), config, "git config must be untouched");
+    let o = sb.git(&sb.repo("r"), &["commit", "-q", "-m", "x"]);
+    assert!(!o.status.success(), "refreshed shims still run and chain");
+
+    assert_eq!(install::refresh_git_hooks(&sb.paths, &sb.genv()).unwrap(), 0, "nothing left to do");
+}
+
+#[test]
+fn refresh_repairs_shims_overwritten_by_git_lfs() {
+    let sb = Sandbox::new();
+    sb.install(&sb.root().join("nope"));
+    let want = shims(&sb);
+    for hook in ["pre-push", "post-checkout", "post-commit", "post-merge"] {
+        write_raw(&sb.paths.git_hooks().join(hook), &format!("#!/bin/sh\ngit lfs {hook} \"$@\"\n"));
+    }
+    assert_eq!(install::refresh_git_hooks(&sb.paths, &sb.genv()).unwrap(), 4);
+    assert_eq!(shims(&sb), want);
+}
+
+#[test]
+fn refresh_leaves_newer_shims_alone() {
+    let sb = Sandbox::new();
+    sb.install(&sb.root().join("nope"));
+    restamp(&sb, "# rpg version: 999.0.0");
+    let before = shims(&sb);
+    assert_eq!(install::refresh_git_hooks(&sb.paths, &sb.genv()).unwrap(), 0);
+    assert_eq!(shims(&sb), before);
+}
+
+#[test]
+fn refresh_does_nothing_unless_our_hooks_are_active() {
+    let sb = Sandbox::new();
+    assert_eq!(install::refresh_git_hooks(&sb.paths, &sb.genv()).unwrap(), 0, "never installed");
+    assert!(!sb.paths.git_hooks().exists());
+
+    sb.install(&sb.root().join("nope"));
+    restamp(&sb, "");
+    let before = shims(&sb);
+    sb.git_ok(sb.root(), &["config", "--global", "core.hooksPath", "C:/corp/hooks"]);
+    assert_eq!(install::refresh_git_hooks(&sb.paths, &sb.genv()).unwrap(), 0);
+    assert_eq!(shims(&sb), before);
+    assert_eq!(sb.global_hooks_path().as_deref(), Some("C:/corp/hooks"));
+}
+
+#[test]
+fn refresh_fails_without_an_intact_shim() {
+    let sb = Sandbox::new();
+    sb.install(&sb.root().join("nope"));
+    for (name, _) in shims(&sb) {
+        write_raw(&sb.paths.git_hooks().join(name), "#!/bin/sh\n");
+    }
+    let before = shims(&sb);
+    assert!(install::refresh_git_hooks(&sb.paths, &sb.genv()).is_err(), "the installed paths are lost");
+    assert_eq!(shims(&sb), before);
+}
+
 #[test]
 fn uninstall_restores_previous_hookspath() {
     let sb = Sandbox::new();
