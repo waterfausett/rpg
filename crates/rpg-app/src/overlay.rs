@@ -10,7 +10,7 @@ use rpg_core::event::Event;
 use rpg_core::flavor;
 use rpg_core::config::BannerStyle;
 use rpg_core::paths::Paths;
-use rpg_core::quests::state::{Offer, QuestStatus, QuestView};
+use rpg_core::quests::state::{Offer, QuestStatus, QuestView, Target};
 use rpg_core::rules::{Announce, Tier};
 use serde::{Deserialize, Serialize};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -80,6 +80,8 @@ struct QuestOfferPayload {
     tier_label: &'static str,
     /// The step labels, in order.
     goal: String,
+    /// The one PR, repo or branch that counts.
+    target: Option<Target>,
     minutes: u32,
     xp: u64,
     multiplier: f64,
@@ -118,6 +120,7 @@ struct QuestPayload {
     steps: Vec<StepPayload>,
     reward: u64,
     multiplier: f64,
+    target: Option<Target>,
 }
 
 #[derive(Serialize, Clone)]
@@ -658,6 +661,7 @@ fn quest_payload(v: &QuestView) -> QuestPayload {
             QuestStatus::Completed => "completed",
             QuestStatus::Failed => "failed",
             QuestStatus::Cancelled => "cancelled",
+            QuestStatus::Voided => "voided",
         },
         name: v.name.clone(),
         tier_label: v.tier.label(),
@@ -665,6 +669,7 @@ fn quest_payload(v: &QuestView) -> QuestPayload {
         steps: v.steps.iter().map(|s| StepPayload { label: s.label.clone(), have: s.have, need: s.need }).collect(),
         reward: v.reward,
         multiplier: v.multiplier,
+        target: v.target.clone(),
     }
 }
 
@@ -857,6 +862,7 @@ fn payload(id: u64, b: &Banner, offer_seconds: u64, style: BannerStyle) -> Banne
             offer_id: *offer_id,
             tier_label: o.tier.label(),
             goal: o.step_labels.join(" → "),
+            target: o.binding.target.clone(),
             minutes: o.minutes,
             xp: o.xp,
             multiplier: o.multiplier,
@@ -1064,7 +1070,10 @@ fallback = "LADDER"
             max_passes: 3,
             has_github_step: true,
             trigger: ev,
-            binding: Default::default(),
+            binding: rpg_core::quests::state::Binding {
+                target: Some(Target { scope: "PR".into(), name: "app #3".into(), title: None }),
+                ..Default::default()
+            },
             steps: vec![],
         };
         let mut p = Presenter::new();
@@ -1078,7 +1087,8 @@ fallback = "LADDER"
         assert_eq!(
             v["quest"],
             serde_json::json!({
-                "offer_id": 9, "tier_label": "Gold", "goal": "push → pr_opened", "minutes": 15, "xp": 400,
+                "offer_id": 9, "tier_label": "Gold", "goal": "push → pr_opened",
+                "target": { "scope": "PR", "name": "app #3", "title": null }, "minutes": 15, "xp": 400,
                 "multiplier": 1.5, "next_multiplier": 2.0, "reward": 600, "passes_left": 2, "offer_seconds": 60
             })
         );
@@ -1161,6 +1171,7 @@ fallback = "LADDER"
             multiplier: 1.5,
             status: QuestStatus::Checking,
             has_github_step: true,
+            target: Some(Target { scope: "PR".into(), name: "app #3".into(), title: Some("Fix it".into()) }),
         };
         let v = serde_json::to_value(quest_payload(&view)).unwrap();
         assert_eq!(
@@ -1168,6 +1179,7 @@ fallback = "LADDER"
             serde_json::json!({
                 "row_id": 7, "status": "checking", "name": "Ship It", "tier_label": "Platinum",
                 "deadline_ms": 1_800_000_000_123_i64, "reward": 1200, "multiplier": 1.5,
+                "target": { "scope": "PR", "name": "app #3", "title": "Fix it" },
                 "steps": [{ "label": "Push", "have": 1, "need": 1 }, { "label": "Open a PR", "have": 0, "need": 1 }]
             })
         );
@@ -1176,6 +1188,7 @@ fallback = "LADDER"
             (QuestStatus::Completed, "completed"),
             (QuestStatus::Failed, "failed"),
             (QuestStatus::Cancelled, "cancelled"),
+            (QuestStatus::Voided, "voided"),
         ] {
             assert_eq!(quest_payload(&QuestView { status: s, ..view.clone() }).status, want);
         }

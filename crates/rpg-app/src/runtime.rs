@@ -438,6 +438,22 @@ fn run_once(state: &AppState, sink: &dyn OutcomeSink, away: bool, quest: &mut Qu
         Ok(_) => {}
         Err(e) => log(&state.paths, &format!("inbox drain failed: {e:#}")),
     }
+    withdraw_moot_offer(state, sink, quest);
+}
+
+/// Withdraw the pending offer (not a pass) once its PR has merged: it can't be won any more.
+fn withdraw_moot_offer(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime) {
+    let Some((id, offer, _)) = &quest.pending else { return };
+    let id = *id;
+    match quests::state::is_moot(&state.store, offer) {
+        Ok(false) => {}
+        Ok(true) => {
+            quest.pending = None;
+            log(&state.paths, &format!("quest offer {id} withdrawn: its PR has merged"));
+            guarded(state, "quest offer withdrawal", || sink.quest_offer_withdrawn(id));
+        }
+        Err(e) => log(&state.paths, &format!("checking quest offer {id} failed: {e:#}")),
+    }
 }
 
 /// Offer the first quest one of `events` (in order) triggers, if an offer may be shown now.
@@ -1180,6 +1196,27 @@ fallback = "Commit more."
         let before = sink.offers().len();
         live_commit(&f, &sink, &mut q);
         assert_eq!(sink.offers().len(), before, "off: commits raise nothing");
+    }
+
+    #[test]
+    fn offer_is_withdrawn_when_its_pr_merges() {
+        let quest = QUEST
+            .replace(COMMIT_STEP, r#"steps = [{ kind = "pr_merged" }]"#)
+            .replace("trigger = [\"commit\"]", "trigger = [\"pr_opened\"]\nsame = \"pr\"");
+        let f = fixture(Rules { quests: vec![rpg_core::quests::parse_quest(&quest).unwrap()], ..Rules::default() }, None);
+        let sink = RecSink::default();
+        let mut q = quiet();
+        let mut pr = |kind, url: &str| {
+            let e = Event::new(kind, Source::Github, Some("o/r".into()), serde_json::json!({ "url": url }));
+            inbox::write_event(&f.state.paths.inbox(), &e).unwrap();
+            run_once(&f.state, &sink, false, &mut q);
+            q.pending.is_some()
+        };
+        assert!(pr(EventKind::PrOpened, "u/1"));
+        assert!(pr(EventKind::PrMerged, "u/2"), "another PR merged: the offer stays");
+        assert!(!pr(EventKind::PrMerged, "u/1"));
+        assert_eq!(*sink.withdrawn.lock().unwrap(), vec![sink.offers()[0].0]);
+        assert_eq!(passes(&f), 0, "not a pass");
     }
 
     #[test]

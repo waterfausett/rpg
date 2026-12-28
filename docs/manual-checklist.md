@@ -100,6 +100,8 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 - [ ] When a "checking GitHub…" pill resolves, it narrows smoothly and the space it gave up passes clicks through again.
 - [ ] Complete a quest (ideally at gold, platinum and legendary): the pill takes the tier's color, border and glow (a sweep from platinum, a gradient border from legendary) and reads "Quest complete! +N". It fades after about 3.5 s, then clicks pass through everywhere. Any level-up or achievement it caused announces as usual.
 - [ ] Let one expire: the pill turns grey with a struck-through `0:00`, shakes, reads "Quest failed · chain lost" and fades.
+- [ ] A quest tied to a PR (`same = "pr"`): the offer's goal line names it (`app #3`), and the pill's card shows its name, title and "Only this PR counts" without cutting off the card.
+- [ ] Accept a `same = "pr"` merge quest whose PR merged since the last poll: within a few seconds the pill turns grey, reads "PR already merged · called off" and fades; no failure is recorded and the chain is kept.
 - [ ] With reduced motion: no pop or shake, the hurry state is a steady red glow, and pills fade out.
 
 ### State
@@ -110,6 +112,7 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 
 ### Character sheet
 - [ ] With quests enabled, the character sheet's Quests tab shows the chain and multiplier, the best chain, completions and failures, a log of resolved quests tinted by tier, and a board of every quest (disabled ones with an "off" badge). With quests off, the tab shows only a note saying quests are off; turning them on fills it in within a few seconds.
+- [ ] With a quest under way, a card on the Character and Quests tabs shows its steps, target, reward and a ticking time left; it goes away when the quest ends.
 - [ ] The quest's exp shows in the exp column of its log row. In the event log, a completed quest's row shows its reward as "+N exp" in the exp column, with no base exp.
 - [ ] `[quests] enabled = false`, or Quests turned off in the tray (then reload the sheet), hides the section. It still looks right at about 400px wide and with reduced motion.
 

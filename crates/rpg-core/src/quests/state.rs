@@ -73,6 +73,17 @@ pub fn reward(xp: u64, mult: f64) -> u64 {
     (xp as f64 * mult + 1e-9).floor().max(0.0) as u64
 }
 
+/// What a bound quest is about, in words, for the offer, the pill and the character sheet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    /// `PR`, `repo` or `branch`: only this one counts.
+    pub scope: String,
+    /// e.g. `rpg #107`, `rpg` or `rpg \u{b7} feat/x`.
+    pub name: String,
+    /// The PR's title, when the trigger knew it.
+    pub title: Option<String>,
+}
+
 /// What later events must share with the trigger (`same` in the quest file). An unset field
 /// is no constraint.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +91,9 @@ pub struct Binding {
     pub repo: Option<String>,
     pub branch: Option<String>,
     pub pr_url: Option<String>,
+    /// For display only; never matched on. Missing on quests accepted before 0.21.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Target>,
 }
 
 /// The repo an event belongs to for `same`: its GitHub repo when it knows it (so clones and
@@ -92,13 +106,38 @@ fn data_str(ev: &Event, key: &str) -> Option<String> {
     ev.data[key].as_str().map(str::to_string)
 }
 
+/// `app #3` from `https://github.com/o/app/pull/3`. PR events all carry the url, but reviews
+/// have no number or title.
+fn pr_name(url: &str) -> Option<String> {
+    let mut parts = url.trim_end_matches('/').rsplit('/');
+    let (number, pull, repo) = (parts.next()?, parts.next()?, parts.next()?);
+    (pull == "pull" && !repo.is_empty() && number.parse::<u64>().is_ok()).then(|| format!("{repo} #{number}"))
+}
+
+fn target(same: Same, trigger: &Event) -> Option<Target> {
+    let repo = || resolved_repo(trigger).and_then(|r| r.rsplit(['/', '\\']).find(|p| !p.is_empty()).map(str::to_string));
+    let (scope, name, title) = match same {
+        Same::Pr => ("PR", pr_name(&data_str(trigger, "url")?)?, data_str(trigger, "title")),
+        Same::Repo => ("repo", repo()?, None),
+        Same::Branch => ("branch", format!("{} \u{b7} {}", repo()?, data_str(trigger, "branch")?), None),
+    };
+    Some(Target { scope: scope.into(), name, title })
+}
+
 pub fn bind(same: Option<Same>, trigger: &Event) -> Binding {
-    match same {
+    let binding = match same {
         None => Binding::default(),
         Some(Same::Repo) => Binding { repo: resolved_repo(trigger), ..Default::default() },
-        Some(Same::Branch) => Binding { repo: resolved_repo(trigger), branch: data_str(trigger, "branch"), pr_url: None },
+        Some(Same::Branch) => Binding { repo: resolved_repo(trigger), branch: data_str(trigger, "branch"), ..Default::default() },
         Some(Same::Pr) => Binding { pr_url: data_str(trigger, "url"), ..Default::default() },
-    }
+    };
+    Binding { target: same.and_then(|s| target(s, trigger)), ..binding }
+}
+
+/// Whether the PR at `url` is known to have merged. A PR merges once, so a quest that still
+/// needs that merge can't be won.
+fn has_merged(store: &Store, url: &str) -> Result<bool> {
+    Ok(!store.events_with_field(&[EventKind::PrMerged], "url", url)?.is_empty())
 }
 
 impl Binding {
@@ -188,6 +227,9 @@ pub enum QuestStatus {
     Completed,
     Failed,
     Cancelled,
+    /// Called off: its PR had already merged when it was accepted, so it could never be won.
+    /// Stored as `cancelled`.
+    Voided,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,6 +251,8 @@ pub struct QuestView {
     pub multiplier: f64,
     pub status: QuestStatus,
     pub has_github_step: bool,
+    /// The one PR, repo or branch that counts, if the quest is tied to one.
+    pub target: Option<Target>,
 }
 
 pub fn offer_for(
@@ -265,6 +309,14 @@ pub fn offer_for(
         if def.unless_open_pr && has_open_pr()? {
             continue;
         }
+        // The trigger's PR may have been opened and merged between two polls.
+        if def.same == Some(Same::Pr) && needs_merge(&def.steps) {
+            if let Some(url) = ev.data["url"].as_str() {
+                if has_merged(store, url)? {
+                    continue;
+                }
+            }
+        }
         if roll() < def.chance {
             hits.push(def);
         }
@@ -298,6 +350,18 @@ pub fn offer_for(
         binding: bind(def.same, ev),
         steps: def.steps.clone(),
     }))
+}
+
+/// Whether `offer` can no longer be won: the one PR it needs merged has already merged.
+pub fn is_moot(store: &Store, offer: &Offer) -> Result<bool> {
+    match &offer.binding.pr_url {
+        Some(url) if needs_merge(&offer.steps) => has_merged(store, url),
+        _ => Ok(false),
+    }
+}
+
+fn needs_merge(steps: &[QuestStep]) -> bool {
+    steps.iter().any(|s| s.kind == EventKind::PrMerged)
 }
 
 /// Start `offer`'s quest now: passes reset to 0 and the deadline is `minutes` from `now`.
@@ -361,6 +425,7 @@ pub fn view(row: &QuestRow, status: QuestStatus) -> QuestView {
         reward: reward(row.xp, row.multiplier),
         multiplier: row.multiplier,
         status,
+        target: serde_json::from_value::<Binding>(row.binding.clone()).ok().and_then(|b| b.target),
     }
 }
 
@@ -368,10 +433,30 @@ pub fn active_view(store: &Store) -> Result<Option<QuestView>> {
     Ok(store.active_quest()?.map(|r| view(&r, QuestStatus::Active)))
 }
 
+/// Whether `ev` shows that the quest's own PR merged before the quest was accepted (GitHub
+/// events arrive late), leaving a merge step that nothing can fill.
+fn merged_before_accepting(row: &QuestRow, ev: &Event) -> bool {
+    if ev.kind != EventKind::PrMerged || ev.ts >= row.accepted_at {
+        return false;
+    }
+    let binding: Binding = serde_json::from_value(row.binding.clone()).unwrap_or_default();
+    binding.pr_url.is_some()
+        && binding.matches(ev)
+        && snap_steps(&row.steps)
+            .iter()
+            .enumerate()
+            .any(|(i, s)| s.kind == Some(EventKind::PrMerged) && row.progress.get(i).copied().unwrap_or(0) < s.need)
+}
+
 /// Credit `ev` (a live, newly stored, non-quest event) to the active quest's current step, and
 /// complete the quest when that fills the last one. Runs inside `process`'s transaction.
 pub(crate) fn advance(store: &Store, rules: &Rules, cfg: &Config, ev: &Event, tz: FixedOffset, out: &mut Outcome) -> Result<()> {
     let Some(mut row) = store.active_quest()? else { return Ok(()) };
+    if merged_before_accepting(&row, ev) {
+        store.resolve_quest(row.id, "cancelled", None, row.accepted_at)?;
+        out.quest = Some(view(&row, QuestStatus::Voided));
+        return Ok(());
+    }
     if ev.ts < row.accepted_at || ev.ts > row.deadline || ev.id == row.trigger_event_id {
         return Ok(());
     }
@@ -854,7 +939,10 @@ enabled = false
             row.steps,
             json!([{ "kind": "commit", "filter": { "lines": { "min_delete_ratio": 0.5 } }, "count": 1, "label": "Commit a mostly-deleting cleanup" }])
         );
-        assert_eq!(row.binding, json!({ "repo": "r", "branch": null, "pr_url": null }));
+        assert_eq!(
+            row.binding,
+            json!({ "repo": "r", "branch": null, "pr_url": null, "target": { "scope": "repo", "name": "r", "title": null } })
+        );
         let rules = Rules::default();
         let mixed = ev(EventKind::Commit, "r", mins(1), json!({"lines_added": 60, "lines_removed": 40}));
         assert!(run(&store, &rules, &mixed).quest.is_none());
@@ -918,6 +1006,64 @@ enabled = false
         assert_eq!(chain(&store).unwrap().passes, 1);
         start(&store, &q(HOT_STREAK), &ev(EventKind::Commit, "r", mins(-1), json!({})));
         assert_eq!(chain(&store).unwrap().passes, 0, "accept resets passes");
+    }
+
+    fn pr(kind: EventKind, n: u32, ts: DateTime<Utc>) -> Event {
+        ev(kind, "o/app", ts, json!({"url": format!("https://github.com/o/app/pull/{n}"), "title": "Fix it"}))
+    }
+
+    #[test]
+    fn a_merge_from_before_accepting_voids_the_quest() {
+        let store = Store::open_in_memory().unwrap();
+        store.meta_set(QUEST_CHAIN, "2").unwrap();
+        start(&store, &q(LAND), &pr(EventKind::PrOpened, 3, mins(-10)));
+        // Another PR's old merge says nothing about this one.
+        assert!(run(&store, &Rules::default(), &pr(EventKind::PrMerged, 2, mins(-5))).quest.is_none());
+        // The poll after accepting finds that #3 merged first.
+        let v = run(&store, &Rules::default(), &pr(EventKind::PrMerged, 3, mins(-4))).quest.expect("voided");
+        assert_eq!(v.status, QuestStatus::Voided);
+        assert!(store.active_quest().unwrap().is_none());
+        assert_eq!(chain(&store).unwrap().n, 2, "the chain is kept");
+        assert!(store.events_of(&[EventKind::QuestCompleted, EventKind::QuestFailed], None).unwrap().is_empty());
+        assert!(store.list_quests(9).unwrap().is_empty(), "not on the record");
+    }
+
+    #[test]
+    fn a_merged_pr_is_not_offered_and_makes_an_offer_moot() {
+        let store = Store::open_in_memory().unwrap();
+        let opened = pr(EventKind::PrOpened, 3, mins(-2));
+        run(&store, &Rules::default(), &opened);
+        let offer = |store: &Store| offer_for(store, &[q(LAND)], &no_gap(), &opened, t0(), tz(), &mut zero()).unwrap();
+        let o = offer(&store).expect("still open");
+        run(&store, &Rules::default(), &pr(EventKind::PrMerged, 2, mins(-1)));
+        assert!(!is_moot(&store, &o).unwrap(), "another PR merged");
+        run(&store, &Rules::default(), &pr(EventKind::PrMerged, 3, mins(-1)));
+        assert!(is_moot(&store, &o).unwrap());
+
+        // Opened and merged between two polls: both are stored before anything is offered.
+        let store = Store::open_in_memory().unwrap();
+        run(&store, &Rules::default(), &opened);
+        run(&store, &Rules::default(), &pr(EventKind::PrMerged, 3, mins(-1)));
+        assert!(offer(&store).is_none());
+        assert!(store.meta_get(QUEST_LAST_OFFER).unwrap().is_none(), "no cooldown used up");
+    }
+
+    #[test]
+    fn a_bound_quest_names_its_target() {
+        let store = Store::open_in_memory().unwrap();
+        let v = start(&store, &q(LAND), &pr(EventKind::PrOpened, 3, mins(-1)));
+        let want = Target { scope: "PR".into(), name: "app #3".into(), title: Some("Fix it".into()) };
+        assert_eq!(v.target, Some(want.clone()));
+        assert_eq!(active_view(&store).unwrap().unwrap().target, Some(want), "stored with the quest");
+
+        let commit = ev(EventKind::Commit, "C:/work/app", t0(), json!({"branch": "feat/x"}));
+        let name = |same| bind(same, &commit).target.map(|t| (t.scope, t.name));
+        assert_eq!(name(Some(Same::Repo)), Some(("repo".into(), "app".into())));
+        assert_eq!(name(Some(Same::Branch)), Some(("branch".into(), "app \u{b7} feat/x".into())));
+        assert_eq!(name(None), None);
+        // Quests accepted by an older build have no target.
+        let old: Binding = serde_json::from_value(json!({"repo": null, "branch": null, "pr_url": "u/1"})).unwrap();
+        assert_eq!((old.pr_url.as_deref(), old.target), (Some("u/1"), None));
     }
 
     #[test]
