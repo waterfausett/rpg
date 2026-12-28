@@ -302,6 +302,8 @@ include = ['C:/work', 'octo/*']                # optional: only these count
 
 - Repos with their own local `core.hooksPath` (e.g. husky) override the global one, so rpg does not see their commits ([#7](../../issues/7)).
 - Repo-local `reference-transaction` and `post-index-change` hooks do not run while rpg is installed (no shim for those two names, to keep git fast) ([#7](../../issues/7)).
+- While rpg is installed, `git lfs install` in a repo stops with `Hook already exists: pre-push`. You can ignore that: rpg's hooks run Git LFS themselves in repos that use it and have no hook of their own. Don't follow its `git lfs update --force` advice, which overwrites rpg's hooks for every repo; if you did, run **Install hooks** again. Hooks installed by rpg 0.20.1 or older don't run LFS, so pushes there can silently skip LFS files: run **Install hooks** again after updating, then `git lfs push --all <remote>` in any affected repo.
+- A repo with its own `pre-push` hook has to call `git lfs pre-push "$@"` from it, as without rpg. If LFS files are tracked only by a nested `.gitattributes` and `lfs.storage` is set, rpg can't tell that the repo uses LFS.
 - A push is counted when `pre-push` runs, before the push is known to have succeeded.
 - Merge conflicts count only when a `git merge` (or a merging `git pull`) stops on them and you commit the result. Conflicts during a rebase, cherry-pick, revert or `git stash pop` don't count yet ([#44](../../issues/44)).
 - macOS builds are untested on a real Mac, and unsigned (ad-hoc signed, not notarized) ([#4](../../issues/4)).

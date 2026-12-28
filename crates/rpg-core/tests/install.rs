@@ -181,6 +181,66 @@ fn pre_push_passes_stdin_and_exit_code() {
     assert!(call.contains(&format!("--remote {}", slash(&remote))), "fake rpg called with: {call:?}");
 }
 
+/// A repo with one committed LFS file and an `origin` remote, set up with rpg's hooks installed
+/// (so git-lfs could not install its own). `None`, skipping the test, if git-lfs is missing.
+fn lfs_repo(sb: &Sandbox, config: &[(&str, &str)]) -> Option<(PathBuf, PathBuf)> {
+    if !sb.git(sb.root(), &["lfs", "version"]).status.success() {
+        assert!(std::env::var_os("CI").is_none(), "CI must have git-lfs");
+        eprintln!("skipped: git-lfs is not installed");
+        return None;
+    }
+    sb.install(&sb.root().join("nope"));
+    sb.git_ok(sb.root(), &["lfs", "install", "--skip-repo"]); // filters only, in the temp global config
+    let remote = sb.root().join("remote.git");
+    sb.git_ok(sb.root(), &["init", "-q", "--bare", &slash(&remote)]);
+    let repo = sb.repo("r");
+    for (k, v) in config {
+        sb.git_ok(&repo, &["config", k, v]);
+    }
+    sb.git_ok(&repo, &["remote", "add", "origin", &format!("file:///{}", slash(&remote).trim_start_matches('/'))]);
+    sb.git_ok(&repo, &["lfs", "track", "*.bin"]);
+    std::fs::write(repo.join("x.bin"), "big\n").unwrap();
+    sb.git_ok(&repo, &["add", "."]);
+    sb.git_ok(&repo, &["commit", "-q", "-m", "x"]);
+    assert!(!repo.join(".git/hooks/pre-push").exists(), "precondition: no LFS hook in the repo");
+    Some((repo, remote))
+}
+
+fn count_files(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries.map(|e| e.unwrap().path()).map(|p| if p.is_dir() { count_files(&p) } else { 1 }).sum()
+}
+
+#[test]
+fn push_uploads_lfs_objects_without_a_repo_hook() {
+    let sb = Sandbox::new();
+    let Some((repo, remote)) = lfs_repo(&sb, &[]) else { return };
+    sb.git_ok(&repo, &["push", "-q", "origin", "HEAD"]);
+    assert_eq!(count_files(&remote.join("lfs/objects")), 1);
+}
+
+#[test]
+fn push_uploads_lfs_objects_with_custom_storage() {
+    // lfs.storage moves LFS's files out of the git dir, so there is no .git/lfs to go by.
+    let sb = Sandbox::new();
+    let store = slash(&sb.root().join("store"));
+    let Some((repo, remote)) = lfs_repo(&sb, &[("lfs.storage", &store)]) else { return };
+    assert!(!repo.join(".git/lfs").exists(), "precondition");
+    sb.git_ok(&repo, &["push", "-q", "origin", "HEAD"]);
+    assert_eq!(count_files(&remote.join("lfs/objects")), 1);
+}
+
+#[test]
+fn failed_lfs_upload_blocks_the_push() {
+    let sb = Sandbox::new();
+    let Some((repo, remote)) = lfs_repo(&sb, &[]) else { return };
+    std::fs::remove_dir_all(repo.join(".git/lfs/objects")).unwrap();
+    std::fs::remove_file(repo.join("x.bin")).unwrap(); // else LFS rebuilds the object from it
+    let o = sb.git(&repo, &["push", "-q", "origin", "HEAD"]);
+    assert!(!o.status.success(), "a push whose LFS object can't be uploaded must fail");
+    assert_eq!(sb.git_ok(&remote, &["for-each-ref"]), "", "no ref may reach the remote");
+}
+
 #[test]
 fn uninstall_restores_previous_hookspath() {
     let sb = Sandbox::new();
