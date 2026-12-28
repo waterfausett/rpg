@@ -208,7 +208,10 @@
     const foot = document.createElement("div");
     foot.className = "foot";
     foot.append(span("rw"), span("ch"));
-    inner.append(document.createElement("ul"), meter, foot);
+    const aim = document.createElement("div");
+    aim.className = "aim";
+    aim.append(span("what"), span("ttl"), span("only"));
+    inner.append(document.createElement("ul"), aim, meter, foot);
     more.appendChild(inner);
     el.append(bar, more);
     el.addEventListener("click", () => { if (pill && pill.el === el && !pill.ending) setOpen(!pill.open); });
@@ -247,11 +250,17 @@
       dots.appendChild(dot);
       ul.appendChild(li);
     });
+    // Which PR, repo or branch it is about: nothing else counts.
+    const t = q.target;
+    el.querySelector(".aim").hidden = !t;
+    el.querySelector(".what").textContent = t ? t.name : "";
+    el.querySelector(".ttl").textContent = (t && t.title) || "";
+    el.querySelector(".only").textContent = t ? "Only this " + t.scope + " counts" : "";
     el.querySelector(".rw").textContent = num(q.reward) + " exp";
     el.querySelector(".ch").textContent = "chain " + mult(q.multiplier) + " at stake";
   }
 
-  // Completed / failed: hold the final look, then fade and go. Cancelled: just fade.
+  // Completed / failed / voided: hold the final look, then fade and go. Cancelled: just fade.
   function endPill(q) {
     const p = pill;
     p.ending = true;
@@ -270,6 +279,10 @@
       p.el.classList.add("lost");
       p.el.querySelector(".nm").textContent = "Quest failed · chain lost";
       p.el.querySelector(".tm").textContent = "0:00";
+    } else if (q.status === "voided") {
+      p.el.classList.add("void");
+      p.el.querySelector(".nm").textContent = "PR already merged";
+      p.el.querySelector(".tm").textContent = "called off";
     } else {
       bye();
       return;
@@ -398,13 +411,13 @@
     return "Chain " + mult(q.multiplier) + " → " + mult(q.next_multiplier) + " on success · " + breaks;
   }
 
-  // "<steps> · <b>15 min</b> · 400 exp × 1.5 = <b>600</b>", built without innerHTML.
+  // "<steps> (<PR, repo or branch>) · <b>15 min</b> · 400 exp × 1.5 = <b>600</b>", built without innerHTML.
   function setGoal(q) {
     const goal = $("goal");
     goal.textContent = "";
     const bold = (t) => { const b = document.createElement("b"); b.textContent = t; return b; };
     goal.append(
-      (q.goal ? q.goal + " · " : ""), bold(q.minutes + " min"),
+      q.goal || "", q.target ? " (" + q.target.name + ")" : "", q.goal ? " · " : "", bold(q.minutes + " min"),
       " · " + num(q.xp) + " exp × " + round2(q.multiplier) + " = ", bold(num(q.reward)),
     );
   }

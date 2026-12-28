@@ -273,6 +273,18 @@ h2::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg
 .qlog .when { color: var(--faint); font-size: 14px; white-space: nowrap; }
 .qlog .empty { display: block; border-left-color: transparent; background: none; color: var(--dim); }
 .ach.quest .meta { color: var(--dim); }
+.activequest { margin-bottom: 26px; }
+.activequest[hidden] { display: none; }
+.activequest .ahead { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.activequest .left { color: var(--crimson); font: 700 20px/1 var(--display); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.activequest .qsteps { list-style: none; margin: 12px 0; padding: 0; color: var(--dim); }
+.activequest .qsteps :is(.next, .done) { color: var(--text); }
+.activequest .qsteps li::before { content: "\25B8"; margin-right: 8px; color: var(--crimson); }
+.activequest .qsteps .done::before { content: "\2713"; color: var(--tier); }
+.activequest .aim { margin: 0 0 14px; padding-left: 12px; border-left: 2px solid var(--tier); }
+.activequest .aim :is(b, span, small) { display: block; }
+.activequest .aim b { color: var(--tier); }
+.activequest .aim small { color: var(--dim); font-size: 14px; }
 .ach.quest .meta b { color: var(--crimson); font-weight: 700; }
 
 @media (max-width: 720px) {

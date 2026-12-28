@@ -85,6 +85,10 @@ Binds the steps to the event that triggered the offer:
 - `"branch"`: the same repo and the same branch. PR events have no `branch` (their `head_branch` is not used here), so a quest with a PR step (`pr_opened`, `pr_merged`, `review_submitted`) can't use it (use `"repo"`).
 - `"pr"`: the same pull request, matched on the PR url. It needs a `trigger` made only of `pr_opened`, `pr_merged` and `review_submitted`.
 
+The offer, the pill's card and the character sheet name the PR, repo or branch that counts.
+
+A `"pr"` quest with a `pr_merged` step can't be won once that PR has merged, and GitHub events arrive up to `poll_minutes` late. So it is never offered for a PR known to have merged, an offer is withdrawn (not a pass) when its PR merges, and if the poll after accepting finds that the PR had merged before you accepted, the quest is called off: no failure is recorded and the chain is kept.
+
 ## Examples
 
 A plain count:

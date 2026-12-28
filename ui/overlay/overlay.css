@@ -51,16 +51,23 @@ body { user-select: none; -webkit-user-select: none; }
 .qp li.done::before { content: "✓ "; color: var(--q2); }
 .qp li.next { opacity: 1; }
 .qp li.next::before { content: "▸ "; color: var(--q); }
+.qp .aim { margin: 0 0 9px; font-size: 12px; line-height: 1.35; }
+.qp .aim[hidden] { display: none; }
+.qp .aim span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qp .aim .what { font-weight: 600; color: var(--q2); }
+.qp .aim .only { color: #ffb3ab; font-size: 11px; }
 .qp .meter { height: 3px; background: #3a1418; border-radius: 2px; }
 .qp .meter i { display: block; height: 100%; background: linear-gradient(90deg, var(--q2), var(--q)); border-radius: 2px; }
 .qp .foot { font-size: 11px; color: #ffb3ab; margin: 6px 0 10px; display: flex; justify-content: space-between; gap: 8px; }
 /* The last 2 minutes. */
 .qp.hurry { animation: qp-hurry 1s ease-in-out infinite; }
-.qp:is(.won, .lost) { cursor: default; }
+.qp:is(.won, .lost, .void) { cursor: default; }
 .qp.won { background: rgba(10, 14, 20, .85); position: relative; animation: qp-pop .4s ease-out; }
 .qp.won .tm { color: var(--tier); }
 .qp.lost { border-color: #6b7487; color: #9aa3b2; box-shadow: none; filter: grayscale(.8); animation: qp-shake .4s; }
 .qp.lost .tm { color: #9aa3b2; text-decoration: line-through; }
+.qp.void { border-color: #6b7487; color: #9aa3b2; box-shadow: none; }
+.qp.void :is(.tm, .gem) { color: #9aa3b2; }
 .qp.bye { animation: qp-out .5s ease-in forwards; }
 @keyframes qp-in { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
 @keyframes qp-out { to { opacity: 0; transform: translateY(4px); } }
