@@ -70,7 +70,7 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 ### Offer banner
 - [ ] One offer per tier (bronze to celestial) has a crimson border and dark crimson radial background, warmed slightly by the tier. The header `◆ GOLD QUEST OFFERED ◆` is in the tier color and the glow grows with the tier.
 - [ ] Gold and up: bigger pop and a flash. Platinum and up: light sweep. Legendary and up: pulsing glow behind the banner. Celestial: star field and aurora name.
-- [ ] The name, the text, the goal line (`<steps> · 15 min · 400 exp × 1.5 = 600`), the Accept (filled) and Pass (outline) buttons and the stakes line all fit with nothing cut off. The frame is 540 wide and grows from 200 to 320 tall with the text (up to 5 lines, then "…"). Try a long name, a long LLM text and a 3-step goal; clicks just below a short frame reach the window underneath, and the legendary pulse matches the frame's height.
+- [ ] The name, the text, the goal line (`<steps> · 15 min · 400 exp × 1.5 = 600`), the Accept (filled) and Pass (outline) buttons and the stakes line all fit with nothing cut off. The frame is 540 wide and grows from 200 to 520 tall with the text (400 characters, the longest LLM text, show in full). Try a long name, a long LLM text and a 3-step goal; clicks just below a short frame reach the window underneath, and the legendary pulse matches the frame's height.
 - [ ] Stakes copy at passes 0, 1 and 2: "3 more passes breaks it", "2 more passes breaks it", "passing breaks it".
 - [ ] The fuse along the bottom edge shrinks right to left over `offer_seconds` (set about 10 to check), with a flickering spark at the tip and smoke puffs.
 - [ ] Ignore: the fuse running out exits normally and counts as a pass.
