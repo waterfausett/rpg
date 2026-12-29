@@ -471,6 +471,7 @@
   }
 
   // The text types out at reading pace, with a beat after punctuation; then the exp stamps down.
+  // Long text types several characters at a time, so it is all there well before the banner leaves.
   function typeOut(el, rew) {
     const chars = Array.from(el.textContent);
     el.textContent = "";
@@ -480,12 +481,14 @@
       el.appendChild(s);
       return s;
     });
+    const perStep = Math.max(1, Math.ceil(spans.length / 200));
     let i = 0;
     const step = () => {
       if (i >= spans.length) { rew.classList.add("on"); return; }
-      const s = spans[i++];
-      s.classList.add("on");
-      fxTimers.push(setTimeout(step, /[.,!?…;:]/.test(s.textContent) ? 140 : 18));
+      const shown = spans.slice(i, i + perStep);
+      i += perStep;
+      shown.forEach((s) => s.classList.add("on"));
+      fxTimers.push(setTimeout(step, shown.some((s) => /[.,!?…;:]/.test(s.textContent)) ? 140 : 18));
     };
     fxTimers.push(setTimeout(step, 900));
   }

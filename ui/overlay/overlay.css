@@ -131,7 +131,7 @@ body { user-select: none; -webkit-user-select: none; }
 .ach-b { --tier: var(--gold); --tint: #4a3500; --glow: 18px; --glow-a: 33%;
          /* inset leaves room in the window for the full glow; keep in sync with BANNER_INSET in overlay.rs.
             The frame grows with its text; the window fits the tallest (BANNER_SIZE). */
-         position: fixed; inset: 40px 40px auto; min-height: 200px; max-height: 320px; box-sizing: border-box; display: flex; flex-direction: column;
+         position: fixed; inset: 40px 40px auto; min-height: 200px; max-height: 520px; box-sizing: border-box; display: flex; flex-direction: column;
          justify-content: center; background: radial-gradient(circle at 50% 0%, var(--tint), #140e00 70%);
          border: 2px solid var(--tier); color: #fff3cf; text-align: center; padding: 16px 22px; border-radius: 12px;
          font-family: Georgia, serif; cursor: pointer; overflow: hidden;
@@ -141,7 +141,7 @@ body { user-select: none; -webkit-user-select: none; }
 .ach-b.out { visibility: visible; animation: banner-out .4s ease-in forwards; }
 .ach-b .hdr { font-size: 12px; letter-spacing: .3em; color: var(--tier); }
 .ach-b .name { font-size: 24px; font-weight: 700; margin: 6px 0; text-shadow: 0 0 12px var(--tier); }
-.ach-b .desc { font-style: italic; font-size: 13px; opacity: .85; display: -webkit-box; -webkit-line-clamp: 4;
+.ach-b .desc { font-style: italic; font-size: 13px; opacity: .85; display: -webkit-box; -webkit-line-clamp: 8;
                -webkit-box-orient: vertical; overflow: hidden; }
 .ach-b .desc:empty, .ach-b .rew:empty { display: none; }
 .ach-b .rew { margin-top: 10px; font-family: system-ui, sans-serif; font-size: 13px; color: var(--tier); }
@@ -158,7 +158,6 @@ body { user-select: none; -webkit-user-select: none; }
   box-shadow: 0 0 var(--glow) color-mix(in srgb, var(--q) var(--glow-a), transparent),
               inset 0 0 calc(var(--glow) * .6) color-mix(in srgb, var(--tier) 40%, transparent); }
 .ach-b.quest-b .name { margin: 4px 0; text-shadow: 0 0 12px var(--q); }
-.ach-b.quest-b .desc { -webkit-line-clamp: 5; }
 .ach-b.quest-b .rew { display: none; }
 .ach-b.quest-b .goal { display: block; margin-top: 8px; font: 13px system-ui, sans-serif; }
 .ach-b.quest-b .goal b { color: var(--q2); }
@@ -282,7 +281,7 @@ body { user-select: none; -webkit-user-select: none; }
 @font-face { font-family: "Alegreya Sans"; src: url("../site/fonts/alegreya-sans-latin-700-normal.woff2") format("woff2"); font-weight: 700; font-display: block; }
 
 .bc-b { --t: var(--gold); --tint: #3d2c05; --glow: 18px; --nm: 44px; --pad: 24px; --parch: #f1e4c6; --exp: #ffd75e;
-        position: fixed; inset: 40px 40px auto; max-height: 320px; box-sizing: border-box; display: flex; flex-direction: column;
+        position: fixed; inset: 40px 40px auto; max-height: 520px; box-sizing: border-box; display: flex; flex-direction: column;
         justify-content: center; text-align: center; padding: var(--pad) 46px calc(var(--pad) + 2px); color: var(--parch);
         font-family: "Alegreya Sans", system-ui, sans-serif; cursor: pointer;
         opacity: 0; visibility: hidden; }
@@ -297,7 +296,7 @@ body { user-select: none; -webkit-user-select: none; }
 .bc-b .name .lv { display: inline-block; }
 .bc-b .name .lv.pop { animation: bc-stamp .4s cubic-bezier(.3, 1.6, .5, 1); }
 .bc-b .desc { font: italic 400 17px/1.45 "Alegreya Sans", system-ui, sans-serif; max-width: 44ch; margin: 0 auto;
-              display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+              display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; }
 .bc-b .desc:empty, .bc-b .rew:empty { display: none; }
 .bc-b .desc span { opacity: 0; }
 .bc-b .desc span.on { opacity: 1; }
@@ -367,9 +366,8 @@ body { user-select: none; -webkit-user-select: none; }
 .bc-b[data-kind="notice"] .name { font-size: 34px; color: #e6eaef; text-shadow: none; }
 .bc-b[data-kind="quest_offer"] { --q: #ff4d5e; --q2: #ff9a3c; --t: var(--q); --tint: #3d0c14; cursor: default; }
 .bc-b[data-kind="quest_offer"] .bc-edge.bot, .bc-b[data-kind="quest_offer"] .rew { display: none; }
-/* The offer carries more lines: a smaller name and less padding keep it under the 320px cap at every tier. */
+/* The offer carries more lines: a smaller name and less padding keep it compact at every tier. */
 .bc-b[data-kind="quest_offer"][data-tier] { --nm: 42px; --pad: 22px; }
-.bc-b[data-kind="quest_offer"] .desc { -webkit-line-clamp: 3; }
 .bc-b[data-kind="quest_offer"] .goal { display: block; margin-top: 10px; font: 400 15px/1.4 "Alegreya Sans", system-ui, sans-serif; color: #ffd9d2; }
 .bc-b[data-kind="quest_offer"] .goal b { color: var(--q2); font-weight: 700; }
 .bc-b[data-kind="quest_offer"] .acts { display: flex; gap: 8px; justify-content: center; margin-top: 10px; }
