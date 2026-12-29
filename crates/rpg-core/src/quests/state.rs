@@ -117,6 +117,10 @@ pub struct Binding {
     /// already open from it calls the quest off. Missing on quests accepted before 0.21.2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unless_open: Option<BranchHead>,
+    /// The trigger's time: steps count from here, so work done while the offer was up isn't
+    /// lost. Quests accepted before 0.22 have none and count from accepting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<DateTime<Utc>>,
 }
 
 /// The repo an event belongs to for `same`: its GitHub repo when it knows it (so clones and
@@ -363,23 +367,37 @@ pub fn offer_for(
         max_passes: cfg.quests.max_passes,
         has_github_step: def.has_github_step(),
         trigger: ev.clone(),
-        binding: Binding { unless_open: head.filter(|_| def.unless_open_pr), ..bind(def.same, ev) },
+        binding: Binding { unless_open: head.filter(|_| def.unless_open_pr), since: Some(ev.ts), ..bind(def.same, ev) },
         steps: def.steps.clone(),
     }))
 }
 
-/// Whether `offer` should no longer be made: the one PR it needs merged has already merged, or
-/// the branch it wants without an open PR has one, as the latest poll saw it.
-pub fn is_moot(store: &Store, offer: &Offer) -> Result<bool> {
-    if let Some(head) = &offer.binding.unless_open {
+/// Whether the latest poll saw an open PR on the branch `offer` wants without one.
+pub fn branch_has_open_pr(store: &Store, offer: &Offer) -> Result<bool> {
+    offer.binding.unless_open.as_ref().map_or(Ok(false), |h| has_open_pr(store, h))
+}
+
+/// Whether `offer`, already shown, can't be won if accepted now. A PR opened or merged since the
+/// trigger counts toward its step, so only one that can't fill the step makes the offer moot.
+pub fn is_moot(store: &Store, offer: &Offer, now: DateTime<Utc>, tz: FixedOffset) -> Result<bool> {
+    if let Some(head) = offer.binding.unless_open.as_ref() {
         if has_open_pr(store, head)? {
-            return Ok(true);
+            let opened = store.events_with_field(&[EventKind::PrOpened], "head_branch", &head.branch)?;
+            let last = opened.iter().rfind(|e| github::pr_head(e).is_some_and(|h| h.is(&head.repo, &head.branch)));
+            if last.is_some_and(|e| e.ts < offer.trigger.ts) {
+                return Ok(true);
+            }
         }
     }
-    match &offer.binding.pr_url {
-        Some(url) if needs_merge(&offer.steps) => has_merged(store, url),
-        _ => Ok(false),
-    }
+    let mut track = Track {
+        steps: snap_steps(&snapshot(&offer.steps)),
+        progress: vec![0; offer.steps.len()],
+        binding: offer.binding.clone(),
+        trigger_id: offer.trigger.id.clone(),
+        accepted_at: now,
+        deadline: now + Duration::minutes(offer.minutes as i64),
+    };
+    Ok(matches!(track.replay(store, tz)?, (Credit::Settled, _)))
 }
 
 /// Take back an offer that was never shown, so it uses up no cooldown. Both had passed when it
@@ -393,26 +411,38 @@ fn needs_merge(steps: &[QuestStep]) -> bool {
     steps.iter().any(|s| s.kind == EventKind::PrMerged)
 }
 
-/// Start `offer`'s quest now: passes reset to 0 and the deadline is `minutes` from `now`.
-pub fn accept(store: &Store, offer: &Offer, now: DateTime<Utc>) -> Result<QuestView> {
-    in_tx(store, || {
-        set_meta_u32(store, QUEST_PASSES, 0)?;
-        let id = store.insert_quest(&NewQuest {
-            quest_id: offer.quest_id.clone(),
-            name: offer.name.clone(),
-            tier: offer.tier.as_str().to_string(),
-            trigger_event_id: offer.trigger.id.clone(),
-            binding: serde_json::to_value(&offer.binding)?,
-            steps: snapshot(&offer.steps),
-            accepted_at: now,
-            deadline: now + Duration::minutes(offer.minutes as i64),
-            chain_at_start: chain(store)?.n,
-            multiplier: offer.multiplier,
-            xp: offer.xp,
-        })?;
-        let row = store.active_quest()?.filter(|r| r.id == id).ok_or_else(|| anyhow::anyhow!("quest {id} not stored"))?;
-        Ok(view(&row, QuestStatus::Active))
-    })
+/// Start `offer`'s quest now: passes reset to 0 and the deadline is `minutes` from `now`. What
+/// was done since the trigger is credited at once, which may complete the quest (the
+/// `quest_completed` event is returned, its exp and unlocks are in `out`) or call it off. The
+/// caller holds the transaction.
+pub(crate) fn accept(
+    store: &Store,
+    rules: &Rules,
+    cfg: &Config,
+    offer: &Offer,
+    now: DateTime<Utc>,
+    tz: FixedOffset,
+    out: &mut Outcome,
+) -> Result<(QuestView, Option<Event>)> {
+    set_meta_u32(store, QUEST_PASSES, 0)?;
+    let id = store.insert_quest(&NewQuest {
+        quest_id: offer.quest_id.clone(),
+        name: offer.name.clone(),
+        tier: offer.tier.as_str().to_string(),
+        trigger_event_id: offer.trigger.id.clone(),
+        binding: serde_json::to_value(&offer.binding)?,
+        steps: snapshot(&offer.steps),
+        accepted_at: now,
+        deadline: now + Duration::minutes(offer.minutes as i64),
+        chain_at_start: chain(store)?.n,
+        multiplier: offer.multiplier,
+        xp: offer.xp,
+    })?;
+    let mut row = store.active_quest()?.filter(|r| r.id == id).ok_or_else(|| anyhow::anyhow!("quest {id} not stored"))?;
+    let mut track = Track::of(&row);
+    let (credit, last) = track.replay(store, tz)?;
+    row.progress = track.progress;
+    settle(store, rules, cfg, &row, credit, last.unwrap_or(now), tz, out)
 }
 
 /// An offer passed or ignored. Returns whether that broke the chain (`max_passes` in a row).
@@ -462,27 +492,100 @@ pub fn active_view(store: &Store) -> Result<Option<QuestView>> {
     Ok(store.active_quest()?.map(|r| view(&r, QuestStatus::Active)))
 }
 
-/// Whether `ev` shows that the quest should never have been offered (GitHub events arrive
-/// late): before it was accepted, its own PR had merged, or its branch already had an open PR.
-/// Only while the step that PR would have filled is still open.
-fn settled_before_accepting(row: &QuestRow, ev: &Event) -> bool {
-    if ev.ts >= row.accepted_at {
-        return false;
-    }
-    let binding: Binding = serde_json::from_value(row.binding.clone()).unwrap_or_default();
-    let settled = match ev.kind {
-        EventKind::PrMerged => binding.pr_url.is_some() && binding.matches(ev),
-        EventKind::PrOpened => {
-            let from_branch = binding.unless_open.zip(github::pr_head(ev)).is_some_and(|(want, pr)| pr.is(&want.repo, &want.branch));
-            from_branch && open_at(ev, row.accepted_at)
+/// How a quest's steps stand, and what may still count toward them.
+struct Track {
+    steps: Vec<SnapStep>,
+    progress: Vec<u32>,
+    binding: Binding,
+    trigger_id: String,
+    accepted_at: DateTime<Utc>,
+    deadline: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Credit {
+    /// The event has nothing to do with the quest's current step.
+    None,
+    Advanced,
+    /// It filled the last step.
+    Completed,
+    /// It shows the quest can't be won: see [`Track::settled_early`].
+    Settled,
+}
+
+impl Track {
+    fn of(row: &QuestRow) -> Track {
+        let steps = snap_steps(&row.steps);
+        let mut progress = row.progress.clone();
+        progress.resize(steps.len(), 0);
+        Track {
+            steps,
+            progress,
+            binding: serde_json::from_value(row.binding.clone()).unwrap_or_default(),
+            trigger_id: row.trigger_event_id.clone(),
+            accepted_at: row.accepted_at,
+            deadline: row.deadline,
         }
-        _ => false,
-    };
-    settled
-        && snap_steps(&row.steps)
-            .iter()
-            .enumerate()
-            .any(|(i, s)| s.kind == Some(ev.kind) && row.progress.get(i).copied().unwrap_or(0) < s.need)
+    }
+
+    fn since(&self) -> DateTime<Utc> {
+        self.binding.since.unwrap_or(self.accepted_at)
+    }
+
+    /// Credit `ev` to the current step, if it counts.
+    fn take(&mut self, ev: &Event, tz: FixedOffset) -> Credit {
+        if ev.id == self.trigger_id {
+            return Credit::None;
+        }
+        let current = (0..self.steps.len()).find(|&i| self.progress[i] < self.steps[i].need);
+        if let Some(i) = current.filter(|&i| self.steps[i].matches(ev, tz)) {
+            if (self.since()..=self.deadline).contains(&ev.ts) && self.binding.matches(ev) {
+                self.progress[i] += 1;
+                let done = self.progress.iter().zip(&self.steps).all(|(have, s)| *have >= s.need);
+                return if done { Credit::Completed } else { Credit::Advanced };
+            }
+        }
+        if self.settled_early(ev) {
+            Credit::Settled
+        } else {
+            Credit::None
+        }
+    }
+
+    /// Take the stored events since the trigger, up to the one that completes or settles the
+    /// quest. Returns what they amount to and the time of the last one that counted.
+    fn replay(&mut self, store: &Store, tz: FixedOffset) -> Result<(Credit, Option<DateTime<Utc>>)> {
+        let kinds: Vec<EventKind> = self.steps.iter().filter_map(|s| s.kind).collect();
+        let (mut credit, mut last) = (Credit::None, None);
+        for ev in store.events_of(&kinds, Some(self.since()))?.iter().filter(|e| !e.backfill) {
+            match self.take(ev, tz) {
+                Credit::None => continue,
+                c => (credit, last) = (c, Some(ev.ts)),
+            }
+            if credit != Credit::Advanced {
+                break;
+            }
+        }
+        Ok((credit, last))
+    }
+
+    /// Whether `ev`, which didn't count, shows that the quest can't be won (GitHub events arrive
+    /// late): before it was accepted, its own PR had merged, or its branch already had an open
+    /// PR. Only while the step that PR would have filled is still open.
+    fn settled_early(&self, ev: &Event) -> bool {
+        if ev.ts >= self.accepted_at {
+            return false;
+        }
+        let settled = match ev.kind {
+            EventKind::PrMerged => self.binding.pr_url.is_some() && self.binding.matches(ev),
+            EventKind::PrOpened => {
+                let from_branch = self.binding.unless_open.as_ref().zip(github::pr_head(ev)).is_some_and(|(want, pr)| pr.is(&want.repo, &want.branch));
+                from_branch && open_at(ev, self.accepted_at)
+            }
+            _ => false,
+        };
+        settled && self.steps.iter().zip(&self.progress).any(|(s, have)| s.kind == Some(ev.kind) && *have < s.need)
+    }
 }
 
 /// Whether the PR in `ev` (`pr_opened`, from before `t`) was still open at `t`. GitHub's closing
@@ -496,32 +599,40 @@ fn open_at(ev: &Event, t: DateTime<Utc>) -> bool {
 /// complete the quest when that fills the last one. Runs inside `process`'s transaction.
 pub(crate) fn advance(store: &Store, rules: &Rules, cfg: &Config, ev: &Event, tz: FixedOffset, out: &mut Outcome) -> Result<()> {
     let Some(mut row) = store.active_quest()? else { return Ok(()) };
-    if settled_before_accepting(&row, ev) {
-        store.resolve_quest(row.id, "cancelled", None, row.accepted_at)?;
-        out.quest = Some(view(&row, QuestStatus::Voided));
-        return Ok(());
+    let mut track = Track::of(&row);
+    let credit = track.take(ev, tz);
+    if credit != Credit::None {
+        row.progress = track.progress;
+        out.quest = Some(settle(store, rules, cfg, &row, credit, ev.ts, tz, out)?.0);
     }
-    if ev.ts < row.accepted_at || ev.ts > row.deadline || ev.id == row.trigger_event_id {
-        return Ok(());
-    }
-    let steps = snap_steps(&row.steps);
-    if steps.is_empty() {
-        return Ok(());
-    }
-    row.progress.resize(steps.len(), 0);
-    let Some(i) = (0..steps.len()).find(|&i| row.progress[i] < steps[i].need) else { return Ok(()) };
-    let binding: Binding = serde_json::from_value(row.binding.clone()).unwrap_or_default();
-    if !steps[i].matches(ev, tz) || !binding.matches(ev) {
-        return Ok(());
-    }
-    row.progress[i] += 1;
-    store.set_quest_progress(row.id, &row.progress)?;
-    if row.progress.iter().zip(&steps).any(|(have, s)| *have < s.need) {
-        out.quest = Some(view(&row, QuestStatus::Active));
-        return Ok(());
-    }
+    Ok(())
+}
 
-    // Completed: pay the reward and raise the chain, then let rules see the quest_completed event.
+/// Store what `credit` did to `row` (its `progress` already updated): the new progress, a
+/// quest called off, or a completed one, which pays the reward, raises the chain and lets rules
+/// see its `quest_completed` event (returned). `at` is when the last step was done; work from
+/// before accepting completes the quest when it is accepted.
+#[allow(clippy::too_many_arguments)]
+fn settle(
+    store: &Store,
+    rules: &Rules,
+    cfg: &Config,
+    row: &QuestRow,
+    credit: Credit,
+    at: DateTime<Utc>,
+    tz: FixedOffset,
+    out: &mut Outcome,
+) -> Result<(QuestView, Option<Event>)> {
+    if credit == Credit::Settled {
+        store.resolve_quest(row.id, "cancelled", None, row.accepted_at)?;
+        return Ok((view(row, QuestStatus::Voided), None));
+    }
+    if credit != Credit::None {
+        store.set_quest_progress(row.id, &row.progress)?;
+    }
+    if credit != Credit::Completed {
+        return Ok((view(row, QuestStatus::Active), None));
+    }
     let ch = chain(store)?;
     let n = ch.n + 1;
     set_meta_u32(store, QUEST_CHAIN, n)?;
@@ -529,18 +640,17 @@ pub(crate) fn advance(store: &Store, rules: &Rules, cfg: &Config, ev: &Event, tz
     let xp = reward(row.xp, row.multiplier);
     let data = json!({ "quest_id": row.quest_id, "tier": row.tier, "chain": n, "multiplier": row.multiplier, "xp": xp });
     let mut qev = Event::new(EventKind::QuestCompleted, Source::Quest, None, data);
-    qev.ts = ev.ts;
+    qev.ts = at.max(row.accepted_at);
     store.insert_event(&qev)?;
     let broken = records::update(store, &qev, tz)?;
-    store.resolve_quest(row.id, "completed", Some(&qev.id), ev.ts)?;
+    store.resolve_quest(row.id, "completed", Some(&qev.id), qev.ts)?;
     if xp > 0 {
         let label = format!("Quest: {}", row.name);
         store.add_xp(&qev.id, xp, &label, None, qev.ts)?;
         out.xp_gains.push(XpGain { amount: xp, label, achievement: None });
     }
     apply_rules(store, rules, cfg, &qev, &[], tz, &broken, out)?;
-    out.quest = Some(view(&row, QuestStatus::Completed));
-    Ok(())
+    Ok((view(row, QuestStatus::Completed), Some(qev)))
 }
 
 /// Fail `row` (the active quest, past its deadline): reset the chain, record `quest_failed` at the
@@ -561,7 +671,7 @@ pub(crate) fn fail(store: &Store, rules: &Rules, cfg: &Config, row: &QuestRow, t
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{expire_quest, process};
+    use crate::engine::{accept_quest, expire_quest, process};
     use crate::event::{EventKind, Source};
     use crate::quests::parse_quest;
     use crate::rules::parse_rule;
@@ -624,7 +734,11 @@ mod tests {
         let offer = offer_for(store, std::slice::from_ref(def), &Config::default(), trigger, t0(), tz(), &mut zero())
             .unwrap()
             .expect("offer");
-        accept(store, &offer, t0()).unwrap()
+        take_on(store, &offer, t0())
+    }
+
+    fn take_on(store: &Store, offer: &Offer, now: DateTime<Utc>) -> QuestView {
+        accept_quest(store, &Rules::default(), &Config::default(), offer, now, tz()).unwrap().0
     }
 
     fn progress(store: &Store) -> Vec<u32> {
@@ -711,7 +825,7 @@ mod tests {
         let quests = [easy(1.0)];
         let e = ev(EventKind::Commit, "r", mins(0), json!({}));
         let o = offer_for(&store, &quests, &cfg, &e, t0(), tz(), &mut zero()).unwrap().unwrap();
-        accept(&store, &o, t0()).unwrap();
+        take_on(&store, &o, t0());
         assert!(offer_for(&store, &quests, &cfg, &e, t0(), tz(), &mut zero()).unwrap().is_none());
         cancel(&store, t0()).unwrap();
         assert!(offer_for(&store, &quests, &cfg, &e, t0(), tz(), &mut zero()).unwrap().is_some());
@@ -909,17 +1023,82 @@ enabled = false
     }
 
     #[test]
-    fn events_before_accept_or_after_deadline_dont_count() {
+    fn events_before_the_trigger_or_after_the_deadline_dont_count() {
         let store = Store::open_in_memory().unwrap();
         let rules = Rules::default();
         let trigger = ev(EventKind::Commit, "r", mins(-1), json!({}));
         start(&store, &q(HOT_STREAK), &trigger);
         assert!(run(&store, &rules, &trigger).quest.is_none(), "the trigger itself");
-        let early = ev(EventKind::Commit, "r", t0() - Duration::seconds(1), json!({}));
-        assert!(run(&store, &rules, &early).quest.is_none(), "before accept");
+        let early = ev(EventKind::Commit, "r", mins(-1) - Duration::seconds(1), json!({}));
+        assert!(run(&store, &rules, &early).quest.is_none(), "before the trigger");
         assert!(run(&store, &rules, &ev(EventKind::Commit, "r", mins(31), json!({}))).quest.is_none(), "after deadline");
         assert_eq!(progress(&store), vec![0]);
         assert!(run(&store, &rules, &ev(EventKind::Commit, "r", mins(30), json!({}))).quest.is_some(), "at the deadline");
+    }
+
+    fn offer_ship_it(store: &Store) -> Offer {
+        let trigger = ev(EventKind::Commit, "C:/w", mins(-3), json!({"github_repo": "octo/widget", "branch": "feat/x"}));
+        run(store, &Rules::default(), &trigger);
+        offer_for(store, &[q(SHIP_IT)], &Config::default(), &trigger, mins(-2), tz(), &mut zero()).unwrap().expect("offer")
+    }
+
+    fn push_at(ts: DateTime<Utc>) -> Event {
+        ev(EventKind::Push, "C:/w", ts, json!({"github_repo": "octo/widget", "branch": "feat/x"}))
+    }
+
+    #[test]
+    fn work_done_while_the_offer_was_up_counts() {
+        // Pushed before accepting; the PR comes after.
+        let store = Store::open_in_memory().unwrap();
+        let rules = Rules::default();
+        let offer = offer_ship_it(&store);
+        run(&store, &rules, &push_at(mins(-1)));
+        let v = take_on(&store, &offer, t0());
+        assert_eq!((v.status, v.deadline), (QuestStatus::Active, mins(15)), "the clock starts at accepting");
+        assert_eq!(progress(&store), vec![1, 0]);
+        let o = run(&store, &rules, &opened_from("feat/x", mins(1), "OPEN", None));
+        assert_eq!(o.quest.unwrap().status, QuestStatus::Completed);
+
+        // Both came before accepting, but the poll finds the PR only after.
+        let store = Store::open_in_memory().unwrap();
+        let offer = offer_ship_it(&store);
+        run(&store, &rules, &push_at(mins(-2)));
+        take_on(&store, &offer, t0());
+        let o = run(&store, &rules, &opened_from("feat/x", mins(-1), "OPEN", None));
+        assert_eq!(o.quest.unwrap().status, QuestStatus::Completed);
+        let done = &store.events_of(&[EventKind::QuestCompleted], None).unwrap()[0];
+        assert_eq!(done.ts, t0(), "never completed before it was accepted");
+    }
+
+    #[test]
+    fn accepting_a_quest_already_done_completes_it_once() {
+        let store = Store::open_in_memory().unwrap();
+        store.meta_set(QUEST_CHAIN, "1").unwrap();
+        let offer = offer_ship_it(&store);
+        let rules = Rules::default();
+        run(&store, &rules, &push_at(mins(-2)));
+        let pr = opened_from("feat/x", mins(-1), "OPEN", None);
+        run(&store, &rules, &pr);
+        let before = store.total_xp().unwrap();
+        let (v, done) = accept_quest(&store, &rules, &Config::default(), &offer, t0(), tz()).unwrap();
+        let (qev, out) = done.expect("completed");
+        assert_eq!((v.status, qev.kind, qev.ts), (QuestStatus::Completed, EventKind::QuestCompleted, t0()));
+        assert_eq!((out.xp_gains.len(), out.total_xp, store.total_xp().unwrap()), (1, before + 750, before + 750));
+        assert_eq!(chain(&store).unwrap().n, 2);
+        assert!(store.active_quest().unwrap().is_none());
+        assert!(run(&store, &rules, &pr).quest.is_none());
+        assert_eq!(store.events_of(&[EventKind::QuestCompleted], None).unwrap().len(), 1);
+    }
+
+    /// A quest accepted by an older build stores no `since`: it counts from accepting, as then.
+    #[test]
+    fn quests_from_older_builds_count_from_accepting() {
+        let store = Store::open_in_memory().unwrap();
+        let mut offer = offer_ship_it(&store);
+        offer.binding.since = None;
+        take_on(&store, &offer, t0());
+        assert!(run(&store, &Rules::default(), &push_at(mins(-1))).quest.is_none());
+        assert!(run(&store, &Rules::default(), &push_at(mins(1))).quest.is_some());
     }
 
     #[test]
@@ -985,7 +1164,7 @@ enabled = false
         );
         assert_eq!(
             row.binding,
-            json!({ "repo": "r", "branch": null, "pr_url": null, "target": { "scope": "repo", "name": "r", "title": null } })
+            json!({ "repo": "r", "branch": null, "pr_url": null, "target": { "scope": "repo", "name": "r", "title": null }, "since": "2026-01-05T09:59:00Z" })
         );
         let rules = Rules::default();
         let mixed = ev(EventKind::Commit, "r", mins(1), json!({"lines_added": 60, "lines_removed": 40}));
@@ -1057,13 +1236,22 @@ enabled = false
     }
 
     #[test]
-    fn a_merge_from_before_accepting_voids_the_quest() {
+    fn a_merge_from_before_accepting_counts() {
         let store = Store::open_in_memory().unwrap();
-        store.meta_set(QUEST_CHAIN, "2").unwrap();
         start(&store, &q(LAND), &pr(EventKind::PrOpened, 3, mins(-10)));
         // Another PR's old merge says nothing about this one.
         assert!(run(&store, &Rules::default(), &pr(EventKind::PrMerged, 2, mins(-5))).quest.is_none());
-        // The poll after accepting finds that #3 merged first.
+        let v = run(&store, &Rules::default(), &pr(EventKind::PrMerged, 3, mins(-4))).quest.expect("completed");
+        assert_eq!(v.status, QuestStatus::Completed);
+    }
+
+    #[test]
+    fn a_merge_from_before_accepting_that_cant_count_voids_the_quest() {
+        let picky = q(&LAND.replace("{ kind = \"pr_merged\"", "{ kind = \"pr_merged\", filter = { files_any = [\"tests/*\"] }"));
+        let store = Store::open_in_memory().unwrap();
+        store.meta_set(QUEST_CHAIN, "2").unwrap();
+        start(&store, &picky, &pr(EventKind::PrOpened, 3, mins(-10)));
+        // #3 merged without tests before the quest was accepted; the poll finds out after.
         let v = run(&store, &Rules::default(), &pr(EventKind::PrMerged, 3, mins(-4))).quest.expect("voided");
         assert_eq!(v.status, QuestStatus::Voided);
         assert!(store.active_quest().unwrap().is_none());
@@ -1073,16 +1261,25 @@ enabled = false
     }
 
     #[test]
-    fn a_merged_pr_is_not_offered_and_makes_an_offer_moot() {
+    fn a_merged_pr_is_not_offered_but_a_waiting_offer_stays_winnable() {
         let store = Store::open_in_memory().unwrap();
         let opened = pr(EventKind::PrOpened, 3, mins(-2));
         run(&store, &Rules::default(), &opened);
         let offer = |store: &Store| offer_for(store, &[q(LAND)], &no_gap(), &opened, t0(), tz(), &mut zero()).unwrap();
         let o = offer(&store).expect("still open");
-        run(&store, &Rules::default(), &pr(EventKind::PrMerged, 2, mins(-1)));
-        assert!(!is_moot(&store, &o).unwrap(), "another PR merged");
         run(&store, &Rules::default(), &pr(EventKind::PrMerged, 3, mins(-1)));
-        assert!(is_moot(&store, &o).unwrap());
+        assert!(!is_moot(&store, &o, t0(), tz()).unwrap(), "the merge counts");
+        assert_eq!(take_on(&store, &o, t0()).status, QuestStatus::Completed);
+
+        // A merge that can't fill the step does make it moot.
+        let picky = q(&LAND.replace("{ kind = \"pr_merged\"", "{ kind = \"pr_merged\", filter = { files_any = [\"tests/*\"] }"));
+        let store = Store::open_in_memory().unwrap();
+        run(&store, &Rules::default(), &opened);
+        let o = offer_for(&store, &[picky], &no_gap(), &opened, t0(), tz(), &mut zero()).unwrap().expect("still open");
+        run(&store, &Rules::default(), &pr(EventKind::PrMerged, 2, mins(-1)));
+        assert!(!is_moot(&store, &o, t0(), tz()).unwrap(), "another PR merged");
+        run(&store, &Rules::default(), &pr(EventKind::PrMerged, 3, mins(-1)));
+        assert!(is_moot(&store, &o, t0(), tz()).unwrap());
 
         // Opened and merged between two polls: both are stored before anything is offered.
         let store = Store::open_in_memory().unwrap();
@@ -1128,9 +1325,15 @@ enabled = false
         let o = offer(&store).expect("no poll yet");
         let polled = |branch: &str| store.meta_set(github::OPEN_PRS_KEY, &json!([{"repo": "octo/widget", "branch": branch}]).to_string()).unwrap();
         polled("feat/y");
-        assert!(!is_moot(&store, &o).unwrap());
+        let moot = || is_moot(&store, &o, mins(3), tz()).unwrap();
+        assert!(!branch_has_open_pr(&store, &o).unwrap() && !moot());
         polled("feat/x");
-        assert!(is_moot(&store, &o).unwrap());
+        assert!(branch_has_open_pr(&store, &o).unwrap());
+        run(&store, &Rules::default(), &opened_from("feat/x", mins(-1), "OPEN", None));
+        assert!(moot(), "opened before the trigger");
+        run(&store, &Rules::default(), &push_at(mins(1)));
+        run(&store, &Rules::default(), &opened_from("feat/x", mins(2), "OPEN", None));
+        assert!(!moot(), "opened since the trigger: it counts");
         polled("feat/y");
         assert!(offer(&store).is_none(), "cooling down");
         retract(&store, &o).unwrap();
@@ -1181,7 +1384,7 @@ enabled = false
         let offer = offer_for(&store, &[q(HOT_STREAK)], &Config::default(), &trigger, t0(), tz(), &mut zero()).unwrap().unwrap();
         let mut unlocked = vec![];
         for i in 0..3 {
-            accept(&store, &offer, mins(i * 120)).unwrap();
+            take_on(&store, &offer, mins(i * 120));
             let (_, out, _) = expire_quest(&store, &rules, &Config::default(), mins(i * 120 + 31), tz()).unwrap().unwrap();
             unlocked.push(out.unlocks.iter().map(|u| u.rule_id.clone()).collect::<Vec<_>>());
         }
