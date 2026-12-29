@@ -84,6 +84,25 @@ pub struct Target {
     pub title: Option<String>,
 }
 
+/// A GitHub repo and branch that must not already have an open PR (`unless_open_pr`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchHead {
+    pub repo: String,
+    pub branch: String,
+}
+
+/// The trigger's GitHub repo and branch, when it knows both.
+fn branch_head(ev: &Event) -> Option<BranchHead> {
+    let repo = data_str(ev, "github_repo").filter(|g| !g.is_empty())?;
+    Some(BranchHead { repo, branch: data_str(ev, "branch")? })
+}
+
+/// Whether the latest poll saw an open PR from `head`. No poll yet means no.
+fn has_open_pr(store: &Store, head: &BranchHead) -> Result<bool> {
+    let open = github::parse_open_heads(store.meta_get(github::OPEN_PRS_KEY)?.as_deref());
+    Ok(open.iter().any(|h| h.is(&head.repo, &head.branch)))
+}
+
 /// What later events must share with the trigger (`same` in the quest file). An unset field
 /// is no constraint.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +113,10 @@ pub struct Binding {
     /// For display only; never matched on. Missing on quests accepted before 0.21.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<Target>,
+    /// The trigger's branch, if the quest has `unless_open_pr`. Never matched on: a PR that was
+    /// already open from it calls the quest off. Missing on quests accepted before 0.21.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unless_open: Option<BranchHead>,
 }
 
 /// The repo an event belongs to for `same`: its GitHub repo when it knows it (so clones and
@@ -227,7 +250,8 @@ pub enum QuestStatus {
     Completed,
     Failed,
     Cancelled,
-    /// Called off: its PR had already merged when it was accepted, so it could never be won.
+    /// Called off: when it was accepted, its PR had already merged, or the branch it wanted a
+    /// PR from already had one open.
     /// Stored as `cancelled`.
     Voided,
 }
@@ -286,17 +310,9 @@ pub fn offer_for(
         !q.has_github_step() || (cfg.github.enabled && (!matches!(q.same, Some(Same::Repo | Same::Branch)) || knows_github_repo))
     };
     // `unless_open_pr`: the trigger's GitHub repo and branch already have an open PR, as the
-    // latest poll saw it. A trigger without both, or no poll yet, blocks nothing.
-    let mut open_heads = None;
-    let mut has_open_pr = || -> Result<bool> {
-        let (Some(repo), Some(branch)) = (ev.data["github_repo"].as_str().filter(|g| !g.is_empty()), ev.data["branch"].as_str()) else {
-            return Ok(false);
-        };
-        if open_heads.is_none() {
-            open_heads = Some(github::parse_open_heads(store.meta_get(github::OPEN_PRS_KEY)?.as_deref()));
-        }
-        Ok(open_heads.iter().flatten().any(|h| h.is(repo, branch)))
-    };
+    // latest poll saw it. A trigger without both blocks nothing.
+    let head = branch_head(ev);
+    let branch_has_pr = head.as_ref().map_or(Ok(false), |h| has_open_pr(store, h))?;
     // Every candidate rolls its own `chance`, so file order doesn't matter; when several hit,
     // one more roll picks among them.
     let mut hits = Vec::new();
@@ -306,7 +322,7 @@ pub fn offer_for(
                 continue;
             }
         }
-        if def.unless_open_pr && has_open_pr()? {
+        if def.unless_open_pr && branch_has_pr {
             continue;
         }
         // The trigger's PR may have been opened and merged between two polls.
@@ -347,17 +363,30 @@ pub fn offer_for(
         max_passes: cfg.quests.max_passes,
         has_github_step: def.has_github_step(),
         trigger: ev.clone(),
-        binding: bind(def.same, ev),
+        binding: Binding { unless_open: head.filter(|_| def.unless_open_pr), ..bind(def.same, ev) },
         steps: def.steps.clone(),
     }))
 }
 
-/// Whether `offer` can no longer be won: the one PR it needs merged has already merged.
+/// Whether `offer` should no longer be made: the one PR it needs merged has already merged, or
+/// the branch it wants without an open PR has one, as the latest poll saw it.
 pub fn is_moot(store: &Store, offer: &Offer) -> Result<bool> {
+    if let Some(head) = &offer.binding.unless_open {
+        if has_open_pr(store, head)? {
+            return Ok(true);
+        }
+    }
     match &offer.binding.pr_url {
         Some(url) if needs_merge(&offer.steps) => has_merged(store, url),
         _ => Ok(false),
     }
+}
+
+/// Take back an offer that was never shown, so it uses up no cooldown. Both had passed when it
+/// was raised, so clearing them restores that.
+pub fn retract(store: &Store, offer: &Offer) -> Result<()> {
+    store.meta_set(QUEST_LAST_OFFER, "")?;
+    store.meta_set(&last_offer_key(&offer.quest_id), "")
 }
 
 fn needs_merge(steps: &[QuestStep]) -> bool {
@@ -433,26 +462,41 @@ pub fn active_view(store: &Store) -> Result<Option<QuestView>> {
     Ok(store.active_quest()?.map(|r| view(&r, QuestStatus::Active)))
 }
 
-/// Whether `ev` shows that the quest's own PR merged before the quest was accepted (GitHub
-/// events arrive late), leaving a merge step that nothing can fill.
-fn merged_before_accepting(row: &QuestRow, ev: &Event) -> bool {
-    if ev.kind != EventKind::PrMerged || ev.ts >= row.accepted_at {
+/// Whether `ev` shows that the quest should never have been offered (GitHub events arrive
+/// late): before it was accepted, its own PR had merged, or its branch already had an open PR.
+/// Only while the step that PR would have filled is still open.
+fn settled_before_accepting(row: &QuestRow, ev: &Event) -> bool {
+    if ev.ts >= row.accepted_at {
         return false;
     }
     let binding: Binding = serde_json::from_value(row.binding.clone()).unwrap_or_default();
-    binding.pr_url.is_some()
-        && binding.matches(ev)
+    let settled = match ev.kind {
+        EventKind::PrMerged => binding.pr_url.is_some() && binding.matches(ev),
+        EventKind::PrOpened => {
+            let from_branch = binding.unless_open.zip(github::pr_head(ev)).is_some_and(|(want, pr)| pr.is(&want.repo, &want.branch));
+            from_branch && open_at(ev, row.accepted_at)
+        }
+        _ => false,
+    };
+    settled
         && snap_steps(&row.steps)
             .iter()
             .enumerate()
-            .any(|(i, s)| s.kind == Some(EventKind::PrMerged) && row.progress.get(i).copied().unwrap_or(0) < s.need)
+            .any(|(i, s)| s.kind == Some(ev.kind) && row.progress.get(i).copied().unwrap_or(0) < s.need)
+}
+
+/// Whether the PR in `ev` (`pr_opened`, from before `t`) was still open at `t`. GitHub's closing
+/// time isn't fetched, so a PR closed without merging counts as closed all along.
+fn open_at(ev: &Event, t: DateTime<Utc>) -> bool {
+    let merged = ev.data["merged_at"].as_str().and_then(|m| DateTime::parse_from_rfc3339(m).ok());
+    ev.data["state"] != "CLOSED" && merged.is_none_or(|m| m >= t)
 }
 
 /// Credit `ev` (a live, newly stored, non-quest event) to the active quest's current step, and
 /// complete the quest when that fills the last one. Runs inside `process`'s transaction.
 pub(crate) fn advance(store: &Store, rules: &Rules, cfg: &Config, ev: &Event, tz: FixedOffset, out: &mut Outcome) -> Result<()> {
     let Some(mut row) = store.active_quest()? else { return Ok(()) };
-    if merged_before_accepting(&row, ev) {
+    if settled_before_accepting(&row, ev) {
         store.resolve_quest(row.id, "cancelled", None, row.accepted_at)?;
         out.quest = Some(view(&row, QuestStatus::Voided));
         return Ok(());
@@ -1046,6 +1090,51 @@ enabled = false
         run(&store, &Rules::default(), &pr(EventKind::PrMerged, 3, mins(-1)));
         assert!(offer(&store).is_none());
         assert!(store.meta_get(QUEST_LAST_OFFER).unwrap().is_none(), "no cooldown used up");
+    }
+
+    /// A PR from `head` in octo/widget, as the poll reports it.
+    fn opened_from(head: &str, ts: DateTime<Utc>, state: &str, merged_at: Option<DateTime<Utc>>) -> Event {
+        let data = json!({"url": "https://github.com/octo/widget/pull/17", "head_branch": head, "head_repo": "octo/widget",
+            "state": state, "merged_at": merged_at.map(|t| t.to_rfc3339())});
+        ev(EventKind::PrOpened, "octo/widget", ts, data)
+    }
+
+    /// The PR was opened just before the commit that raised the offer, too recently for the
+    /// last poll to know. The poll after accepting finds it.
+    #[test]
+    fn a_pr_already_open_when_accepting_voids_ship_it() {
+        let after_accepting = |e: Event| {
+            let store = Store::open_in_memory().unwrap();
+            store.meta_set(QUEST_CHAIN, "2").unwrap();
+            start(&store, &q(SHIP_IT), &commit_on("feat/x"));
+            let status = run(&store, &Rules::default(), &e).quest.map(|v| v.status);
+            assert_eq!(chain(&store).unwrap().n, 2, "the chain is kept");
+            assert_eq!(store.active_quest().unwrap().is_none(), status.is_some());
+            status
+        };
+        assert_eq!(after_accepting(opened_from("feat/x", mins(-1), "OPEN", None)), Some(QuestStatus::Voided));
+        assert_eq!(after_accepting(opened_from("feat/x", mins(-1), "MERGED", Some(mins(1)))), Some(QuestStatus::Voided), "merged after accepting");
+        // These leave the branch free for a new PR, or say nothing about it.
+        assert_eq!(after_accepting(opened_from("feat/y", mins(-1), "OPEN", None)), None, "another branch");
+        assert_eq!(after_accepting(opened_from("feat/x", mins(-2), "MERGED", Some(mins(-1)))), None, "merged before accepting");
+        assert_eq!(after_accepting(opened_from("feat/x", mins(-1), "CLOSED", None)), None, "closed");
+        assert_eq!(after_accepting(opened_from("feat/x", mins(1), "OPEN", None)), None, "opened after accepting");
+    }
+
+    #[test]
+    fn a_poll_that_finds_the_branch_has_an_open_pr_makes_ship_it_moot() {
+        let store = Store::open_in_memory().unwrap();
+        let offer = |store: &Store| offer_for(store, &[q(SHIP_IT)], &Config::default(), &commit_on("feat/x"), t0(), tz(), &mut zero()).unwrap();
+        let o = offer(&store).expect("no poll yet");
+        let polled = |branch: &str| store.meta_set(github::OPEN_PRS_KEY, &json!([{"repo": "octo/widget", "branch": branch}]).to_string()).unwrap();
+        polled("feat/y");
+        assert!(!is_moot(&store, &o).unwrap());
+        polled("feat/x");
+        assert!(is_moot(&store, &o).unwrap());
+        polled("feat/y");
+        assert!(offer(&store).is_none(), "cooling down");
+        retract(&store, &o).unwrap();
+        assert!(offer(&store).is_some(), "a retracted offer used up no cooldown");
     }
 
     #[test]

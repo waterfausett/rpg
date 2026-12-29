@@ -281,7 +281,7 @@
       p.el.querySelector(".tm").textContent = "0:00";
     } else if (q.status === "voided") {
       p.el.classList.add("void");
-      p.el.querySelector(".nm").textContent = "PR already merged";
+      p.el.querySelector(".nm").textContent = q.target && q.target.scope === "PR" ? "PR already merged" : "PR already open";
       p.el.querySelector(".tm").textContent = "called off";
     } else {
       bye();
