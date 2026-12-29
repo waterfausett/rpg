@@ -102,6 +102,8 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 - [ ] Let one expire: the pill turns grey with a struck-through `0:00`, shakes, reads "Quest failed · chain lost" and fades.
 - [ ] A quest tied to a PR (`same = "pr"`): the offer's goal line names it (`app #3`), and the pill's card shows its name, title and "Only this PR counts" without cutting off the card.
 - [ ] Accept a `same = "pr"` merge quest whose PR merged since the last poll: within a few seconds the pill turns grey, reads "PR already merged · called off" and fades; no failure is recorded and the chain is kept.
+- [ ] Open a PR, then commit to its branch right away (with Ship It (Speedrun) at `chance = 1.0`): no offer appears, and `rpg.log` says the branch already has an open PR. On a branch with no PR, the offer appears within a few seconds.
+- [ ] Accept Ship It (Speedrun) just after opening a PR the app doesn't know about yet: the pill reads "PR already open · called off"; no failure is recorded and the chain is kept.
 - [ ] With reduced motion: no pop or shake, the hurry state is a steady red glow, and pills fade out.
 
 ### State
