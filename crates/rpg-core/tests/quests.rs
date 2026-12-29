@@ -1,9 +1,9 @@
 //! Each starter quest: a trigger that raises the offer and a sequence that completes it, plus a near miss.
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use rpg_core::config::Config;
-use rpg_core::engine::{expire_quest, process};
+use rpg_core::engine::{accept_quest, expire_quest, process};
 use rpg_core::event::{Event, EventKind, Source};
-use rpg_core::quests::state::{accept, offer_for, QuestStatus, QuestView};
+use rpg_core::quests::state::{offer_for, QuestStatus, QuestView};
 use rpg_core::quests::{load_dir, QuestDef};
 use rpg_core::rules::Rules;
 use rpg_core::store::Store;
@@ -68,7 +68,7 @@ impl Run {
         let e = ev(kind, self.mins(-1), data);
         process(&self.store, &self.rules, &self.cfg, &e, &[], tz()).unwrap();
         let offer = offer_for(&self.store, std::slice::from_ref(def), &self.cfg, &e, self.start, tz(), &mut || 0.0).unwrap()?;
-        Some(accept(&self.store, &offer, self.start).unwrap())
+        Some(accept_quest(&self.store, &self.rules, &self.cfg, &offer, self.start, tz()).unwrap().0)
     }
 
     /// Process events at the given minutes; the quest status after the last one that touched it.

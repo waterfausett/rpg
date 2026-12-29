@@ -193,6 +193,25 @@ fn process_inner(
     Ok(out)
 }
 
+/// Accept `offer` at `now`. If the work done since its trigger already completes the quest, also
+/// returns the `quest_completed` event and its outcome. One transaction.
+pub fn accept_quest(
+    store: &Store,
+    rules: &Rules,
+    cfg: &Config,
+    offer: &quests::state::Offer,
+    now: DateTime<Utc>,
+    tz: FixedOffset,
+) -> Result<(QuestView, Option<(Event, Outcome)>)> {
+    in_tx(store, || {
+        let mut out = Outcome::default();
+        let before = store.total_xp()?;
+        let (view, completed) = quests::state::accept(store, rules, cfg, offer, now, tz, &mut out)?;
+        finish(store, cfg, before, &mut out)?;
+        Ok((view, completed.map(|ev| (ev, out))))
+    })
+}
+
 /// Fail the active quest if its deadline is before `now`: mark it failed, reset the chain and
 /// record a `quest_failed` event (at the deadline) whose rules run like any event's. One transaction.
 pub fn expire_quest(

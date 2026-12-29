@@ -454,16 +454,17 @@ fn run_once(state: &AppState, sink: &dyn OutcomeSink, away: bool, quest: &mut Qu
     withdraw_moot_offer(state, sink, quest);
 }
 
-/// Withdraw the pending offer (not a pass) once a poll shows it is moot: its PR has merged, or
-/// its branch already has an open PR.
+/// Withdraw the pending offer (not a pass) once a poll shows it can't be won: its branch already
+/// had an open PR, or its PR merged in a way that doesn't count.
 fn withdraw_moot_offer(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime) {
     let Some((id, offer, _)) = &quest.pending else { return };
     let id = *id;
-    match quests::state::is_moot(&state.store, offer) {
+    let now = Utc::now();
+    match quests::state::is_moot(&state.store, offer, now, local_offset(now)) {
         Ok(false) => {}
         Ok(true) => {
             quest.pending = None;
-            log(&state.paths, &format!("quest offer {id} withdrawn: its PR has merged or is already open"));
+            log(&state.paths, &format!("quest offer {id} withdrawn: it can't be won any more"));
             guarded(state, "quest offer withdrawal", || sink.quest_offer_withdrawn(id));
         }
         Err(e) => log(&state.paths, &format!("checking quest offer {id} failed: {e:#}")),
@@ -509,15 +510,15 @@ fn show_offer(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime
 /// if its branch turned out to have an open PR or offers aren't allowed any more.
 fn release_held(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, now: DateTime<Utc>) {
     let Some(held) = quest.held.take_if(|h| h.polled || now - h.since >= HOLD_CAP) else { return };
-    let moot = quests::state::is_moot(&state.store, &held.offer).unwrap_or_else(|e| {
+    let has_pr = quests::state::branch_has_open_pr(&state.store, &held.offer).unwrap_or_else(|e| {
         log(&state.paths, &format!("checking held quest {} failed: {e:#}", held.offer.quest_id));
         false
     });
-    if !moot && sink.offers_allowed() {
+    if !has_pr && sink.offers_allowed() {
         show_offer(state, sink, quest, held.offer, now);
         return;
     }
-    if moot {
+    if has_pr {
         log(&state.paths, &format!("quest {} not offered: its branch already has an open PR", held.offer.quest_id));
     }
     retract_held(state, &held.offer);
@@ -588,12 +589,18 @@ fn answer(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, id
             return;
         }
     }
-    match store_call(state, || quests::state::accept(&state.store, &offer, now)) {
-        Ok(view) => {
+    let rules = state.rules.read().unwrap_or_else(|p| p.into_inner());
+    let res = store_call(state, || engine::accept_quest(&state.store, &rules, &cfg, &offer, now, local_offset(now)));
+    drop(rules);
+    match res {
+        Ok((view, completed)) => {
             quest.checked = None;
             quest.checking_since = None;
-            let github = view.has_github_step;
+            let github = view.status == QuestStatus::Active && view.has_github_step;
             guarded(state, "quest update", || sink.quest_update(view));
+            if let Some(done) = completed {
+                guarded(state, "presenting a batch", || sink.present(vec![done], false));
+            }
             if github && cfg.github.enabled {
                 (quest.poke)();
             }
@@ -1258,7 +1265,7 @@ fallback = "Commit more."
     }
 
     #[test]
-    fn offer_is_withdrawn_when_its_pr_merges() {
+    fn a_merge_while_the_offer_is_up_completes_it_on_accept() {
         let quest = QUEST
             .replace(COMMIT_STEP, r#"steps = [{ kind = "pr_merged" }]"#)
             .replace("trigger = [\"commit\"]", "trigger = [\"pr_opened\"]\nsame = \"pr\"");
@@ -1273,7 +1280,28 @@ fallback = "Commit more."
         };
         assert!(pr(EventKind::PrOpened, "u/1"));
         assert!(pr(EventKind::PrMerged, "u/2"), "another PR merged: the offer stays");
-        assert!(!pr(EventKind::PrMerged, "u/1"));
+        assert!(pr(EventKind::PrMerged, "u/1"), "its merge counts, so it stays too");
+        let shown = sink.presented.lock().unwrap().len();
+        handle(&f.state, &sink, &mut q, Msg::Answer(sink.offers()[0].0, true), Utc::now());
+        assert_eq!(sink.updates(), vec![QuestStatus::Completed]);
+        assert_eq!(sink.presented.lock().unwrap().len(), shown + 1, "its exp is announced");
+        assert!(f.state.store.active_quest().unwrap().is_none());
+    }
+
+    #[test]
+    fn offer_is_withdrawn_when_its_pr_merges_without_counting() {
+        let quest = QUEST
+            .replace(COMMIT_STEP, r#"steps = [{ kind = "pr_merged", filter = { files_any = ["tests/*"] } }]"#)
+            .replace("trigger = [\"commit\"]", "trigger = [\"pr_opened\"]\nsame = \"pr\"");
+        let f = fixture(Rules { quests: vec![rpg_core::quests::parse_quest(&quest).unwrap()], ..Rules::default() }, None);
+        let sink = RecSink::default();
+        let mut q = quiet();
+        for kind in [EventKind::PrOpened, EventKind::PrMerged] {
+            let e = Event::new(kind, Source::Github, Some("o/r".into()), serde_json::json!({ "url": "u/1" }));
+            inbox::write_event(&f.state.paths.inbox(), &e).unwrap();
+            run_once(&f.state, &sink, false, &mut q);
+        }
+        assert!(q.pending.is_none());
         assert_eq!(*sink.withdrawn.lock().unwrap(), vec![sink.offers()[0].0]);
         assert_eq!(passes(&f), 0, "not a pass");
     }
