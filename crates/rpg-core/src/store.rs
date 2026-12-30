@@ -166,6 +166,33 @@ fn event_from_row(r: &rusqlite::Row) -> rusqlite::Result<Event> {
     })
 }
 
+/// Which stored events are in one repo: those from the folder `path`, and with `github`
+/// (`owner/name`, ignoring ASCII case, as GitHub does) also those from its worktrees and other
+/// clones. The path still matters then: events from before the repo had an origin only have that.
+#[derive(Debug, Clone, Copy)]
+pub struct RepoScope<'a> {
+    pub path: &'a str,
+    pub github: Option<&'a str>,
+}
+
+impl RepoScope<'_> {
+    /// The SQL condition, taking `path` and then `github` if there is one. Only the folder is
+    /// indexed: with `github` a query reads the kind's events in order until it has enough.
+    fn sql(&self) -> &'static str {
+        match self.github {
+            Some(_) => " AND (e.repo = ? OR json_extract(e.data, '$.github_repo') = ? COLLATE NOCASE)",
+            None => " AND e.repo = ?",
+        }
+    }
+}
+
+/// Only the folder.
+impl<'a> From<&'a str> for RepoScope<'a> {
+    fn from(path: &'a str) -> Self {
+        RepoScope { path, github: None }
+    }
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
@@ -371,13 +398,22 @@ impl Store {
     }
 
     /// Whether another event of `kind` (optionally in `repo`) exists besides `exclude_id`.
-    pub fn has_prior_event(&self, kind: EventKind, repo: Option<&str>, exclude_id: &str) -> Result<bool> {
-        let sql = if repo.is_some() {
-            "SELECT EXISTS(SELECT 1 FROM events WHERE kind=?1 AND repo=?3 AND id<>?2)"
-        } else {
-            "SELECT EXISTS(SELECT 1 FROM events WHERE kind=?1 AND id<>?2 AND ?3 IS NULL)"
-        };
-        let found: bool = self.conn().query_row(sql, params![kind.as_str(), exclude_id, repo], |r| r.get(0))?;
+    pub fn has_prior_event(&self, kind: EventKind, repo: Option<RepoScope>, exclude_id: &str) -> Result<bool> {
+        // The folder alone is an indexed lookup, and usually enough.
+        if let Some(r) = repo.filter(|r| r.github.is_some()) {
+            if self.has_prior_event(kind, Some(r.path.into()), exclude_id)? {
+                return Ok(true);
+            }
+        }
+        let mut sql = "SELECT 1 FROM events e WHERE e.kind = ? AND e.id <> ?".to_string();
+        let mut args = vec![kind.as_str(), exclude_id];
+        if let Some(r) = repo {
+            sql.push_str(r.sql());
+            args.push(r.path);
+            args.extend(r.github);
+        }
+        let found: bool =
+            self.conn().query_row(&format!("SELECT EXISTS({sql})"), rusqlite::params_from_iter(args), |r| r.get(0))?;
         Ok(found)
     }
 
@@ -454,7 +490,7 @@ impl Store {
     pub fn events_before(
         &self,
         kinds: &[EventKind],
-        repo: Option<&str>,
+        repo: Option<RepoScope>,
         before: Option<(DateTime<Utc>, &str)>,
         limit: u32,
     ) -> Result<Vec<Event>> {
@@ -465,8 +501,9 @@ impl Store {
         let mut args: Vec<rusqlite::types::Value> = kinds.iter().map(|k| k.as_str().to_string().into()).collect();
         let mut sql = format!("SELECT {EVENT_COLS} FROM events e WHERE e.kind IN ({marks})");
         if let Some(r) = repo {
-            sql.push_str(" AND e.repo = ?");
-            args.push(r.to_string().into());
+            sql.push_str(r.sql());
+            args.push(r.path.to_string().into());
+            args.extend(r.github.map(|g| g.to_string().into()));
         }
         if let Some((ts, id)) = before {
             sql.push_str(" AND (e.ts < ? OR (e.ts = ? AND e.id < ?))");
@@ -996,7 +1033,7 @@ mod tests {
         // Strictly before (ts, id) = (3, "d2"), newest first, ties broken by id descending.
         assert_eq!(ids(s.events_before(&[EventKind::Commit], None, Some((at(3), "d2")), 10).unwrap()), ["d1", "c", "b", "a"]);
         assert_eq!(ids(s.events_before(&[EventKind::Commit], None, Some((at(3), "d2")), 2).unwrap()), ["d1", "c"], "limit");
-        assert_eq!(ids(s.events_before(&[EventKind::Commit], Some("r"), Some((at(3), "d2")), 10).unwrap()), ["d1", "c", "a"]);
+        assert_eq!(ids(s.events_before(&[EventKind::Commit], Some("r".into()), Some((at(3), "d2")), 10).unwrap()), ["d1", "c", "a"]);
         assert_eq!(ids(s.events_before(&[EventKind::Commit], None, Some((at(0), "a")), 10).unwrap()), Vec::<String>::new());
         assert_eq!(ids(s.events_before(&[EventKind::Commit], None, None, 2).unwrap()), ["e", "d2"], "newest");
         assert_eq!(ids(s.events_before(&[EventKind::Commit, EventKind::Push], None, Some((at(3), "d1")), 2).unwrap()), ["p", "c"], "kinds");
@@ -1074,9 +1111,9 @@ mod tests {
         s.add_xp("c1", 10, "commit", None, now).unwrap();
         s.add_xp("c1", 5, "bonus", None, now).unwrap();
         assert_eq!(s.total_xp().unwrap(), 15);
-        assert!(s.has_prior_event(EventKind::Commit, Some("r"), "other").unwrap());
-        assert!(!s.has_prior_event(EventKind::Commit, Some("r"), "c1").unwrap());
-        assert!(!s.has_prior_event(EventKind::Commit, Some("x"), "other").unwrap());
+        assert!(s.has_prior_event(EventKind::Commit, Some("r".into()), "other").unwrap());
+        assert!(!s.has_prior_event(EventKind::Commit, Some("r".into()), "c1").unwrap());
+        assert!(!s.has_prior_event(EventKind::Commit, Some("x".into()), "other").unwrap());
         assert!(s.has_prior_event(EventKind::Commit, None, "other").unwrap());
         assert!(!s.has_prior_event(EventKind::Commit, None, "c1").unwrap());
         let rows = s.list_events(Some(EventKind::Commit), 10).unwrap();
