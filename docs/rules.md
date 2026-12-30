@@ -121,8 +121,8 @@ The `files` filters (`files_any`, `files_only`, `min_files`, `max_files`, `min_e
 | `per_key` | `key`, `at` | the number of matching events in this repo with this event's `data[key]` reaches exactly `at` (once per key). `key` is one top-level string field, like `"branch"`; an event without it never fires. The repo is the GitHub repo when the event has one, so worktrees count together. |
 | `run` | `at` | the last `at` events of this kind in this repo all matched, and the one before them didn't (once per run) |
 | `combo` | `kinds`, `within_minutes` | events of each kind in `kinds` happened in order within the window, in the same GitHub repo, ending with this event. The last kind must be one of the `trigger` kinds. |
-| `gap_days` | `min`, `scope` (`"ever"` / `"repo"`) | a matching event at least `min` days after the previous matching event (in this repo, or anywhere). The very first one doesn't count. |
-| `first` | `scope` (`"ever"` / `"repo"` / `"year"`) | the first event of this kind ever, in this repo, or in this calendar year |
+| `gap_days` | `min`, `scope` (`"ever"` / `"repo"`) | a matching event at least `min` days after the previous matching event (in this repo, or anywhere). The very first one doesn't count. Worktrees and clones of one GitHub repo are the same repo |
+| `first` | `scope` (`"ever"` / `"repo"` / `"year"`) | the first event of this kind ever, in this repo, or in this calendar year. Worktrees and clones of one GitHub repo are the same repo |
 | `personal_record` | `metric` (`"prs_merged_per_day"` / `"commits_per_day"` / `"pr_deletions"` / `"conflict_files"`) | this event beats the stored record. The first value only seeds the record. `conflict_files` is the number of conflicted files in one `merge_conflict_resolved`. |
 | `file_age` | `min_years` | the commit touches a file last changed at least `min_years` ago |
 | `month_every_day` | | the first matching event on the last day of a month in which every day had a matching event |

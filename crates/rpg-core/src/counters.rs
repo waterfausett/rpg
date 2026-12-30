@@ -10,7 +10,7 @@ use crate::enrich::FileAge;
 use crate::event::{Event, EventKind};
 use crate::records::{local_day_bounds, metric_key, RecordBroken};
 use crate::rules::{Counter, FirstScope, MetaOf, Rule, Scope, Step};
-use crate::store::Store;
+use crate::store::{RepoScope, Store};
 use anyhow::Result;
 use chrono::{DateTime, Datelike, Days, Duration, FixedOffset, Months, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
@@ -154,6 +154,12 @@ fn repo_key(e: &Event) -> Option<String> {
         Some(gh) => Some(format!("gh:{}", gh.to_ascii_lowercase())),
         None => e.repo.as_ref().map(|r| format!("path:{r}")),
     }
+}
+
+/// The stored events in the same repo as `e`, its worktrees and clones included.
+fn same_repo(e: &Event) -> Option<RepoScope<'_>> {
+    let github = e.data["github_repo"].as_str().filter(|g| !g.is_empty());
+    e.repo.as_deref().map(|path| RepoScope { path, github })
 }
 
 /// Matching events of the rule's `trigger` kinds in `ev`'s repo with the same string
@@ -328,7 +334,7 @@ fn moment(rule: &Rule, ctx: &EvalCtx) -> Result<Option<Value>> {
             let mut run = usize::from(rule.filter.matches(ev, ctx.tz));
             if run == 1 {
                 let page = (at as u32).saturating_add(1);
-                walk_back(ctx.store, &[ev.kind], ev.repo.as_deref(), Some((ev.ts, &ev.id)), page, |e| {
+                walk_back(ctx.store, &[ev.kind], ev.repo.as_deref().map(RepoScope::from), Some((ev.ts, &ev.id)), page, |e| {
                     // Without a repo the query reads every repo: skip the ones that have one.
                     if e.repo != ev.repo {
                         return true;
@@ -343,15 +349,15 @@ fn moment(rule: &Rule, ctx: &EvalCtx) -> Result<Option<Value>> {
         }
         Counter::Combo { kinds, within_minutes } => combo(ctx, kinds, *within_minutes)?,
         Counter::GapDays { min, scope } => {
-            let repo = if *scope == Scope::Repo { ev.repo.as_deref() } else { None };
-            let prev = previous_match(rule, ctx, repo, GAP_PAGE)?;
+            let repo = if *scope == Scope::Repo { same_repo(ev) } else { None };
+            let prev = previous_match(rule, ctx, repo, PREVIOUS_PAGE)?;
             prev.and_then(|p| {
                 let gap = ev.ts - p.ts;
                 (gap >= Duration::days(*min as i64)).then(|| json!({ "gap_days": gap.num_days(), "repo": ev.repo }))
             })
         }
         Counter::First { scope: scope @ (FirstScope::Ever | FirstScope::Repo) } => {
-            let repo = if *scope == FirstScope::Repo { ev.repo.as_deref() } else { None };
+            let repo = if *scope == FirstScope::Repo { same_repo(ev) } else { None };
             (!ctx.store.has_prior_event(ev.kind, repo, &ev.id)?).then(|| json!({ "repo": ev.repo }))
         }
         Counter::First { scope: FirstScope::Year } => {
@@ -377,12 +383,16 @@ fn moment(rule: &Rule, ctx: &EvalCtx) -> Result<Option<Value>> {
     })
 }
 
-/// How many events `previous_match` reads per query.
+/// How many events a streak walk reads per query.
 const GAP_PAGE: u32 = 64;
+
+/// How many events `previous_match` reads per query. Small: usually the first one matches, and
+/// finding each event of a GitHub repo means reading past the other repos' events.
+const PREVIOUS_PAGE: u32 = 4;
 
 /// The newest stored event of `ev.kind` (only in `repo`, if given) before `ev` that matches the
 /// rule's filter, reading back `page` events at a time instead of the whole history.
-fn previous_match(rule: &Rule, ctx: &EvalCtx, repo: Option<&str>, page: u32) -> Result<Option<Event>> {
+fn previous_match(rule: &Rule, ctx: &EvalCtx, repo: Option<RepoScope>, page: u32) -> Result<Option<Event>> {
     let mut prev = None;
     walk_back(ctx.store, &[ctx.ev.kind], repo, Some((ctx.ev.ts, &ctx.ev.id)), page, |e| {
         if rule.filter.matches(&e, ctx.tz) {
@@ -399,7 +409,7 @@ fn previous_match(rule: &Rule, ctx: &EvalCtx, repo: Option<&str>, page: u32) -> 
 fn walk_back(
     store: &Store,
     kinds: &[EventKind],
-    repo: Option<&str>,
+    repo: Option<RepoScope>,
     before: Option<(DateTime<Utc>, &str)>,
     page: u32,
     mut visit: impl FnMut(Event) -> bool,
@@ -993,6 +1003,20 @@ counter = { type = \"streak_days\" }");
     }
 
     #[test]
+    fn first_repo_scope_knows_worktrees_and_clones() {
+        let store = Store::open_in_memory().unwrap();
+        let r = rule("\"commit\"", "counter = { type = \"first\", scope = \"repo\" }");
+        let c = |h: u32, path: &str, data: Value| mk(EventKind::Commit, &format!("2026-03-01T{h:02}:00:00Z"), path, data);
+        assert!(add(&r, &store, &c(1, "C:/main", json!({}))).is_some());
+        let gh = json!({ "github_repo": "me/app" });
+        assert_eq!(add(&r, &store, &c(2, "C:/main", gh.clone())), None, "same folder, origin added since");
+        assert_eq!(add(&r, &store, &c(3, "C:/worktrees/x", gh)), None, "a worktree of a known repo");
+        assert_eq!(add(&r, &store, &c(4, "C:/worktrees/y", json!({ "github_repo": "Me/App" }))), None, "case differs");
+        assert!(add(&r, &store, &c(5, "C:/other", json!({ "github_repo": "me/other" }))).is_some(), "another repo");
+        assert!(add(&r, &store, &c(6, "C:/local", json!({ "github_repo": null }))).is_some(), "no GitHub repo");
+    }
+
+    #[test]
     fn per_day_counts_only_matching() {
         let store = Store::open_in_memory().unwrap();
         let r = rule("\"commit\"", "filter = { message = 'wip' }\ncounter = { type = \"per_day\", at = 3 }");
@@ -1165,6 +1189,21 @@ counter = { type = \"run\", at = 3 }");
         assert_eq!(add(&repo, &store, &a3), None, "29.96 days is under 30");
     }
 
+    #[test]
+    fn gap_days_repo_scope_knows_worktrees_and_clones() {
+        let store = Store::open_in_memory().unwrap();
+        let r = rule("\"commit\"", "counter = { type = \"gap_days\", min = 30, scope = \"repo\" }");
+        let c = |ts: &str, path: &str, data: Value| mk(EventKind::Commit, ts, path, data);
+        let gh = || json!({ "github_repo": "me/app" });
+        assert_eq!(add(&r, &store, &c("2026-01-01T10:00:00Z", "C:/main", json!({}))), None);
+        assert!(add(&r, &store, &c("2026-02-05T10:00:00Z", "C:/main", gh())).is_some(), "same folder, origin added since");
+        let revived = add(&r, &store, &c("2026-04-01T10:00:00Z", "C:/worktrees/x", json!({ "github_repo": "Me/App" })));
+        assert_eq!(revived, Some(json!({ "gap_days": 55, "repo": "C:/worktrees/x" })), "revived in a new worktree");
+        assert_eq!(add(&r, &store, &c("2026-04-02T10:00:00Z", "C:/main", gh())), None, "stale checkout of an active repo");
+        let other = c("2026-06-01T10:00:00Z", "C:/other", json!({ "github_repo": "me/other" }));
+        assert_eq!(add(&r, &store, &other), None, "another repo has no previous commit");
+    }
+
     /// The previous matching event is found walking back in pages, past non-matching events.
     #[test]
     fn gap_days_previous_match_pages_back() {
@@ -1183,7 +1222,7 @@ counter = { type = \"gap_days\", min = 30, scope = \"repo\" }");
         store.insert_event(&c("2026-02-06T10:00:00Z", "A", "fix three")).unwrap();
         let ctx = EvalCtx { ev: &ev, store: &store, broken: &[], file_ages: &[], tz: tz(), skill_curve: curve() };
         for page in [1, 2, 3, 100] {
-            let p = previous_match(&r, &ctx, Some("A"), page).unwrap().map(|e| e.data["message"].clone());
+            let p = previous_match(&r, &ctx, Some("A".into()), page).unwrap().map(|e| e.data["message"].clone());
             assert_eq!(p, Some(json!("fix one")), "page {page}");
             let p = previous_match(&r, &ctx, None, page).unwrap().map(|e| e.data["message"].clone());
             assert_eq!(p, Some(json!("fix in B")), "page {page}");
@@ -1192,7 +1231,7 @@ counter = { type = \"gap_days\", min = 30, scope = \"repo\" }");
         // The oldest event has nothing before it.
         let oldest = store.events_of(&[EventKind::Commit], None).unwrap().remove(0);
         let ctx = EvalCtx { ev: &oldest, ..ctx };
-        assert!(previous_match(&r, &ctx, Some("A"), 2).unwrap().is_none());
+        assert!(previous_match(&r, &ctx, Some("A".into()), 2).unwrap().is_none());
     }
 
     #[test]
