@@ -35,7 +35,59 @@ fn app_binary_emits_claude_event_and_exits() {
         .success();
     let evs = json_events(&home.path().join("data").join("inbox"));
     assert_eq!(evs.len(), 1, "{evs:?}");
-    assert_eq!(evs[0]["kind"], "claude_session_start");
+    assert_eq!(evs[0]["kind"], "agent_session_start");
+    assert_eq!(evs[0]["source"], "agent");
+    assert_eq!(evs[0]["data"]["provider"], "claude");
+}
+
+/// Hooks installed before 0.20 call `emit claude-session-start`/`-end`: their sessions still
+/// pair up and earn exp, as agent sessions with provider `claude`.
+#[test]
+fn installed_claude_hooks_still_earn_exp() {
+    use rpg_core::{config::Config, engine, inbox, rules::Rules, store::Store};
+    let home = tempfile::tempdir().unwrap();
+    for (cmd, hook) in [("claude-session-start", "SessionStart"), ("claude-session-end", "SessionEnd")] {
+        let payload = serde_json::json!({
+            "hook_event_name": hook, "session_id": "abc", "cwd": "/w", "source": "startup",
+            "reason": "prompt_input_exit", "transcript_path": "/private"
+        });
+        app(home.path()).args(["emit", cmd]).write_stdin(payload.to_string()).assert().success().stdout("");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let store = Store::open_in_memory().unwrap();
+    let tz = chrono::FixedOffset::east_opt(0).unwrap();
+    let mut gains = Vec::new();
+    for (_, ev) in inbox::drain(&home.path().join("data").join("inbox")).unwrap() {
+        assert!(ev.data.get("transcript_path").is_none());
+        let out = engine::process(&store, &Rules::default(), &Config::default(), &ev, &[], tz).unwrap();
+        assert_eq!(out.dropped, None);
+        gains.extend(out.xp_gains.into_iter().map(|g| (g.amount, g.label)));
+    }
+    assert_eq!(gains, vec![(15, "Claude session".to_string())]);
+}
+
+#[test]
+fn codex_hooks_only_record_session_metadata() {
+    let home = tempfile::tempdir().unwrap();
+    for name in ["SessionStart", "SessionEnd", "Stop"] {
+        let payload = serde_json::json!({
+            "hook_event_name": name, "session_id": "thr_123", "cwd": "/workspace",
+            "source": "startup", "reason": "other", "transcript_path": "/private",
+            "prompt": "private", "last_assistant_message": "private"
+        });
+        app(home.path()).args(["emit", "agent-session", "--provider", "codex"])
+            .write_stdin(payload.to_string()).assert().success().stdout("");
+    }
+    let events = json_events(&home.path().join("data").join("inbox"));
+    assert_eq!(events.len(), 2);
+    for (kind, field, value) in [("agent_session_start", "source", "startup"), ("agent_session_end", "reason", "other")] {
+        let ev = events.iter().find(|e| e["kind"] == kind).unwrap();
+        assert_eq!(ev["source"], "agent");
+        assert_eq!(ev["repo"], "/workspace");
+        assert_eq!(ev["data"], serde_json::json!({
+            "provider": "codex", "session_id": "thr_123", "cwd": "/workspace", (field): value
+        }));
+    }
 }
 
 #[test]
@@ -43,6 +95,7 @@ fn app_binary_emit_never_fails_the_caller() {
     let home = tempfile::tempdir().unwrap();
     app(home.path()).args(["emit", "no-such-event"]).assert().success();
     app(home.path()).env("RPG_INTERNAL", "1").args(["emit", "claude-session-end"]).write_stdin("{}").assert().success();
+    app(home.path()).args(["emit", "claude-session-end"]).write_stdin("{}").assert().success();
     assert!(json_events(&home.path().join("data").join("inbox")).is_empty());
 }
 

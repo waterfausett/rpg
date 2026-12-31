@@ -2,13 +2,13 @@
 
 **Your commits finally get the recognition they deserve.**
 
-rpg is a small tray app that turns everyday dev work into an RPG. Commits, pushes, pull requests, reviews and Claude Code sessions earn exp. You level up, your skills level up, and now and then the system notices something you did and announces it, loudly, with a banner in the achievement's tier colors, a sound byte and a snarky line in the spirit of *Dungeon Crawler Carl*.
+rpg is a small tray app that turns everyday dev work into an RPG. Commits, pushes, pull requests, reviews, Claude Code sessions and [opt-in Codex sessions](#codex-and-other-local-agents) earn exp. You level up, your skills level up, and now and then the system notices something you did and announces it, loudly, with a banner in the achievement's tier colors, a sound byte and a snarky line in the spirit of *Dungeon Crawler Carl*.
 
 ![An achievement banner and exp pop-ups over the character sheet](docs/images/hero.png)
 
 ## What you get
 
-- **Exp and levels.** Every commit, push, PR, review and Claude session is worth exp. A `+10 exp · commit` pop-up slides in bottom-right, and your character levels up on a steepening curve.
+- **Exp and levels.** Every commit, push, PR, review and tracked agent session is worth exp. A `+10 exp · commit` pop-up slides in bottom-right, and your character levels up on a steepening curve.
 - **Achievements.** 70-odd starters, from bronze to celestial, and most are hidden (`???`) until you earn them: *Night Shift* (a commit between midnight and four), *Self-Inflicted* (a push straight to main), *The Leviathan* (a PR over a thousand lines), *Archaeologist* (touch a file nobody has touched in five years). The unlock text can be rewritten on the spot by Claude, so the snark is about what you actually did.
 - **Skills.** *Rust Lv 7*, *YAML Wrangling Lv 2*, *Claude Whispering Lv 3*. Skills track where your time goes, by file type, repo or kind of work.
 - **Quests.** Sometimes something you just did raises a timed challenge, like *Land the Plane: get that PR merged within two hours*. Accept it, beat the clock and build a chain multiplier.
@@ -63,7 +63,44 @@ Output: `target/release/rpg-app.exe` plus installers in `target/release/bundle/{
    This sets a global git `core.hooksPath` to rpg's shim folder and adds `SessionStart`/`SessionEnd` entries to `~/.claude/settings.json` (a backup is written next to it as `settings.json.rpg-backup`, and your other settings are kept). Every standard git hook except `reference-transaction` and `post-index-change` (see Known limitations) gets a pass-through shim, so a repo's own `.git/hooks/*` keep working.
 3. Commit something. A `+10 exp · commit` pop-up appears bottom-right; unlocks show a banner top-center, colored by tier. To write your own achievements, see the [rule format reference](docs/rules.md).
 
-Tray menu: Open character sheet, Settings…, Mute sounds, Do not disturb, Quests, Start at login, Open rules folder, Install hooks, Uninstall hooks, Check for updates, Quit. **Start at login** (off by default) adds rpg to your login items (Windows: the `rpg` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, which Task Manager's Startup apps tab also shows); the check mark reads that setting back, so turning it off in Task Manager unchecks it. Only one app instance runs at a time. Hooks never fail a git command; errors go to `rpg.log`.
+Tray menu: Open character sheet, Settings…, Mute sounds, Do not disturb, Quests, Start at login, Open rules folder, Install hooks, Uninstall hooks, Check for updates, Quit. **Start at login** (off by default) adds rpg to your login items (Windows: the `rpg` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, which Task Manager's Startup apps tab also shows); the check mark reads that setting back, so turning it off in Task Manager unchecks it. Only one app instance runs at a time. Hooks never fail a git command; errors go to `rpg.log`. After an update, the app brings installed git hooks up to date when it starts; it never turns them on by itself. If you use only the `rpg` CLI, run `rpg install-hooks` again after updating.
+
+## Codex and other local agents
+
+Local [Codex hooks](https://learn.chatgpt.com/docs/hooks) can give you 15 exp per completed session. This works independently of **Install hooks**. Use a build of rpg that includes `emit agent-session`.
+
+1. Open `$CODEX_HOME/hooks.json` (by default `~/.codex/hooks.json`). On Windows, replace `YOU` below with your user folder. On macOS, use the absolute path to the executable inside the app bundle. Merge the entries into any existing hook arrays, registering each command once.
+2. Review and trust both commands in Codex **Settings → Hooks** or `/hooks` in the CLI. Start a new local thread. Archive the open thread to test an end event. Closing Codex normally also ends the session. Switching chats can leave a session open.
+3. Check **Event log → Session ends** on the character sheet for “Codex session ended”. Remove the two handlers to disconnect.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "C:/Users/YOU/AppData/Local/rpg/rpg-app.exe emit agent-session --provider codex", "timeout": 3 }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "C:/Users/YOU/AppData/Local/rpg/rpg-app.exe emit agent-session --provider codex", "timeout": 3 }] }
+    ]
+  }
+}
+```
+
+Other local tools can pipe the same JSON format to `rpg emit agent-session --provider <id>`. Use a stable id of 1–48 lowercase ASCII letters, digits, underscores or hyphens. Send `hook_event_name` (`SessionStart` or `SessionEnd`), a nonempty `session_id` and the working directory `cwd`. Optional `source` on start and `reason` on end describe the lifecycle event. rpg discards other input fields, including prompts and transcript paths.
+
+Starts and ends pair by provider and session id. A resume restarts the clock, compaction keeps it running, and an end needs a fresh start to count again. An end with no start since the session's last end earns nothing and is not stored; `rpg.log` gets a line saying so. Set `xp.agent_session` to change the reward. Skills and quests can use `agent_session_end`. To make an achievement specific to Codex, use [a rule](docs/rules.md) with `trigger = ["agent_session_end"]` and `filter = { provider = "codex" }`.
+
+### One session type
+
+Claude Code sessions are agent sessions too, with provider `claude`: the same `agent_session_start` and `agent_session_end` events, paired the same way. The session achievements (Marathon, Speed Date, Codependent, Pair Programming) count every agent's sessions; Claude's Favorite and the Claude Whispering skill count only Claude's. 0.20 moved Claude's sessions over, and the names from before it still work but are deprecated:
+
+| Deprecated | Means now |
+| --- | --- |
+| `rpg emit claude-session-start` / `claude-session-end` (the hooks **Install hooks** writes) | an agent session start / end with provider `claude` |
+| `claude_session_start` / `claude_session_end` in a rule's `trigger`, a skill's `events` or a quest's `trigger` or step `kind` | `agent_session_start` / `agent_session_end`, but only Claude's sessions |
+| `[xp] claude_session` | exp for a finished Claude session (other agents get `agent_session`) |
+
+On the first start of 0.20 the database's stored Claude sessions are rewritten as agent sessions with provider `claude`. Their exp, skill exp and achievements stay as they were. A starter rule, skill or quest file you never edited is updated to its new version; one you changed is left alone, and its `claude_session_*` names keep meaning Claude's sessions.
 
 ## Updates
 
@@ -139,7 +176,7 @@ xp = 600                       # optional; overrides the tier default
 fallback = "Static text shown when there is no LLM flavor."
 hint = "Shown while still locked."          # optional
 trigger = ["commit"]           # commit, merge_conflict_resolved, push, pr_opened, pr_merged,
-                               # review_submitted, claude_session_start, claude_session_end
+                               # review_submitted, agent_session_start, agent_session_end
 filter = { hours = { start = 0, end = 4 } }   # optional; which events count
 counter = { type = "each" }    # optional, default "each"; what to do with them
 repeatable = true              # default false (unlock once ever)
@@ -164,7 +201,7 @@ Counters (set `type` plus the params):
 
 **Upgrading from 0.2:** the old `detector = {...}` field is gone, and a rule file that still has it fails to load. After upgrading to this version, empty your `rules/` folder, `skills/` included; the app reseeds it on the next start (move custom rules or skills aside first and copy them back after).
 
-The starter rules in `rules/` (copied from `crates/rpg-core/assets/rules/` on first run; starters added by later versions are copied on upgrade, and one you delete stays deleted; a `rules/` folder with no rule files left in it is reseeded in full on the next start) are working examples.
+The starter rules in `rules/` (copied from `crates/rpg-core/assets/rules/` on first run; starters added by later versions are copied on upgrade, and one you delete stays deleted; a `rules/` folder with no rule files left in it is reseeded in full on the next start) are working examples. When an upgrade changes a starter, a copy you haven't edited is updated to match and one you've edited is left alone: rpg keeps a fingerprint of each starter as it wrote it in `<data>/seeded-rules.hashes` (and `seeded-skills.hashes`, `seeded-quests.hashes`).
 
 ## Quests
 
@@ -174,7 +211,7 @@ Now and then something you just did raises a quest offer: a crimson banner with 
 
 Skills show where your time goes: *Rust Lv 12*, *YAML Wrangling Lv 7*, *Code Review Lv 4*. Each event that earns character exp also gives skill exp to every skill it matches. Skill exp is kept apart from your character exp (nothing counts twice), and skills start from zero (history is not replayed). The character sheet lists them biggest first, and a level-up shows a small `▲ Rust Lv 12` pop-up.
 
-Skills are TOML files in `rules/skills/`, one per file, hot-reloaded like achievements. A starter set (languages, YAML, config, docs, tests, reviews, Claude sessions, merged PRs) is copied from `crates/rpg-core/assets/skills/` on first run. As with rules, starters added by later versions are copied on upgrade, one you delete stays deleted, and a folder with no skill files left is reseeded in full.
+Skills are TOML files in `rules/skills/`, one per file, hot-reloaded like achievements. A starter set (languages, YAML, config, docs, tests, reviews, Claude sessions, merged PRs) is copied from `crates/rpg-core/assets/skills/` on first run. As with rules, starters added by later versions are copied on upgrade, one you delete stays deleted, an unedited copy follows changes to its starter, and a folder with no skill files left is reseeded in full.
 
 ```toml
 id = "typescript"              # unique; first file wins on duplicates
@@ -182,6 +219,7 @@ name = "TypeScript"
 globs = ["*.ts", "*.tsx"]      # optional; at least one file in the commit must match
 repos = ["**/my-app"]          # optional; the repo (path or owner/name) must match
 events = ["commit"]            # optional, default ["commit"]; any event kind from `trigger` above
+provider = "claude"            # optional; with session `events` only, count only this agent's sessions
 xp = 10                        # optional; skill exp per matching event (default 10)
 ```
 
@@ -198,7 +236,8 @@ push = 25
 pr_opened = 50
 pr_merged = 100
 review = 40
-claude_session = 15
+agent_session = 15  # a finished agent session (Claude Code, Codex, ...)
+# claude_session = 15  (deprecated: when set, Claude sessions earn this instead)
 # Android app (see Exp on the phone)
 per_1000_steps = 10
 per_call = 15
@@ -228,6 +267,7 @@ volume = 0.8
 muted = false       # tray Mute sounds; remembered across restarts
 
 [announce]          # see the tray's Do not disturb
+style = "broadcast" # banner look: "broadcast" (the System announces it) or "classic" (the gold card)
 dnd = false         # remembered across restarts
 
 [site]
@@ -253,7 +293,7 @@ exclude = ['C:\Users\me\AppData\Local\Temp']   # scratch repos, tool sandboxes
 include = ['C:/work', 'octo/*']                # optional: only these count
 ```
 
-- Patterns are matched against the event's repo: the local folder for commits, pushes and Claude sessions, `owner/name` for GitHub events.
+- Patterns are matched against the event's repo: the local folder for commits, pushes and agent sessions (including Claude Code), `owner/name` for GitHub events.
 - A plain folder (no `*`, `?`, `[` or `{`) covers itself and everything under it. Anything else is a glob, as in skills: case-insensitive, `*` crosses folders. To name a folder that contains one of those characters, wrap each one in brackets (`C:/work/[[]old]` for `C:\work\[old]`); the Settings window's **Add folder…** does this for you.
 - `\` or `/`, drive-letter case and a trailing slash don't matter. Use single quotes in TOML so backslashes stay literal.
 - `exclude` wins over `include`. A non-empty `include` drops everything that doesn't match it. Events with no repo always count.
@@ -341,6 +381,8 @@ Debug builds add testing aids: an **Add test steps** button that writes a week o
 
 - Repos with their own local `core.hooksPath` (e.g. husky) override the global one, so rpg does not see their commits ([#7](../../issues/7)).
 - Repo-local `reference-transaction` and `post-index-change` hooks do not run while rpg is installed (no shim for those two names, to keep git fast) ([#7](../../issues/7)).
+- While rpg is installed, `git lfs install` in a repo stops with `Hook already exists: pre-push`. You can ignore that: rpg's hooks run Git LFS themselves in repos that use it and have no hook of their own. Don't follow its `git lfs update --force` advice, which overwrites rpg's hooks for every repo; if you did, restart the app or run **Install hooks** again. Before 0.20.2, rpg's hooks didn't run LFS, so pushes could silently skip LFS files: run `git lfs push --all <remote>` in any affected repo.
+- A repo with its own `pre-push` hook has to call `git lfs pre-push "$@"` from it, as without rpg. If LFS files are tracked only by a nested `.gitattributes` and `lfs.storage` is set, rpg can't tell that the repo uses LFS.
 - A push is counted when `pre-push` runs, before the push is known to have succeeded.
 - Merge conflicts count only when a `git merge` (or a merging `git pull`) stops on them and you commit the result. Conflicts during a rebase, cherry-pick, revert or `git stash pop` don't count yet ([#44](../../issues/44)).
 - macOS builds are untested on a real Mac, and unsigned (ad-hoc signed, not notarized) ([#4](../../issues/4)).

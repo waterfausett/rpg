@@ -3,7 +3,8 @@
 //! A skill matches an event when its kind is in `events` (default: commits), its repo
 //! matches one of `repos` (if given), and at least one of its files matches one of
 //! `globs` (if given). Only commits carry files, so `globs` require commit-only `events`.
-use crate::event::{Event, EventKind};
+//! `provider` limits agent session events to one agent.
+use crate::event::{resolve_kinds, Event, EventKind, KindSpec, CLAUDE};
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,10 @@ pub struct Skill {
     pub name: String,
     pub xp: u64,
     pub events: Vec<EventKind>,
+    /// Only this agent's sessions count (`events` are then all session kinds).
+    pub provider: Option<String>,
+    /// Session kinds named by a legacy `claude_session_*` alias: only Claude's count.
+    claude_only: Vec<EventKind>,
     /// The `globs` and `repos` patterns as written, for display.
     pub glob_patterns: Option<Vec<String>>,
     pub repo_patterns: Option<Vec<String>>,
@@ -42,7 +47,8 @@ struct RawSkill {
     id: String,
     name: String,
     xp: Option<u64>,
-    events: Option<Vec<EventKind>>,
+    events: Option<Vec<KindSpec>>,
+    provider: Option<String>,
     globs: Option<Vec<String>>,
     repos: Option<Vec<String>>,
 }
@@ -66,9 +72,15 @@ pub(crate) fn glob_set(field: &str, patterns: Option<Vec<String>>) -> Result<Opt
 
 pub fn parse_skill(text: &str) -> Result<Skill, String> {
     let r: RawSkill = toml::from_str(text).map_err(|e| e.to_string())?;
-    let events = r.events.unwrap_or_else(|| vec![EventKind::Commit]);
+    let (events, claude_only) = match &r.events {
+        Some(specs) => resolve_kinds(specs),
+        None => (vec![EventKind::Commit], vec![]),
+    };
     if events.is_empty() {
         return Err("`events` is empty".into());
+    }
+    if r.provider.is_some() && !events.iter().all(|k| k.is_session()) {
+        return Err("`provider` only works with `events` made of agent_session_start and agent_session_end".into());
     }
     if r.globs.is_some() && events.iter().any(|k| *k != EventKind::Commit) {
         return Err("`globs` only work with `events = [\"commit\"]` (other events carry no files)".into());
@@ -82,12 +94,25 @@ pub fn parse_skill(text: &str) -> Result<Skill, String> {
         id: r.id,
         name: r.name,
         events,
+        provider: r.provider,
+        claude_only,
     })
 }
 
 impl Skill {
+    /// The one agent whose sessions this skill counts, if it is limited to one.
+    pub fn session_provider(&self) -> Option<&str> {
+        self.provider.as_deref().or((!self.claude_only.is_empty()).then_some(CLAUDE))
+    }
+
     pub fn matches(&self, ev: &Event) -> bool {
         if !self.events.contains(&ev.kind) {
+            return false;
+        }
+        let provider = ev.data["provider"].as_str();
+        if self.provider.as_deref().is_some_and(|p| provider != Some(p))
+            || self.claude_only.contains(&ev.kind) && provider != Some(CLAUDE)
+        {
             return false;
         }
         if let Some(repos) = &self.repos {
@@ -187,6 +212,25 @@ globs = ["*.ts", "*.tsx"]
         assert!(!s.matches(&commit("C:/w/app", &[])));
         let push = Event::new(EventKind::Push, Source::Git, Some("C:/w/app".into()), json!({}));
         assert!(!s.matches(&push));
+    }
+
+    fn session_end(provider: &str) -> Event {
+        Event::new(EventKind::AgentSessionEnd, Source::Agent, None, json!({ "provider": provider }))
+    }
+
+    #[test]
+    fn provider_and_legacy_names_pick_the_agent() {
+        let claude = parse_skill("id = \"c\"\nname = \"C\"\nevents = [\"agent_session_end\"]\nprovider = \"claude\"").unwrap();
+        assert!(claude.matches(&session_end("claude")));
+        assert!(!claude.matches(&session_end("codex")));
+        let legacy = parse_skill("id = \"c\"\nname = \"C\"\nevents = [\"claude_session_end\"]").unwrap();
+        assert_eq!(legacy.events, vec![EventKind::AgentSessionEnd]);
+        assert!(legacy.matches(&session_end("claude")));
+        assert!(!legacy.matches(&session_end("codex")));
+        let any = parse_skill("id = \"a\"\nname = \"A\"\nevents = [\"agent_session_end\"]").unwrap();
+        assert!(any.matches(&session_end("codex")));
+        let err = parse_skill("id = \"a\"\nname = \"A\"\nprovider = \"codex\"").unwrap_err();
+        assert!(err.contains("provider"), "{err}");
     }
 
     #[test]

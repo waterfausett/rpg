@@ -278,6 +278,27 @@ unsafe extern "system" fn keep_tool_window(
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
+/// Turn off the system's own show and hide animation for an overlay, which would fade the
+/// window in over the overlay's own entrance (Windows: `DWMWA_TRANSITIONS_FORCEDISABLED`).
+/// Nothing to do elsewhere: macOS doesn't animate a borderless window's ordering in.
+#[allow(unused_variables)]
+pub fn disable_transitions(window: &tauri::WebviewWindow) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
+        let hwnd = window.hwnd()?.0 as windows_sys::Win32::Foundation::HWND;
+        let on: i32 = 1; // a Win32 BOOL
+        // SAFETY: `hwnd` is live; the attribute takes a BOOL, passed by pointer with its size.
+        let hr = unsafe {
+            DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED as u32, (&on as *const i32).cast(), size_of::<i32>() as u32)
+        };
+        if hr < 0 {
+            anyhow::bail!("DwmSetWindowAttribute failed: {hr:#x}");
+        }
+    }
+    Ok(())
+}
+
 /// Move and size `window` (physical pixels) in one step, so a window anchored by its
 /// bottom-right corner doesn't jump for a frame between a move and a resize. Call on the
 /// main thread. Windows: one `SetWindowPos`. Elsewhere: Tauri's size then position.

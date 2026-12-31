@@ -18,6 +18,7 @@ use rpg_core::config::Config;
 use rpg_core::engine::Outcome;
 use rpg_core::event::Event;
 use rpg_core::flavor::TextGen;
+use rpg_core::install;
 use rpg_core::paths::Paths;
 use rpg_core::quests::state::{Offer, QuestView};
 use rpg_core::store::Store;
@@ -134,6 +135,13 @@ fn main() {
                 }
             });
             tray::setup(app, &state, toggles.clone())?;
+            // An app update leaves the installed git hooks as the old version wrote them.
+            let hook_paths = state.paths.clone();
+            std::thread::spawn(move || match install::refresh_git_hooks(&hook_paths, &install::GitEnv::inherit()) {
+                Ok(0) => {}
+                Ok(n) => log(&hook_paths, &format!("refreshed {n} git hooks")),
+                Err(e) => log(&hook_paths, &format!("refreshing git hooks: FAILED: {e:#}")),
+            });
             // Live settings: the tray and the settings commands fetch it with `app.state::<Arc<ConfigStore>>()`.
             let store = ConfigStore::new(state.paths.clone(), state.cfg.clone());
             app.manage(store.clone());

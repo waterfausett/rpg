@@ -1,7 +1,7 @@
 id = "groundhog_day"
 name = "Groundhog Day"
 tier = "silver"
-trigger = ["commit", "push", "pr_opened", "pr_merged", "review_submitted", "claude_session_end"]
+trigger = ["commit", "push", "pr_opened", "pr_merged", "review_submitted", "agent_session_end"]
 counter = { type = "meta", of = "same_unlock" }
 at = 10
 hint = "Same achievement. Again. And again."

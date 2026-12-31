@@ -56,8 +56,8 @@ Unknown fields are a load error, so a typo is reported rather than silently igno
 | `pr_opened` | GitHub | `number`, `title`, `url`, `additions`, `deletions`, `created_at`, `head_branch`, `head_repo` (the repo the branch lives in, a fork's for a PR from a fork), `state` (`OPEN`, `MERGED` or `CLOSED` when the app first saw the event; events from before 0.18.5 have none of these three), `files` (`path`, `added`, `removed`; left out when the PR changes more than 100 files) |
 | `pr_merged` | GitHub | as `pr_opened`, plus `merged_at` |
 | `review_submitted` | GitHub | `url` (of the PR) |
-| `claude_session_start` | Claude Code hook | `session_id`, `source` (`startup`, `resume`, `clear` or `compact`), `open_sessions` |
-| `claude_session_end` | Claude Code hook | `session_id`, `reason`, and when the start is known `session_minutes` and `resumed` |
+| `agent_session_start` | Claude Code or another local agent's hook | `provider` (`claude`, `codex`, ...), `session_id`, `source` (`startup`, `resume`, `clear` or `compact`, when supplied), `open_sessions` |
+| `agent_session_end` | Claude Code or another local agent's hook | `provider`, `session_id`, `reason` (when supplied), `session_minutes` and `resumed` |
 | `quest_completed` | quest (internal) | `quest_id`, `tier`, `chain` (level reached after this completion), `multiplier`, `xp`, `quest_minutes` (from accepting it to finishing it) |
 | `quest_failed` | quest (internal) | `quest_id`, `tier`, `chain_lost` (the chain level that was lost), `quest_minutes` (from accepting it to failing it) |
 | `steps_daily` | Health Connect (Android app) | `date` (`YYYY-MM-DD`, local), `steps`. One event per finished day; `ts` is the last second of that day |
@@ -78,6 +78,10 @@ Unknown fields are a load error, so a typo is reported rather than silently igno
 | `calls_daily` | call log (Android app) | `date`, `calls` (calls that connected, either way), `call_minutes`, `missed`. One per finished day, days without calls included |
 
 Older events may lack newer fields. A filter on a missing field never matches.
+
+**Deprecated kinds.** Before 0.20 Claude Code sessions had their own kinds, `claude_session_start` and `claude_session_end`. They are now agent sessions with `provider = "claude"`, and those names still work anywhere a kind is named (a rule's `trigger`, a skill's `events`, a quest's `trigger` and step `kind`): they match only Claude's sessions, as `agent_session_end` with `filter = { provider = "claude" }` would. Name `agent_session_end` instead to count every agent. A list that names both counts every agent. Stored Claude sessions were rewritten as agent sessions on upgrade; nothing earned changes.
+
+Every session end needs a start: an end with no start since the session's last end (or none at all) is dropped before rules see it, with a line in `rpg.log`.
 
 `merge_conflict_resolved` fires alongside the `commit` event, on the commit that concludes a `git merge` (or a `git pull` that merges) which stopped on conflicts. `files` lists the paths git reported as conflicted. It earns no base exp of its own: the commit already did. It doesn't fire for a clean merge, an aborted merge, a fast-forward or `git pull --rebase`, or conflicts during a rebase, cherry-pick, revert or `git stash pop`. A conflict git's `rerere` resolved from a recorded resolution still counts.
 
@@ -106,9 +110,10 @@ A filter that can never match one of the rule's `trigger` kinds is a load error 
 | `time` | `"HH:MM"` | any | the local time is exactly that minute |
 | `dates` | list of `"MM-DD"` | any | the local date is listed (`"02-29"` is allowed) |
 | `pr_open_minutes` | `{ min, max }` | `pr_merged` | merged minus created, in minutes, is within the range |
-| `session_minutes` | `{ min, max }` | `claude_session_end` | the session length is within the range (only for sessions with a known start). A resumed session is timed from its latest resume; compacting doesn't restart the clock |
-| `resumed` | `true` or `false` | `claude_session_end` | the session was resumed at some point (`claude --resume`, or an app restoring it) or not (only for sessions with a known start) |
-| `open_sessions` | `{ min }` | `claude_session_start` | at least this many Claude sessions are open, this one included |
+| `provider` | string | `agent_session_start`, `agent_session_end` | exact provider id, e.g. `"codex"` |
+| `session_minutes` | `{ min, max }` | `agent_session_end` | the session length is within the range (only for sessions with a known start). A resumed session is timed from its latest resume; compacting doesn't restart the clock |
+| `resumed` | `true` or `false` | `agent_session_end` | the session was resumed at some point (`claude --resume`, or an app restoring it) or not (only for sessions with a known start) |
+| `open_sessions` | `{ min }` | `agent_session_start` | at least this many agent sessions are open, of any provider, this one included (a start older than 12 hours with no end doesn't count) |
 | `steps` | `{ min, max }` | `steps_daily`, `steps_reached` | the day's step total (or the milestone reached) is within the range |
 | `screen_minutes`, `unlocks`, `first_use`, `data_mb`, `mobile_mb` | `{ min, max }` | `screen_daily` | that field is within the range. `first_use` is hours after midnight. A day without use has none, so it never matches it; nor does a day Android reported no data use for |
 | `last_use` | `{ min, max }` | `screen_daily`, `night` | that field is within the range: hours after midnight (a `night`'s counts past 24 after midnight). A day or night without use has none, so it never matches |
@@ -155,8 +160,8 @@ The `files` filters (`files_any`, `files_only`, `min_files`, `max_files`, `min_e
 | `per_key` | `key`, `at` | the number of matching events in this repo with this event's `data[key]` reaches exactly `at` (once per key). `key` is one top-level string field, like `"branch"`; an event without it never fires. The repo is the GitHub repo when the event has one, so worktrees count together. |
 | `run` | `at` | the last `at` events of this kind in this repo all matched, and the one before them didn't (once per run) |
 | `combo` | `kinds`, `within_minutes` | events of each kind in `kinds` happened in order within the window, in the same GitHub repo, ending with this event. The last kind must be one of the `trigger` kinds. |
-| `gap_days` | `min`, `scope` (`"ever"` / `"repo"`) | a matching event at least `min` days after the previous matching event (in this repo, or anywhere). The very first one doesn't count. |
-| `first` | `scope` (`"ever"` / `"repo"` / `"year"`) | the first event of this kind ever, in this repo, or in this calendar year |
+| `gap_days` | `min`, `scope` (`"ever"` / `"repo"`) | a matching event at least `min` days after the previous matching event (in this repo, or anywhere). The very first one doesn't count. Worktrees and clones of one GitHub repo are the same repo |
+| `first` | `scope` (`"ever"` / `"repo"` / `"year"`) | the first event of this kind ever, in this repo, or in this calendar year. Worktrees and clones of one GitHub repo are the same repo |
 | `personal_record` | `metric` (`"prs_merged_per_day"` / `"commits_per_day"` / `"pr_deletions"` / `"conflict_files"`) | this event beats the stored record. The first value only seeds the record. `conflict_files` is the number of conflicted files in one `merge_conflict_resolved`. |
 | `file_age` | `min_years` | the commit touches a file last changed at least `min_years` ago |
 | `month_every_day` | | the first matching event on the last day of a month in which every day had a matching event |
@@ -309,7 +314,7 @@ fallback = "Seven days in a row with a commit."
 # meta
 id = "achievement_hunter"
 name = "Achievement Hunter"
-trigger = ["commit", "merge_conflict_resolved", "push", "pr_opened", "pr_merged", "review_submitted", "claude_session_end"]
+trigger = ["commit", "merge_conflict_resolved", "push", "pr_opened", "pr_merged", "review_submitted", "agent_session_end"]
 counter = { type = "meta", of = "distinct_unlocks" }
 tiers = [
   { tier = "silver", at = 25 },
@@ -322,7 +327,7 @@ fallback = "Many achievements, collected."
 # skill_level
 id = "skill_master"
 name = "Skill Master"
-trigger = ["commit", "pr_merged", "review_submitted", "claude_session_end"]
+trigger = ["commit", "pr_merged", "review_submitted", "agent_session_end"]
 counter = { type = "skill_level" }
 tiers = [
   { tier = "bronze", at = 5 },
@@ -332,7 +337,7 @@ tiers = [
 fallback = "A skill, levelled."
 ```
 
-A threshold rule only runs on its `trigger` kinds, so a `meta` rule should list every kind that can unlock achievements, and a `skill_level` rule every kind a skill earns exp on (the starter skills earn on `commit`, `pr_merged`, `review_submitted` and `claude_session_end`).
+A threshold rule only runs on its `trigger` kinds, so a `meta` rule should list every kind that can unlock achievements, and a `skill_level` rule every kind a skill earns exp on (the starter skills earn on `commit`, `pr_merged`, `review_submitted` and `agent_session_end`).
 
 ## Tiers
 

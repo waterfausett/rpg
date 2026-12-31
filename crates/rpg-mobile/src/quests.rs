@@ -9,6 +9,7 @@
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveTime, TimeZone, Utc};
 use rpg_core::config::Config;
+use rpg_core::engine;
 use rpg_core::event::{Event, EventKind, Source};
 use rpg_core::quests::state::{self, Offer, QuestView, StepView};
 use rpg_core::quests::QuestDef;
@@ -238,7 +239,9 @@ pub fn accept(store: &Store, rules: &Rules, cfg: &Config, now: DateTime<Utc>) ->
         trigger,
         steps: d.steps.clone(),
     };
-    let view = state::accept(store, &offer, now)?;
+    let tz = FixedOffset::east_opt(p.offset_seconds).ok_or_else(|| anyhow!("bad UTC offset"))?;
+    // The binding has no `since`, so only what's done from now on counts, not work since the trigger.
+    let (view, _) = engine::accept_quest(store, rules, cfg, &offer, now, tz)?;
     clear(store)?;
     Ok(view)
 }

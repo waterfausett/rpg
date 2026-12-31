@@ -55,6 +55,7 @@ pub struct RawFilter {
     pub time: Option<String>,
     pub dates: Option<Vec<String>>,
     pub pr_open_minutes: Option<RawRange>,
+    pub provider: Option<String>,
     pub session_minutes: Option<RawRange>,
     pub steps: Option<RawRange>,
     pub screen_minutes: Option<RawRange>,
@@ -121,6 +122,7 @@ pub struct Filter {
     time: Option<(u32, u32)>,
     dates: Option<Vec<(u32, u32)>>,
     pr_open_minutes: Option<RawRange>,
+    provider: Option<String>,
     session_minutes: Option<RawRange>,
     steps: Option<RawRange>,
     /// Phone-day number fields (`screen_minutes`, `calls`, ...): `(data key, range)`.
@@ -138,6 +140,9 @@ pub struct Filter {
     /// Matches when the inner filter doesn't. Like every other condition it needs the fields it
     /// reads: an event without them matches neither the filter nor its `not`.
     not: Option<Box<Filter>>,
+    /// Session kinds that only match Claude's sessions: set by [`Filter::claude_only`] for kinds
+    /// named by a legacy `claude_session_*` alias, never written in a filter.
+    claude_only: Vec<EventKind>,
 }
 
 /// `branch` globs. A `!` prefix excludes: a branch matches when it matches no exclusion and
@@ -262,6 +267,7 @@ impl TryFrom<RawFilter> for Filter {
             time: r.time.map(|s| pair("time", &s, ':', 23, 59)).transpose()?,
             dates,
             pr_open_minutes: r.pr_open_minutes,
+            provider: r.provider,
             session_minutes: r.session_minutes,
             steps: r.steps,
             phone: [
@@ -308,6 +314,7 @@ impl TryFrom<RawFilter> for Filter {
             place: glob_set("place", r.place)?,
             motion: glob_set("motion", r.motion)?,
             not,
+            claude_only: Vec::new(),
         })
     }
 }
@@ -354,6 +361,7 @@ impl Filter {
             time,
             dates,
             pr_open_minutes,
+            provider,
             session_minutes,
             steps,
             phone,
@@ -368,6 +376,7 @@ impl Filter {
             place,
             motion,
             not,
+            claude_only,
         } = self;
         message.is_none()
             && title.is_none()
@@ -386,6 +395,7 @@ impl Filter {
             && time.is_none()
             && dates.is_none()
             && pr_open_minutes.is_none()
+            && provider.is_none()
             && session_minutes.is_none()
             && steps.is_none()
             && phone.is_empty()
@@ -400,6 +410,13 @@ impl Filter {
             && place.is_none()
             && motion.is_none()
             && not.is_none()
+            && claude_only.is_empty()
+    }
+
+    /// Limit events of `kinds` to Claude's sessions (see [`crate::event::resolve_kinds`]).
+    pub fn claude_only(mut self, kinds: Vec<EventKind>) -> Filter {
+        self.claude_only = kinds;
+        self
     }
 
     fn wants_files(&self) -> bool {
@@ -429,6 +446,7 @@ impl Filter {
             && (self.repo.is_none() || ev.repo.is_some())
             && (!self.wants_files() || data["files"].is_array())
             && (self.lines.is_none() || lines_keys.is_some_and(|(a, r)| num(a) && num(r)))
+            && (self.provider.is_none() || text("provider"))
             && (self.session_minutes.is_none() || num("session_minutes"))
             && (self.steps.is_none() || num("steps"))
             && self.phone.iter().all(|(k, _)| num(k))
@@ -534,6 +552,14 @@ impl Filter {
                 return false;
             }
         }
+        if let Some(provider) = &self.provider {
+            if data["provider"].as_str() != Some(provider.as_str()) {
+                return false;
+            }
+        }
+        if self.claude_only.contains(&ev.kind) && data["provider"].as_str() != Some(crate::event::CLAUDE) {
+            return false;
+        }
         if let Some(r) = &self.session_minutes {
             if !data["session_minutes"].as_f64().is_some_and(|v| in_range(r, v)) {
                 return false;
@@ -592,7 +618,7 @@ impl Filter {
             }
         }
         if let Some(min) = self.open_sessions {
-            if !data["open_sessions"].as_u64().is_some_and(|v| v >= min) {
+            if data["open_sessions"].as_u64().is_none_or(|v| v < min) {
                 return false;
             }
         }
@@ -645,14 +671,15 @@ impl Filter {
         let has = |k: &str| self.phone.iter().any(|(p, _)| *p == k);
         let screen = has("screen_minutes") || has("unlocks") || has("first_use") || has("data_mb") || has("mobile_mb") || self.category_minutes.is_some();
         let sleep = has("sleep_minutes") || has("bedtime") || has("wake");
-        let checks: [(&str, bool, &[EventKind]); 27] = [
+        let checks: [(&str, bool, &[EventKind]); 28] = [
             ("message/hash/message_length", commit_only, &[Commit]),
             ("files_any/files_only/min_files/max_files/min_extensions", self.wants_files(), &[Commit, PrOpened, PrMerged]),
             ("title", self.title.is_some(), &[PrOpened, PrMerged]),
             ("pr_open_minutes", self.pr_open_minutes.is_some(), &[PrMerged]),
-            ("session_minutes", self.session_minutes.is_some(), &[ClaudeSessionEnd]),
-            ("resumed", self.resumed.is_some(), &[ClaudeSessionEnd]),
-            ("open_sessions", self.open_sessions.is_some(), &[ClaudeSessionStart]),
+            ("provider", self.provider.is_some(), &[AgentSessionStart, AgentSessionEnd]),
+            ("session_minutes", self.session_minutes.is_some(), &[AgentSessionEnd]),
+            ("resumed", self.resumed.is_some(), &[AgentSessionEnd]),
+            ("open_sessions", self.open_sessions.is_some(), &[AgentSessionStart]),
             ("steps", self.steps.is_some(), &[StepsDaily, StepsReached]),
             ("screen_minutes/unlocks/first_use/data_mb/mobile_mb/category_minutes", screen, &[ScreenDaily]),
             ("last_use", has("last_use"), &[ScreenDaily, Night]),
@@ -780,19 +807,42 @@ mod tests {
     }
 
     #[test]
+    fn provider_selects_one_agent_for_session_rules() {
+        let f = filt("provider = 'codex'\nsession_minutes = {min = 2}");
+        assert!(f.kinds_ok(&[EventKind::AgentSessionEnd]).is_ok());
+        assert!(f.kinds_ok(&[EventKind::AgentSessionStart]).is_err());
+        let end = |id: &str| ev(EventKind::AgentSessionEnd, "2026-01-05T10:00:00Z",
+            json!({"provider": id, "session_minutes": 3}));
+        assert!(f.matches(&end("codex"), utc()));
+        assert!(!f.matches(&end("other"), utc()));
+    }
+
+    #[test]
+    fn claude_only_limits_just_its_kinds() {
+        let f = Filter::default().claude_only(vec![EventKind::AgentSessionEnd]);
+        let end = |p: &str| ev(EventKind::AgentSessionEnd, "2026-01-05T10:00:00Z", json!({"provider": p}));
+        assert!(f.matches(&end("claude"), utc()));
+        assert!(!f.matches(&end("codex"), utc()));
+        assert!(!f.matches(&ev(EventKind::AgentSessionEnd, "2026-01-05T10:00:00Z", json!({})), utc()));
+        let start = ev(EventKind::AgentSessionStart, "2026-01-05T10:00:00Z", json!({"provider": "codex"}));
+        assert!(f.matches(&start, utc()), "other kinds are unaffected");
+        assert!(f.matches(&commit(json!({})), utc()));
+    }
+
+    #[test]
     fn resumed_flag() {
-        let e = |v: Value| ev(EventKind::ClaudeSessionEnd, "2026-01-05T10:00:00Z", v);
+        let e = |v: Value| ev(EventKind::AgentSessionEnd, "2026-01-05T10:00:00Z", v);
         assert!(filt("resumed = false").matches(&e(json!({"resumed": false})), utc()));
         assert!(!filt("resumed = false").matches(&e(json!({"resumed": true})), utc()));
         assert!(filt("resumed = true").matches(&e(json!({"resumed": true})), utc()));
         assert!(!filt("resumed = false").matches(&e(json!({})), utc()));
-        assert!(filt("resumed = true").kinds_ok(&[EventKind::ClaudeSessionStart]).is_err());
+        assert!(filt("resumed = true").kinds_ok(&[EventKind::AgentSessionStart]).is_err());
     }
 
     #[test]
     fn missing_field_never_matches() {
         assert!(!filt("message = '.'").matches(&commit(json!({})), utc()));
-        let e = ev(EventKind::ClaudeSessionEnd, "2026-01-05T10:00:00Z", json!({}));
+        let e = ev(EventKind::AgentSessionEnd, "2026-01-05T10:00:00Z", json!({}));
         assert!(!filt("session_minutes = {min = 0}").matches(&e, utc()));
     }
 
@@ -845,7 +895,7 @@ mod tests {
 
     #[test]
     fn hours_wrap_and_open_sessions() {
-        let night = ev(EventKind::ClaudeSessionStart, "2026-01-05T23:00:00Z", json!({"open_sessions": 3}));
+        let night = ev(EventKind::AgentSessionStart, "2026-01-05T23:00:00Z", json!({"open_sessions": 3}));
         assert!(filt("hours = {start = 22, end = 4}").matches(&night, utc()));
         assert!(filt("open_sessions = {min = 3}").matches(&night, utc()));
         assert!(!filt("open_sessions = {min = 4}").matches(&night, utc()));

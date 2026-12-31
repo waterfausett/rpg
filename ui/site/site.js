@@ -47,8 +47,8 @@
   // Plain names for event kinds that arrive without a label of their own.
   const KIND_LABELS = {
     commit: "Commit", push: "Push", pr_opened: "Opened a PR", pr_merged: "Merged a PR", review_submitted: "Review",
-    merge_conflict_resolved: "Resolved a merge conflict", claude_session_start: "Claude session started",
-    claude_session_end: "Claude session ended",
+    merge_conflict_resolved: "Resolved a merge conflict", agent_session_start: "Agent session started",
+    agent_session_end: "Agent session ended",
   };
 
   function eventRow(ev) {
@@ -93,7 +93,7 @@
 
   const TOTAL_LABELS = [
     ["commits", "Commits"], ["prs_opened", "PRs opened"], ["prs_merged", "PRs merged"],
-    ["reviews", "Reviews"], ["sessions", "Claude sessions"],
+    ["reviews", "Reviews"], ["sessions", "Agent sessions"],
   ];
 
   async function loadCharacter() {
@@ -176,8 +176,15 @@
 
   const EVENT_PHRASES = {
     commit: "commit", push: "push", pr_opened: "opened PR", pr_merged: "merged PR", review_submitted: "review",
-    merge_conflict_resolved: "resolved merge conflict", claude_session_start: "Claude session start", claude_session_end: "Claude session",
+    merge_conflict_resolved: "resolved merge conflict",
+    agent_session_start: "agent session start", agent_session_end: "agent session",
   };
+
+  // A skill limited to one agent names it: "Claude session".
+  function eventPhrase(kind, provider) {
+    const phrase = EVENT_PHRASES[kind] || kind;
+    return provider && kind.startsWith("agent_session") ? phrase.replace("agent", provider) : phrase;
+  }
 
   // "+10 exp per commit touching *.rs in repos matching **/rpg", patterns as code.
   function earnedLine(earned) {
@@ -194,7 +201,7 @@
       });
     };
     p.appendChild(el("b", null, "+" + num(earned.xp) + " exp"));
-    p.appendChild(document.createTextNode(" per " + earned.events.map((k) => EVENT_PHRASES[k] || k).join(" or ")));
+    p.appendChild(document.createTextNode(" per " + earned.events.map((k) => eventPhrase(k, earned.provider)).join(" or ")));
     if (earned.globs) patterns(" touching ", earned.globs);
     if (earned.repos) patterns(" in repos matching ", earned.repos);
     return p;
@@ -377,9 +384,71 @@
 
   const pct = (x) => Math.round(x * 1000) / 10 + "%";
 
+  // The quest under way, on the Character and Quests tabs. The clock ticks between refreshes.
+  let active = null;
+
+  function timeLeft(ms) {
+    const s = Math.max(0, Math.ceil(ms / 1000));
+    const two = (n) => String(n).padStart(2, "0");
+    const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+    return (h ? h + ":" + two(m) : String(m)) + ":" + two(s % 60);
+  }
+
+  function tickActive() {
+    if (!active) return;
+    const end = new Date(active.deadline).getTime();
+    const left = end - Date.now();
+    const total = Math.max(1, end - new Date(active.accepted_at).getTime());
+    const text = left > 0 ? timeLeft(left) + " left" : active.has_github_step ? "checking GitHub…" : "time's up";
+    document.querySelectorAll(".activequest").forEach((box) => {
+      box.querySelector(".left").textContent = text;
+      box.querySelector(".afill").style.width = Math.max(0, Math.min(100, (100 * left) / total)) + "%";
+    });
+  }
+
+  function activeCard(a) {
+    const card = el("div", "ach quest unlocked t-" + (TIERS.includes(a.tier) ? a.tier : "gold"));
+    const head = el("div", "ahead");
+    head.append(tierLabel(a.tier), el("span", "left"));
+    head.querySelector(".tier").append(" quest under way");
+    card.append(head, el("div", "name", a.name));
+    if (a.hint) card.appendChild(el("div", "desc", a.hint));
+    const steps = el("ul", "qsteps");
+    let next = true;
+    a.steps.forEach((s) => {
+      const done = s.have >= s.need;
+      const suffix = " ×" + s.need;
+      const base = s.need > 1 && s.label.endsWith(suffix) ? s.label.slice(0, -suffix.length) : s.label;
+      steps.appendChild(el("li", done ? "done" : next ? "next" : "", s.need > 1 ? base + " " + s.have + "/" + s.need : base));
+      if (!done) next = false;
+    });
+    card.appendChild(steps);
+    if (a.target) {
+      const aim = el("div", "aim");
+      aim.appendChild(el("b", null, a.target.name));
+      if (a.target.title) aim.appendChild(el("span", null, a.target.title));
+      aim.appendChild(el("small", null, "Only this " + a.target.scope + " counts"));
+      card.appendChild(aim);
+    }
+    const bar = el("div", "abar");
+    bar.appendChild(el("div", "afill"));
+    card.append(bar, el("div", "meta", "+" + num(a.reward) + " exp · chain ×" + Math.round(a.multiplier * 100) / 100 + " at stake"));
+    return card;
+  }
+
+  function renderActive(a) {
+    active = a || null;
+    document.querySelectorAll(".activequest").forEach((box) => {
+      box.hidden = !active;
+      box.replaceChildren(...(active ? [activeCard(active)] : []));
+    });
+    tickActive();
+  }
+
   // When quests are switched off, the Quests tab shows only a note saying so.
   async function loadQuests() {
     const q = await api("/api/quests");
+    renderActive(q.active);
     $("questsoff").hidden = q.enabled;
     $("questbody").hidden = !q.enabled;
     if (!q.enabled) return;
@@ -443,7 +512,8 @@
   function refresh() {
     // The header bar always needs the character; other tabs load their own data.
     const jobs = [loadCharacter()];
-    if (current !== "character") jobs.push(loaders[current]());
+    // The Character tab shows the quest under way too.
+    jobs.push(current === "character" ? loadQuests() : loaders[current]());
     Promise.all(jobs).catch((e) => console.error(e));
   }
 
@@ -459,4 +529,5 @@
   loadAchievements().catch(() => {});
   refresh();
   setInterval(refresh, 5000);
+  setInterval(tickActive, 1000);
 })();

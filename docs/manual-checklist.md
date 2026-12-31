@@ -5,14 +5,19 @@ The automated and scripted checks cannot see these. Do them once on your machine
 ## Overlay
 - [ ] Focus stays in the terminal: type in a terminal, commit, and keep typing while the pop-up and banner appear. No keystroke is lost and the terminal title bar stays active.
 - [ ] XP pop-up shows bottom-right on the primary display for about 3s and stacks upward on rapid commits.
-- [ ] Banner (gold, style B) shows top-center for about 8s, and **clicking it dismisses it** early.
+- [ ] Banner (Broadcast, the default) shows top-center for about 8s, and **clicking it dismisses it** early. Settings → Notifications → **Banner style** switches between Broadcast and Classic, and the next banner (or ▶ Test) uses the new style.
 - [ ] While a banner shows, clicking in the glow around it (outside the banner's border) reaches the window underneath; clicking the banner itself still dismisses it.
 - [ ] Clicking in the pop-up area passes through to the window underneath.
 - [ ] Real transparency: only the pill and banner are visible, with no white or black rectangle around them.
 - [ ] No taskbar button and no Alt+Tab entry for the overlay windows. No console window flashes on commit.
 - [ ] A commit that takes a skill to a new level shows a teal `▲ <Skill> Lv N` pop-up after the exp pop-up, with no banner or sound.
 - [ ] An unlock announced as a toast (a bronze achievement by default) shows a pill `✦ <name>  +N exp` with a tier-colored border and glow, and plays no sound.
-- [ ] Each tier's banner (try `[announce] all = "banner"`) has its own border, heading, name glow, reward line and background tint, and still looks like the same gold-banner frame:
+- [ ] Broadcast: a dark band with edge lines, no frame, in the Grenze and Alegreya fonts (not Georgia), even on the first banner after launch. The intro line opens, the name slams in, the text types out, and the exp stamps down when the typing ends. Hovering doesn't stop the typing.
+- [ ] Broadcast tiers (▶ Test each): Bronze plain and dim; Silver brighter; Gold a gold-filled name with diamond ornaments; Platinum a chrome name with a sweep, double edges and an intro line that decodes from noise; Legendary glitches in over a nebula with rising embers, its edges reach the window's edge with light running along them; Celestial adds an aurora name, stars and a pillar of light.
+- [ ] Broadcast level up shows the previous level first, then ticks to the new one.
+- [ ] Broadcast quest offer: crimson, with "The System offers you a <tier> contract.", goal, Accept / Pass and stakes; the bottom edge burns in from both ends; it fits the window at Celestial.
+- [ ] Broadcast with reduced motion: a fade in and out, text shown at once, no particles, glitch or pillar.
+- [ ] Classic (each item below): each tier's banner (try `[announce] all = "banner"`) has its own border, heading, name glow, reward line and background tint, and still looks like the same gold-banner frame:
   - [ ] Bronze: copper (`#cd7f32`), soft glow, normal pop.
   - [ ] Silver: grey (`#c0c8d0`), slightly stronger glow, normal pop. Easy to tell apart from platinum.
   - [ ] Gold: gold (`#ffc83d`), strong glow, a bigger pop and one border flash as it lands.
@@ -65,7 +70,7 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 ### Offer banner
 - [ ] One offer per tier (bronze to celestial) has a crimson border and dark crimson radial background, warmed slightly by the tier. The header `◆ GOLD QUEST OFFERED ◆` is in the tier color and the glow grows with the tier.
 - [ ] Gold and up: bigger pop and a flash. Platinum and up: light sweep. Legendary and up: pulsing glow behind the banner. Celestial: star field and aurora name.
-- [ ] The name, the text, the goal line (`<steps> · 15 min · 400 exp × 1.5 = 600`), the Accept (filled) and Pass (outline) buttons and the stakes line all fit with nothing cut off. The frame is 540 wide and grows from 200 to 320 tall with the text (up to 5 lines, then "…"). Try a long name, a long LLM text and a 3-step goal; clicks just below a short frame reach the window underneath, and the legendary pulse matches the frame's height.
+- [ ] The name, the text, the goal line (`<steps> · 15 min · 400 exp × 1.5 = 600`), the Accept (filled) and Pass (outline) buttons and the stakes line all fit with nothing cut off. The frame is 540 wide and grows from 200 to 520 tall with the text (400 characters, the longest LLM text, show in full). Try a long name, a long LLM text and a 3-step goal; clicks just below a short frame reach the window underneath, and the legendary pulse matches the frame's height.
 - [ ] Stakes copy at passes 0, 1 and 2: "3 more passes breaks it", "2 more passes breaks it", "passing breaks it".
 - [ ] The fuse along the bottom edge shrinks right to left over `offer_seconds` (set about 10 to check), with a flickering spark at the tip and smoke puffs.
 - [ ] Ignore: the fuse running out exits normally and counts as a pass.
@@ -95,6 +100,11 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 - [ ] When a "checking GitHub…" pill resolves, it narrows smoothly and the space it gave up passes clicks through again.
 - [ ] Complete a quest (ideally at gold, platinum and legendary): the pill takes the tier's color, border and glow (a sweep from platinum, a gradient border from legendary) and reads "Quest complete! +N". It fades after about 3.5 s, then clicks pass through everywhere. Any level-up or achievement it caused announces as usual.
 - [ ] Let one expire: the pill turns grey with a struck-through `0:00`, shakes, reads "Quest failed · chain lost" and fades.
+- [ ] A quest tied to a PR (`same = "pr"`): the offer's goal line names it (`app #3`), and the pill's card shows its name, title and "Only this PR counts" without cutting off the card.
+- [ ] Accept a `same = "pr"` merge quest whose PR merged while the offer was up: the quest completes, at once or within a few seconds (when the poll finds the merge), and the pill shows its completed look.
+- [ ] While Ship It (Speedrun) is offered, push and open the PR, then accept: the quest completes. With only the push done, the pill starts with the first dot filled.
+- [ ] Open a PR, then commit to its branch right away (with Ship It (Speedrun) at `chance = 1.0`): no offer appears, and `rpg.log` says the branch already has an open PR. On a branch with no PR, the offer appears within a few seconds.
+- [ ] Accept Ship It (Speedrun) just after opening a PR the app doesn't know about yet: the pill reads "PR already open · called off"; no failure is recorded and the chain is kept.
 - [ ] With reduced motion: no pop or shake, the hurry state is a steady red glow, and pills fade out.
 
 ### State
@@ -105,6 +115,7 @@ Use a quest file with `chance = 1.0` (and `cooldown_hours = 0`, `min_gap_minutes
 
 ### Character sheet
 - [ ] With quests enabled, the character sheet's Quests tab shows the chain and multiplier, the best chain, completions and failures, a log of resolved quests tinted by tier, and a board of every quest (disabled ones with an "off" badge). With quests off, the tab shows only a note saying quests are off; turning them on fills it in within a few seconds.
+- [ ] With a quest under way, a card on the Character and Quests tabs shows its steps, target, reward and a ticking time left; it goes away when the quest ends.
 - [ ] The quest's exp shows in the exp column of its log row. In the event log, a completed quest's row shows its reward as "+N exp" in the exp column, with no base exp.
 - [ ] `[quests] enabled = false`, or Quests turned off in the tray (then reload the sheet), hides the section. It still looks right at about 400px wide and with reduced motion.
 

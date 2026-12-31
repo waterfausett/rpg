@@ -1,15 +1,16 @@
 //! The overlay: a click-through corner window for "+N exp" toasts, a small window just for
 //! the quest timer pill in the same corner, and a top-center window for the Gold Banner.
 //! Drives the `Presenter` and resolves banner flavor text lazily.
-use crate::presenter::{Banner, BannerKind, Presenter, Toast};
+use crate::presenter::{self, Banner, BannerKind, Presenter, Toast};
 use crate::runtime::{local_offset, log, panic_message, AppState, OutcomeSink, Runtime};
 use crate::tray::Toggles;
 use crate::{platform, sound};
 use rpg_core::engine::{Outcome, Unlock};
 use rpg_core::event::Event;
 use rpg_core::flavor;
+use rpg_core::config::BannerStyle;
 use rpg_core::paths::Paths;
-use rpg_core::quests::state::{Offer, QuestStatus, QuestView};
+use rpg_core::quests::state::{Offer, QuestStatus, QuestView, Target};
 use rpg_core::rules::{Announce, Tier};
 use serde::{Deserialize, Serialize};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -25,10 +26,10 @@ const TOAST_SIZE: (f64, f64) = (360.0, 400.0);
 /// The closed pill (270x34) plus `PILL_MARGIN` all round: the pill window's size until the
 /// page reports the real one.
 const PILL_SIZE: (f64, f64) = (286.0, 50.0);
-/// The banner frame is 540 wide and grows with its text from 200 to 320 tall (CSS
+/// The banner frame is 540 wide and grows with its text from 200 to 520 tall (CSS
 /// `min-height` / `max-height`); the window fits the tallest frame plus BANNER_INSET on every
 /// side so the tier glow (up to 32px, plus the flash) is not cut off at the window edge.
-const BANNER_SIZE: (f64, f64) = (620.0, 400.0);
+const BANNER_SIZE: (f64, f64) = (620.0, 600.0);
 /// The frame before the page reports its real rect (`banner-rect`): the smallest one.
 const BANNER_FRAME: Rect = Rect { x: BANNER_INSET, y: BANNER_INSET, w: 540.0, h: 200.0 };
 /// Must match the `.ach-b` `inset` in `ui/overlay/overlay.css`.
@@ -60,7 +61,11 @@ const ANSWERED_WATCHDOG: Duration = Duration::from_secs(2);
 struct BannerPayload {
     id: u64,
     kind: &'static str,
+    /// "broadcast" or "classic" (`[announce] style`).
+    style: &'static str,
     title: String,
+    /// The System's opening line, shown by the Broadcast style in place of `title`.
+    intro: String,
     name: String,
     text: String,
     reward: String,
@@ -75,6 +80,8 @@ struct QuestOfferPayload {
     tier_label: &'static str,
     /// The step labels, in order.
     goal: String,
+    /// The one PR, repo or branch that counts.
+    target: Option<Target>,
     minutes: u32,
     xp: u64,
     multiplier: f64,
@@ -113,6 +120,7 @@ struct QuestPayload {
     steps: Vec<StepPayload>,
     reward: u64,
     multiplier: f64,
+    target: Option<Target>,
 }
 
 #[derive(Serialize, Clone)]
@@ -521,6 +529,9 @@ fn build_window(
     if let Err(e) = platform::make_non_activating(&win) {
         log(paths, &format!("{label}: could not make non-activating: {e:#}"));
     }
+    if let Err(e) = platform::disable_transitions(&win) {
+        log(paths, &format!("{label}: could not turn off the show animation: {e:#}"));
+    }
     Ok(win)
 }
 
@@ -650,6 +661,7 @@ fn quest_payload(v: &QuestView) -> QuestPayload {
             QuestStatus::Completed => "completed",
             QuestStatus::Failed => "failed",
             QuestStatus::Cancelled => "cancelled",
+            QuestStatus::Voided => "voided",
         },
         name: v.name.clone(),
         tier_label: v.tier.label(),
@@ -657,6 +669,7 @@ fn quest_payload(v: &QuestView) -> QuestPayload {
         steps: v.steps.iter().map(|s| StepPayload { label: s.label.clone(), have: s.have, need: s.need }).collect(),
         reward: v.reward,
         multiplier: v.multiplier,
+        target: v.target.clone(),
     }
 }
 
@@ -742,9 +755,9 @@ fn show_banner(inner: &Arc<Inner>, id: u64, mut b: Banner) {
         }
         b.text_ready = true;
     }
-    let (sound_cfg, offer_seconds) = {
+    let (sound_cfg, offer_seconds, style) = {
         let cfg = inner.state.cfg.read().unwrap_or_else(|p| p.into_inner());
-        (cfg.sound.clone(), cfg.quests.offer_seconds)
+        (cfg.sound.clone(), cfg.quests.offer_seconds, cfg.announce.style)
     };
     let offer_id = b.offer.as_ref().map(|(oid, _)| *oid);
     {
@@ -772,7 +785,7 @@ fn show_banner(inner: &Arc<Inner>, id: u64, mut b: Banner) {
         let paths = inner.state.paths.clone();
         sound::play(&b.sound_key, &sound_cfg, &paths.sounds(), muted, move |msg| log(&paths, &msg));
         let _ = win.show();
-        if let Err(e) = inner.app.emit_to(BANNER, "banner", payload(id, &b, offer_seconds)) {
+        if let Err(e) = inner.app.emit_to(BANNER, "banner", payload(id, &b, offer_seconds, style)) {
             log(&inner.state.paths, &format!("emitting banner failed: {e}"));
         }
         f.banner_hovered = false;
@@ -828,7 +841,7 @@ fn pass_clicks_outside_banner(inner: &Arc<Inner>, id: u64) {
     }
 }
 
-fn payload(id: u64, b: &Banner, offer_seconds: u64) -> BannerPayload {
+fn payload(id: u64, b: &Banner, offer_seconds: u64, style: BannerStyle) -> BannerPayload {
     BannerPayload {
         id,
         kind: match b.kind {
@@ -838,7 +851,9 @@ fn payload(id: u64, b: &Banner, offer_seconds: u64) -> BannerPayload {
             BannerKind::Notice => "notice",
             BannerKind::QuestOffer => "quest_offer",
         },
+        style: style.as_str(),
         title: b.title.clone(),
+        intro: presenter::intro(b),
         name: b.name.clone(),
         text: b.text.clone(),
         reward: b.reward.clone(),
@@ -847,6 +862,7 @@ fn payload(id: u64, b: &Banner, offer_seconds: u64) -> BannerPayload {
             offer_id: *offer_id,
             tier_label: o.tier.label(),
             goal: o.step_labels.join(" → "),
+            target: o.binding.target.clone(),
             minutes: o.minutes,
             xp: o.xp,
             multiplier: o.multiplier,
@@ -1054,36 +1070,52 @@ fallback = "LADDER"
             max_passes: 3,
             has_github_step: true,
             trigger: ev,
-            binding: Default::default(),
+            binding: rpg_core::quests::state::Binding {
+                target: Some(Target { scope: "PR".into(), name: "app #3".into(), title: None }),
+                ..Default::default()
+            },
             steps: vec![],
         };
         let mut p = Presenter::new();
         p.offer(9, offer);
         let b = p.next_banner().unwrap();
-        let v = serde_json::to_value(payload(3, &b, 60)).unwrap();
+        let v = serde_json::to_value(payload(3, &b, 60, BannerStyle::Broadcast)).unwrap();
         assert_eq!(v["kind"], "quest_offer");
+        assert_eq!(v["style"], "broadcast");
+        assert_eq!(v["intro"], "The System offers you a Gold contract.");
         assert_eq!(v["tier"], "Gold");
         assert_eq!(
             v["quest"],
             serde_json::json!({
-                "offer_id": 9, "tier_label": "Gold", "goal": "push → pr_opened", "minutes": 15, "xp": 400,
+                "offer_id": 9, "tier_label": "Gold", "goal": "push → pr_opened",
+                "target": { "scope": "PR", "name": "app #3", "title": null }, "minutes": 15, "xp": 400,
                 "multiplier": 1.5, "next_multiplier": 2.0, "reward": 600, "passes_left": 2, "offer_seconds": 60
             })
         );
         let mut p = Presenter::new();
         p.notice(false, "x", "y");
-        let v = serde_json::to_value(payload(4, &p.next_banner().unwrap(), 60)).unwrap();
+        let v = serde_json::to_value(payload(4, &p.next_banner().unwrap(), 60, BannerStyle::Classic)).unwrap();
         assert!(v["quest"].is_null(), "other banners carry no quest");
+        assert_eq!(v["style"], "classic");
     }
 
     #[test]
     fn banner_window_leaves_room_for_the_glow() {
         let css = include_str!("../../../ui/overlay/overlay.css");
         assert!(css.contains(&format!("inset: {BANNER_INSET}px")), "overlay.css .ach-b inset != BANNER_INSET");
-        assert!(css.contains("min-height: 200px") && css.contains("max-height: 320px"), "overlay.css .ach-b height range");
-        // The frame is 540 wide and at most 320 tall, with room for the strongest glow (32px) around it.
-        assert_eq!((BANNER_SIZE.0 - 2.0 * BANNER_INSET, BANNER_SIZE.1 - 2.0 * BANNER_INSET), (540.0, 320.0));
+        assert!(css.contains("min-height: 200px") && css.matches("max-height: 520px").count() == 2, "overlay.css .ach-b / .bc-b height range");
+        // The frame is 540 wide and at most 520 tall, with room for the strongest glow (32px) around it.
+        assert_eq!((BANNER_SIZE.0 - 2.0 * BANNER_INSET, BANNER_SIZE.1 - 2.0 * BANNER_INSET), (540.0, 520.0));
         assert_eq!((BANNER_FRAME.x, BANNER_FRAME.y, BANNER_FRAME.w, BANNER_FRAME.h), (BANNER_INSET, BANNER_INSET, 540.0, 200.0));
+    }
+
+    /// The longest LLM text (400 characters) takes 7 lines in the banner; no style or kind may clip it.
+    #[test]
+    fn banner_text_is_not_clamped_short_of_the_longest_text() {
+        let css = include_str!("../../../ui/overlay/overlay.css");
+        let clamps: Vec<u32> =
+            css.split("-webkit-line-clamp: ").skip(1).map(|s| s.split(';').next().unwrap().trim().parse().unwrap()).collect();
+        assert!(!clamps.is_empty() && clamps.iter().all(|&n| n >= 8), "line clamps: {clamps:?}");
     }
 
     #[test]
@@ -1148,6 +1180,7 @@ fallback = "LADDER"
             multiplier: 1.5,
             status: QuestStatus::Checking,
             has_github_step: true,
+            target: Some(Target { scope: "PR".into(), name: "app #3".into(), title: Some("Fix it".into()) }),
         };
         let v = serde_json::to_value(quest_payload(&view)).unwrap();
         assert_eq!(
@@ -1155,6 +1188,7 @@ fallback = "LADDER"
             serde_json::json!({
                 "row_id": 7, "status": "checking", "name": "Ship It", "tier_label": "Platinum",
                 "deadline_ms": 1_800_000_000_123_i64, "reward": 1200, "multiplier": 1.5,
+                "target": { "scope": "PR", "name": "app #3", "title": "Fix it" },
                 "steps": [{ "label": "Push", "have": 1, "need": 1 }, { "label": "Open a PR", "have": 0, "need": 1 }]
             })
         );
@@ -1163,6 +1197,7 @@ fallback = "LADDER"
             (QuestStatus::Completed, "completed"),
             (QuestStatus::Failed, "failed"),
             (QuestStatus::Cancelled, "cancelled"),
+            (QuestStatus::Voided, "voided"),
         ] {
             assert_eq!(quest_payload(&QuestView { status: s, ..view.clone() }).status, want);
         }

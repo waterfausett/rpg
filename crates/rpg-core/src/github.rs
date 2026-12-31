@@ -145,14 +145,17 @@ pub fn open_heads(events: &[Event]) -> Vec<OpenHead> {
     let mut heads: Vec<OpenHead> = events
         .iter()
         .filter(|e| e.kind == EventKind::PrOpened && e.data["state"] == "OPEN")
-        .filter_map(|e| {
-            let branch = e.data["head_branch"].as_str().filter(|b| !b.is_empty())?;
-            let head_repo = e.data["head_repo"].as_str().filter(|r| !r.is_empty()).map(String::from);
-            Some(OpenHead { repo: e.repo.clone()?, head_repo, branch: branch.to_string() })
-        })
+        .filter_map(pr_head)
         .collect();
     heads.dedup();
     heads
+}
+
+/// The head of the PR that `ev` (a PR event) is about, open or not, if it knows its head branch.
+pub fn pr_head(ev: &Event) -> Option<OpenHead> {
+    let branch = ev.data["head_branch"].as_str().filter(|b| !b.is_empty())?;
+    let head_repo = ev.data["head_repo"].as_str().filter(|r| !r.is_empty()).map(String::from);
+    Some(OpenHead { repo: ev.repo.clone()?, head_repo, branch: branch.to_string() })
 }
 
 /// Read the [`OPEN_PRS_KEY`] meta value. Missing or unreadable means no known open PRs.

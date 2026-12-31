@@ -43,6 +43,8 @@ const CHECK_CAP: chrono::Duration = chrono::Duration::seconds(30);
 const OFFER_GRACE_SECS: i64 = 300;
 /// After a failed quest expiry, how long until it is tried again.
 const EXPIRE_RETRY: chrono::Duration = chrono::Duration::seconds(60);
+/// How long an offer waits for a fresh GitHub poll before it is shown anyway.
+const HOLD_CAP: chrono::Duration = chrono::Duration::seconds(10);
 
 /// Shared app state. The presenter lives inside the overlay's `OutcomeSink` (Task 10).
 #[derive(Clone)]
@@ -158,6 +160,9 @@ fn process_inbox_with(state: &AppState, process: ProcessFn) -> Result<Vec<(Event
                 continue;
             }
         };
+        if let Some(why) = &outcome.dropped {
+            log(&state.paths, &format!("event {} ({}) dropped: {why}", ev.id, ev.kind.as_str()));
+        }
         if let Err(e) = std::fs::remove_file(&path) {
             // Harmless if it lingers: the engine ignores already-recorded event ids.
             log(&state.paths, &format!("could not delete {}: {e}", path.display()));
@@ -253,6 +258,8 @@ pub(crate) struct QuestRuntime {
     next_id: u64,
     /// The offer waiting for an answer: id, offer, when it was raised.
     pending: Option<(u64, Offer, DateTime<Utc>)>,
+    /// An offer not shown yet, waiting for a poll to say whether its branch has an open PR.
+    held: Option<HeldOffer>,
     /// Row id of the quest that already had its deadline GitHub check.
     checked: Option<i64>,
     /// When the running GitHub check started.
@@ -267,12 +274,21 @@ pub(crate) struct QuestRuntime {
     expire_retry_at: Option<DateTime<Utc>>,
 }
 
+struct HeldOffer {
+    offer: Offer,
+    since: DateTime<Utc>,
+    /// Only a poll that began after this poke counts.
+    poke: u64,
+    polled: bool,
+}
+
 impl QuestRuntime {
     pub(crate) fn new(enabled: bool, poke: Box<dyn Fn() -> u64 + Send>) -> QuestRuntime {
         QuestRuntime {
             enabled,
             next_id: 0,
             pending: None,
+            held: None,
             checked: None,
             checking_since: None,
             check_poke: 0,
@@ -435,11 +451,29 @@ fn run_once(state: &AppState, sink: &dyn OutcomeSink, away: bool, quest: &mut Qu
         Ok(_) => {}
         Err(e) => log(&state.paths, &format!("inbox drain failed: {e:#}")),
     }
+    withdraw_moot_offer(state, sink, quest);
+}
+
+/// Withdraw the pending offer (not a pass) once a poll shows it can't be won: its branch already
+/// had an open PR, or its PR merged in a way that doesn't count.
+fn withdraw_moot_offer(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime) {
+    let Some((id, offer, _)) = &quest.pending else { return };
+    let id = *id;
+    let now = Utc::now();
+    match quests::state::is_moot(&state.store, offer, now, local_offset(now)) {
+        Ok(false) => {}
+        Ok(true) => {
+            quest.pending = None;
+            log(&state.paths, &format!("quest offer {id} withdrawn: it can't be won any more"));
+            guarded(state, "quest offer withdrawal", || sink.quest_offer_withdrawn(id));
+        }
+        Err(e) => log(&state.paths, &format!("checking quest offer {id} failed: {e:#}")),
+    }
 }
 
 /// Offer the first quest one of `events` (in order) triggers, if an offer may be shown now.
 fn maybe_offer(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, events: &[Event], now: DateTime<Utc>) {
-    if !quest.enabled || quest.pending.is_some() || events.is_empty() || !sink.offers_allowed() {
+    if !quest.enabled || quest.pending.is_some() || quest.held.is_some() || events.is_empty() || !sink.offers_allowed() {
         return;
     }
     let rules = state.rules.read().unwrap_or_else(|p| p.into_inner());
@@ -450,15 +484,49 @@ fn maybe_offer(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntim
     for ev in events {
         match store_call(state, || quests::state::offer_for(&state.store, &rules.quests, &cfg, ev, now, tz, &mut || fastrand::f64())) {
             Ok(Some(offer)) => {
-                quest.next_id += 1;
-                let id = quest.next_id;
-                quest.pending = Some((id, offer.clone(), now));
-                guarded(state, "quest offer", || sink.quest_offer(id, offer));
+                // The last poll may be too old to know this branch's PR: ask again first.
+                if offer.binding.unless_open.is_some() && cfg.github.enabled {
+                    let poke = (quest.poke)();
+                    quest.held = Some(HeldOffer { offer, since: now, poke, polled: false });
+                } else {
+                    show_offer(state, sink, quest, offer, now);
+                }
                 return;
             }
             Ok(None) => {}
             Err(e) => log(&state.paths, &format!("quest offer for {} failed: {e:#}", ev.id)),
         }
+    }
+}
+
+fn show_offer(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, offer: Offer, now: DateTime<Utc>) {
+    quest.next_id += 1;
+    let id = quest.next_id;
+    quest.pending = Some((id, offer.clone(), now));
+    guarded(state, "quest offer", || sink.quest_offer(id, offer));
+}
+
+/// Once the poll a held offer waits for is done (or `HOLD_CAP` is up), show it, or take it back
+/// if its branch turned out to have an open PR or offers aren't allowed any more.
+fn release_held(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, now: DateTime<Utc>) {
+    let Some(held) = quest.held.take_if(|h| h.polled || now - h.since >= HOLD_CAP) else { return };
+    let has_pr = quests::state::branch_has_open_pr(&state.store, &held.offer).unwrap_or_else(|e| {
+        log(&state.paths, &format!("checking held quest {} failed: {e:#}", held.offer.quest_id));
+        false
+    });
+    if !has_pr && sink.offers_allowed() {
+        show_offer(state, sink, quest, held.offer, now);
+        return;
+    }
+    if has_pr {
+        log(&state.paths, &format!("quest {} not offered: its branch already has an open PR", held.offer.quest_id));
+    }
+    retract_held(state, &held.offer);
+}
+
+fn retract_held(state: &AppState, offer: &Offer) {
+    if let Err(e) = quests::state::retract(&state.store, offer) {
+        log(&state.paths, &format!("retracting quest {} failed: {e:#}", offer.quest_id));
     }
 }
 
@@ -473,6 +541,9 @@ fn handle(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, ms
         Msg::Polled(seen) => {
             if quest.checking_since.is_some() && seen >= quest.check_poke {
                 quest.polled = true;
+            }
+            if let Some(held) = quest.held.as_mut().filter(|h| seen >= h.poke) {
+                held.polled = true;
             }
         }
         Msg::Answer(id, yes) => answer(state, sink, quest, id, yes, now),
@@ -518,12 +589,18 @@ fn answer(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime, id
             return;
         }
     }
-    match store_call(state, || quests::state::accept(&state.store, &offer, now)) {
-        Ok(view) => {
+    let rules = state.rules.read().unwrap_or_else(|p| p.into_inner());
+    let res = store_call(state, || engine::accept_quest(&state.store, &rules, &cfg, &offer, now, local_offset(now)));
+    drop(rules);
+    match res {
+        Ok((view, completed)) => {
             quest.checked = None;
             quest.checking_since = None;
-            let github = view.has_github_step;
+            let github = view.status == QuestStatus::Active && view.has_github_step;
             guarded(state, "quest update", || sink.quest_update(view));
+            if let Some(done) = completed {
+                guarded(state, "presenting a batch", || sink.present(vec![done], false));
+            }
             if github && cfg.github.enabled {
                 (quest.poke)();
             }
@@ -536,6 +613,9 @@ fn set_quests(state: &AppState, sink: &dyn OutcomeSink, quest: &mut QuestRuntime
     quest.enabled = on;
     if on {
         return;
+    }
+    if let Some(held) = quest.held.take() {
+        retract_held(state, &held.offer);
     }
     if let Some((id, _, _)) = quest.pending.take() {
         guarded(state, "quest offer withdrawal", || sink.quest_offer_withdrawn(id));
@@ -634,6 +714,9 @@ fn next_wait(state: &AppState, quest: &QuestRuntime, now: DateTime<Utc>) -> Dura
     if let Some((_, _, at)) = &quest.pending {
         wait = wait.min(*at + offer_ttl(&read(&state.cfg)) - now);
     }
+    if let Some(held) = &quest.held {
+        wait = wait.min(held.since + HOLD_CAP - now);
+    }
     if let Some(since) = quest.checking_since {
         wait = wait.min(since + CHECK_CAP - now);
     } else if let Some(retry) = quest.expire_retry_at {
@@ -676,6 +759,7 @@ fn process_loop(state: &AppState, sink: &dyn OutcomeSink, rx: &Receiver<Msg>, qu
             handle(state, sink, quest, m, Utc::now());
         }
         run_once(state, sink, false, quest);
+        release_held(state, sink, quest, Utc::now());
         deadline_check(state, sink, quest, Utc::now());
     }
 }
@@ -722,7 +806,8 @@ fn poll_github(state: &AppState, tx: &Sender<Msg>) -> Result<usize> {
 const IDLE: Duration = Duration::from_secs(60);
 
 /// Poll every `poll_minutes` while `github.enabled`; idle otherwise. A send on `wake`
-/// (settings changed, or a quest poke: accepted with a GitHub step, or at its deadline)
+/// (settings changed, or a quest poke: before an `unless_open_pr` offer, when a quest with a
+/// GitHub step is accepted, or at its deadline)
 /// re-reads the settings and, if enabled, polls right away. Errors (no `gh`, logged out,
 /// API errors) are logged once per failure streak and the poll is skipped until the next
 /// interval. Every poll attempt, failed or not, sends `Polled` to the inbox thread, carrying
@@ -1177,6 +1262,116 @@ fallback = "Commit more."
         let before = sink.offers().len();
         live_commit(&f, &sink, &mut q);
         assert_eq!(sink.offers().len(), before, "off: commits raise nothing");
+    }
+
+    #[test]
+    fn a_merge_while_the_offer_is_up_completes_it_on_accept() {
+        let quest = QUEST
+            .replace(COMMIT_STEP, r#"steps = [{ kind = "pr_merged" }]"#)
+            .replace("trigger = [\"commit\"]", "trigger = [\"pr_opened\"]\nsame = \"pr\"");
+        let f = fixture(Rules { quests: vec![rpg_core::quests::parse_quest(&quest).unwrap()], ..Rules::default() }, None);
+        let sink = RecSink::default();
+        let mut q = quiet();
+        let mut pr = |kind, url: &str| {
+            let e = Event::new(kind, Source::Github, Some("o/r".into()), serde_json::json!({ "url": url }));
+            inbox::write_event(&f.state.paths.inbox(), &e).unwrap();
+            run_once(&f.state, &sink, false, &mut q);
+            q.pending.is_some()
+        };
+        assert!(pr(EventKind::PrOpened, "u/1"));
+        assert!(pr(EventKind::PrMerged, "u/2"), "another PR merged: the offer stays");
+        assert!(pr(EventKind::PrMerged, "u/1"), "its merge counts, so it stays too");
+        let shown = sink.presented.lock().unwrap().len();
+        handle(&f.state, &sink, &mut q, Msg::Answer(sink.offers()[0].0, true), Utc::now());
+        assert_eq!(sink.updates(), vec![QuestStatus::Completed]);
+        assert_eq!(sink.presented.lock().unwrap().len(), shown + 1, "its exp is announced");
+        assert!(f.state.store.active_quest().unwrap().is_none());
+    }
+
+    #[test]
+    fn offer_is_withdrawn_when_its_pr_merges_without_counting() {
+        let quest = QUEST
+            .replace(COMMIT_STEP, r#"steps = [{ kind = "pr_merged", filter = { files_any = ["tests/*"] } }]"#)
+            .replace("trigger = [\"commit\"]", "trigger = [\"pr_opened\"]\nsame = \"pr\"");
+        let f = fixture(Rules { quests: vec![rpg_core::quests::parse_quest(&quest).unwrap()], ..Rules::default() }, None);
+        let sink = RecSink::default();
+        let mut q = quiet();
+        for kind in [EventKind::PrOpened, EventKind::PrMerged] {
+            let e = Event::new(kind, Source::Github, Some("o/r".into()), serde_json::json!({ "url": "u/1" }));
+            inbox::write_event(&f.state.paths.inbox(), &e).unwrap();
+            run_once(&f.state, &sink, false, &mut q);
+        }
+        assert!(q.pending.is_none());
+        assert_eq!(*sink.withdrawn.lock().unwrap(), vec![sink.offers()[0].0]);
+        assert_eq!(passes(&f), 0, "not a pass");
+    }
+
+    /// A live commit on `feat/x` in o/r that rolls an `unless_open_pr` quest.
+    fn held_fixture() -> (Fixture, RecSink, QuestRuntime, Arc<AtomicUsize>) {
+        let f = quest_fixture_with("same = \"repo\"\nunless_open_pr = true\nsteps = [{ kind = \"pr_opened\" }]");
+        let sink = RecSink::default();
+        let (mut q, pokes) = counting();
+        let data = serde_json::json!({ "github_repo": "o/r", "branch": "feat/x" });
+        inbox::write_event(&f.state.paths.inbox(), &Event::new(EventKind::Commit, Source::Git, Some("C:/repo".into()), data)).unwrap();
+        run_once(&f.state, &sink, false, &mut q);
+        assert!(q.held.is_some() && sink.offers().is_empty(), "held until a poll");
+        assert_eq!(pokes.load(SeqCst), 1);
+        (f, sink, q, pokes)
+    }
+
+    fn cooling_down(f: &Fixture) -> bool {
+        f.state.store.meta_get(quests::state::QUEST_LAST_OFFER).unwrap().is_some_and(|v| !v.is_empty())
+    }
+
+    #[test]
+    fn an_offer_waits_for_a_poll_and_shows_if_the_branch_has_no_pr() {
+        let (f, sink, mut q, _) = held_fixture();
+        let now = Utc::now();
+        // A poll that was already running when the commit came in doesn't count.
+        handle(&f.state, &sink, &mut q, Msg::Polled(0), now);
+        release_held(&f.state, &sink, &mut q, now);
+        assert!(sink.offers().is_empty());
+        handle(&f.state, &sink, &mut q, Msg::Polled(1), now);
+        release_held(&f.state, &sink, &mut q, now);
+        assert_eq!(sink.offers().len(), 1);
+        assert!(q.pending.is_some() && q.held.is_none() && cooling_down(&f));
+    }
+
+    #[test]
+    fn an_offer_is_never_shown_if_the_poll_finds_an_open_pr() {
+        let (f, sink, mut q, _) = held_fixture();
+        let now = Utc::now();
+        let open = r#"[{"repo":"o/r","branch":"feat/x"}]"#.to_string();
+        handle(&f.state, &sink, &mut q, Msg::SetMeta(github::OPEN_PRS_KEY, open), now);
+        handle(&f.state, &sink, &mut q, Msg::Polled(1), now);
+        release_held(&f.state, &sink, &mut q, now);
+        assert!(sink.offers().is_empty() && q.pending.is_none() && q.held.is_none());
+        assert!(!cooling_down(&f), "no cooldown used up");
+        assert_eq!(passes(&f), 0, "not a pass");
+    }
+
+    #[test]
+    fn a_held_offer_shows_anyway_when_the_poll_is_slow() {
+        let (f, sink, mut q, _) = held_fixture();
+        let since = q.held.as_ref().unwrap().since;
+        assert!(next_wait(&f.state, &q, since) <= HOLD_CAP.to_std().unwrap());
+        release_held(&f.state, &sink, &mut q, since + HOLD_CAP - chrono::Duration::seconds(1));
+        assert!(sink.offers().is_empty());
+        release_held(&f.state, &sink, &mut q, since + HOLD_CAP);
+        assert_eq!(sink.offers().len(), 1);
+    }
+
+    #[test]
+    fn a_held_offer_goes_when_offers_are_blocked_or_quests_turned_off() {
+        let (f, _, mut q, _) = held_fixture();
+        let sink = RecSink { blocked: true, ..RecSink::default() };
+        handle(&f.state, &sink, &mut q, Msg::Polled(1), Utc::now());
+        release_held(&f.state, &sink, &mut q, Utc::now());
+        assert!(sink.offers().is_empty() && q.held.is_none() && !cooling_down(&f));
+
+        let (f, sink, mut q, _) = held_fixture();
+        handle(&f.state, &sink, &mut q, Msg::SetQuests(false), Utc::now());
+        assert!(sink.offers().is_empty() && q.held.is_none() && !cooling_down(&f));
     }
 
     #[test]

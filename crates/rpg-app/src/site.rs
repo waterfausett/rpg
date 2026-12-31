@@ -84,7 +84,7 @@ pub async fn serve(mut state: SiteState, port: u16) -> std::io::Result<()> {
 /// never an achievement; quest events also get a readable `label`.
 fn event_json(r: &EventRow, rules: &Rules) -> Value {
     let e = &r.event;
-    let base = rpg_core::engine::base_label(e.kind);
+    let base = rpg_core::engine::base_label(e);
     let is_quest = e.kind.is_quest();
     let (base_gains, rest): (Vec<_>, Vec<_>) = r.gains.iter().partition(|g| Some(g.reason.as_str()) == base);
     let (quest_gains, ach_gains): (Vec<_>, Vec<_>) = rest.into_iter().partition(|g| is_quest && g.tier.is_none());
@@ -104,6 +104,11 @@ fn event_json(r: &EventRow, rules: &Rules) -> Value {
         "base_xp": base_gains.iter().map(|g| g.amount).sum::<u64>(),
         "achievements": achievements,
     });
+    if e.kind.is_session() {
+        let provider = e.data["provider"].as_str().map_or("Agent", rpg_core::event::provider_name);
+        let action = if e.kind == EventKind::AgentSessionStart { "started" } else { "ended" };
+        v["label"] = json!(format!("{provider} session {action}"));
+    }
     if is_quest {
         v["quest_xp"] = json!(quest_gains.iter().map(|g| g.amount).sum::<u64>());
         let qid = e.data["quest_id"].as_str().unwrap_or_default();
@@ -134,7 +139,7 @@ async fn character(State(st): State<SiteState>) -> Result<Json<Value>, ApiError>
             "prs_opened": count(EventKind::PrOpened)?,
             "prs_merged": count(EventKind::PrMerged)?,
             "reviews": count(EventKind::ReviewSubmitted)?,
-            "sessions": count(EventKind::ClaudeSessionEnd)?,
+            "sessions": count(EventKind::AgentSessionEnd)?,
         },
         "recent": recent,
         "skills": skills,
@@ -244,6 +249,7 @@ async fn skill_detail(State(st): State<SiteState>, Path(id): Path<String>) -> Re
         json!({
             "xp": d.xp, "events": d.events.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
             "globs": d.glob_patterns, "repos": d.repo_patterns,
+            "provider": d.session_provider().map(rpg_core::event::provider_name),
         })
     });
     let now = Utc::now();
@@ -340,7 +346,7 @@ async fn events(State(st): State<SiteState>, Query(q): Query<EventsQuery>) -> Re
 /// Quest log lines kept on the sheet.
 const QUEST_LOG: u32 = 50;
 
-/// Chain, counts, the newest resolved quests and the board of every loaded quest.
+/// Chain, counts, the quest under way, the newest resolved quests and the board of every loaded quest.
 /// `enabled` is the config setting and the tray's per-session toggle together.
 async fn quests(State(st): State<SiteState>) -> Result<Json<Value>, ApiError> {
     let rules = st.rules.read().unwrap_or_else(|p| p.into_inner()).clone();
@@ -367,6 +373,16 @@ async fn quests(State(st): State<SiteState>) -> Result<Json<Value>, ApiError> {
             })
         })
         .collect();
+    let active = st.store.active_quest().map_err(internal)?.map(|row| {
+        let v = rpg_core::quests::state::view(&row, rpg_core::quests::state::QuestStatus::Active);
+        let steps: Vec<Value> = v.steps.iter().map(|s| json!({ "label": s.label, "have": s.have, "need": s.need })).collect();
+        json!({
+            "quest_id": v.quest_id, "name": v.name, "tier": v.tier.as_str(), "steps": steps, "target": v.target,
+            "hint": rules.quests.iter().find(|q| q.id == v.quest_id).and_then(|q| q.hint.clone()),
+            "reward": v.reward, "multiplier": v.multiplier, "accepted_at": row.accepted_at, "deadline": v.deadline,
+            "has_github_step": v.has_github_step,
+        })
+    });
     let board: Vec<Value> = rules
         .quests
         .iter()
@@ -380,7 +396,7 @@ async fn quests(State(st): State<SiteState>) -> Result<Json<Value>, ApiError> {
         .collect();
     Ok(Json(json!({
         "enabled": cfg.quests.enabled && st.toggles.quests.load(Ordering::Relaxed), "chain": ch.n, "multiplier": mult, "best_chain": ch.best,
-        "completed": completed, "failed": failed, "log": log, "board": board,
+        "completed": completed, "failed": failed, "active": active, "log": log, "board": board,
     })))
 }
 
@@ -483,6 +499,40 @@ globs = [\"*.md\"]
         assert_eq!((s[0]["xp"].as_u64(), s[0]["level"].as_u64()), (Some(150), Some(2)));
         assert_eq!((s[0]["into_level"].as_u64(), s[0]["level_span"].as_u64()), (Some(50), Some(183)));
         assert_eq!(v["total_xp"], 10, "skills do not add to character exp");
+    }
+
+    #[tokio::test]
+    async fn sessions_count_every_agent_and_name_it() {
+        let st = state_with(Rules::default());
+        for (provider, sid) in [("codex", "thread"), ("claude", "s")] {
+            for kind in [EventKind::AgentSessionStart, EventKind::AgentSessionEnd] {
+                let mut e = ev(&format!("{provider}-{}", kind.as_str()), kind);
+                e.source = Source::Agent;
+                e.data = json!({"provider": provider, "session_id": sid});
+                process(&st, &e);
+            }
+        }
+        let v = get_json(&st, "/api/character").await;
+        assert_eq!(v["totals"]["sessions"], 2);
+        assert!(v["totals"].get("agent_sessions").is_none());
+        let labels: Vec<&str> = v["recent"].as_array().unwrap().iter().filter_map(|r| r["label"].as_str()).collect();
+        assert!(labels.contains(&"Codex session ended") && labels.contains(&"Claude session ended"), "{labels:?}");
+        assert!(v["recent"].as_array().unwrap().iter().all(|r| r["base_xp"] == 15 && r["achievements"] == json!([])));
+    }
+
+    #[tokio::test]
+    async fn migrated_claude_session_keeps_its_base_exp() {
+        // A pre-0.20 Claude end: its ledger reason is "Claude session", not an achievement.
+        let st = state_with(Rules::default());
+        let mut e = ev("e", EventKind::AgentSessionEnd);
+        e.source = Source::Agent;
+        e.data = json!({"provider": "claude", "session_id": "s"});
+        st.store.insert_event(&e).unwrap();
+        st.store.add_xp("e", 15, "Claude session", None, e.ts).unwrap();
+        let v = get_json(&st, "/api/events?kind=claude_session_end").await;
+        assert_eq!(v[0]["base_xp"], 15);
+        assert_eq!(v[0]["achievements"], json!([]));
+        assert_eq!(v[0]["label"], "Claude session ended");
     }
 
     #[tokio::test]
@@ -764,7 +814,7 @@ fallback = "A skill, levelled."
 
         let v = get_json(&st, "/api/skills/rust").await;
         assert_eq!((v["name"].clone(), v["xp"].clone()), (json!("Rust"), json!(450)));
-        assert_eq!(v["earned"], json!({ "xp": 150, "events": ["commit"], "globs": ["*.rs"], "repos": ["**/rpg"] }));
+        assert_eq!(v["earned"], json!({ "xp": 150, "events": ["commit"], "globs": ["*.rs"], "repos": ["**/rpg"], "provider": null }));
         let weekly = v["weekly"].as_array().unwrap();
         assert_eq!(weekly.len(), SKILL_WEEKS);
         assert_eq!((weekly[SKILL_WEEKS - 1].clone(), weekly[SKILL_WEEKS - 2].clone()), (json!(150), json!(150)), "this week, last week");
@@ -949,6 +999,31 @@ fallback = "Shipped."
     }
 
     #[tokio::test]
+    async fn active_quest_is_reported_with_its_target() {
+        let st = state_with(quest_rules(""));
+        assert_eq!(get_json(&st, "/api/quests").await["active"], Value::Null);
+        let now = Utc::now();
+        let id = st
+            .store
+            .insert_quest(&rpg_core::store::NewQuest {
+                quest_id: "ship_it".into(), name: "Ship It".into(), tier: "gold".into(), trigger_event_id: "t".into(),
+                binding: json!({ "repo": null, "branch": null, "pr_url": "u", "target": { "scope": "PR", "name": "app #3", "title": "Fix it" } }),
+                steps: json!([{ "kind": "pr_merged", "count": 1, "label": "Merge a PR" }]),
+                accepted_at: now, deadline: now + chrono::Duration::minutes(15), chain_at_start: 1, multiplier: 1.5, xp: 500,
+            })
+            .unwrap();
+        let v = get_json(&st, "/api/quests").await;
+        let a = &v["active"];
+        assert_eq!((a["name"].clone(), a["tier"].clone(), a["hint"].clone()), (json!("Ship It"), json!("gold"), json!("Push it.")));
+        assert_eq!(a["target"], json!({ "scope": "PR", "name": "app #3", "title": "Fix it" }));
+        assert_eq!(a["steps"], json!([{ "label": "Merge a PR", "have": 0, "need": 1 }]));
+        assert_eq!((a["reward"].clone(), a["has_github_step"].clone()), (json!(750), json!(true)));
+        assert!(a["deadline"].is_string() && a["accepted_at"].is_string());
+        st.store.resolve_quest(id, "cancelled", None, now).unwrap();
+        assert_eq!(get_json(&st, "/api/quests").await["active"], Value::Null);
+    }
+
+    #[tokio::test]
     async fn quests_toggled_off_in_tray_reports_off() {
         let st = state_with(quest_rules(""));
         st.toggles.quests.store(false, Ordering::Relaxed);
@@ -1032,6 +1107,9 @@ fallback = "Shipped."
         assert!(html.contains("id=\"questsoff\"") && html.contains("id=\"questbody\""), "Quests panel lacks its off note or body");
         let js = include_str!("../../../ui/site/site.js");
         assert!(js.contains("/api/quests") && js.contains("enabled"), "site.js doesn't load quests");
+        // The quest under way shows on the Character and the Quests tab.
+        assert_eq!(html.matches("class=\"activequest\"").count(), 2);
+        assert!(js.contains(".activequest") && SITE_CSS.contains(".activequest"));
         assert!(SITE_CSS.contains(".qlog"), "site.css lacks quest log styles");
     }
 
@@ -1059,7 +1137,10 @@ fallback = "Shipped."
     fn event_log_uses_chips_for_every_kind() {
         let html = include_str!("../../../ui/site/index.html");
         assert!(!html.contains("<select"), "the kind dropdown should be chips now");
-        for kind in ["", "commit", "merge_conflict_resolved", "push", "pr_opened", "pr_merged", "review_submitted", "claude_session_start", "claude_session_end"] {
+        for kind in [
+            "", "commit", "merge_conflict_resolved", "push", "pr_opened", "pr_merged", "review_submitted",
+            "agent_session_start", "agent_session_end",
+        ] {
             assert!(html.contains(&format!("data-kind=\"{kind}\"")), "no chip for {kind:?}");
         }
     }

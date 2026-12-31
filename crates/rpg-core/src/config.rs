@@ -59,12 +59,33 @@ impl Default for QuestsConfig {
     }
 }
 
+/// How banners look. `Broadcast`: the System announces it in a band across the screen.
+/// `Classic`: the framed gold card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BannerStyle {
+    #[default]
+    Broadcast,
+    Classic,
+}
+
+impl BannerStyle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BannerStyle::Broadcast => "broadcast",
+            BannerStyle::Classic => "classic",
+        }
+    }
+}
+
 /// How an unlock of each tier is announced when its rule doesn't say: a banner or just a toast.
 /// `all`, when set, overrides every rule, step and tier setting (and `first_banner`).
 /// `first_banner` makes an achievement's first-ever unlock a banner.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct AnnounceConfig {
+    /// How every banner looks.
+    pub style: BannerStyle,
     pub all: Option<Announce>,
     pub first_banner: bool,
     /// Do not disturb: suppress unlock announcements. Set from the tray.
@@ -79,7 +100,7 @@ pub struct AnnounceConfig {
 
 impl Default for AnnounceConfig {
     fn default() -> Self {
-        Self { all: None, first_banner: true, dnd: false, bronze: Announce::Toast, silver: Announce::Banner, gold: Announce::Banner, platinum: Announce::Banner, legendary: Announce::Banner, celestial: Announce::Banner }
+        Self { style: BannerStyle::Broadcast, all: None, first_banner: true, dnd: false, bronze: Announce::Toast, silver: Announce::Banner, gold: Announce::Banner, platinum: Announce::Banner, legendary: Announce::Banner, celestial: Announce::Banner }
     }
 }
 
@@ -118,7 +139,11 @@ pub struct XpConfig {
     pub pr_opened: u64,
     pub pr_merged: u64,
     pub review: u64,
-    pub claude_session: u64,
+    /// A finished agent session (Claude Code, Codex, ...).
+    pub agent_session: u64,
+    /// Deprecated, from before Claude sessions were agent sessions: when set, a finished
+    /// Claude session earns this instead of `agent_session`.
+    pub claude_session: Option<u64>,
     /// Per full 1000 steps: paid by each thousand's `steps_reached`, and by `steps_daily` for any
     /// the day's thousands didn't pay.
     pub per_1000_steps: u64,
@@ -142,13 +167,24 @@ impl Default for XpConfig {
             pr_opened: 50,
             pr_merged: 100,
             review: 40,
-            claude_session: 15,
+            agent_session: 15,
+            claude_session: None,
             per_1000_steps: 10,
             per_call: 15,
             per_photo: 5,
             per_workout_minute: 2,
             well_rested_multiplier: 1.25,
             well_rested_sleep_minutes: 420,
+        }
+    }
+}
+
+impl XpConfig {
+    /// Base exp for a finished session of `provider`.
+    pub fn session(&self, provider: &str) -> u64 {
+        match self.claude_session {
+            Some(xp) if provider == crate::event::CLAUDE => xp,
+            _ => self.agent_session,
         }
     }
 }
@@ -394,6 +430,21 @@ enabled = false").unwrap();
     use super::*;
 
     #[test]
+    fn claude_session_xp_is_a_deprecated_override() {
+        let shipped: Config = toml::from_str(include_str!("../assets/config.default.toml")).unwrap();
+        assert_eq!((shipped.xp.session("claude"), shipped.xp.session("codex")), (15, 15));
+        assert_eq!(shipped.xp.claude_session, None);
+        // A config from before 0.19.1, with only the old key.
+        let old = Config::parse("[xp]\nclaude_session = 30\n").unwrap();
+        assert_eq!((old.xp.session("claude"), old.xp.session("codex")), (30, 15));
+        // One written from the 0.19.x default, with both keys.
+        let both = Config::parse("[xp]\nclaude_session = 5\nagent_session = 20\n").unwrap();
+        assert_eq!((both.xp.session("claude"), both.xp.session("codex")), (5, 20));
+        let new = Config::parse("[xp]\nagent_session = 20\n").unwrap();
+        assert_eq!(new.xp.session("claude"), 20);
+    }
+
+    #[test]
     fn muted_and_dnd_default_off_and_parse() {
         let c = Config::default();
         assert!(!c.sound.muted && !c.announce.dnd);
@@ -450,8 +501,12 @@ enabled = false").unwrap();
 first_banner = false
 ").unwrap();
         assert!(!c.announce.first_banner);
+        assert_eq!(c.announce.style, BannerStyle::Broadcast);
         let c: Config = toml::from_str("[announce]\nall = \"toast\"\n").unwrap();
         assert_eq!((c.announce.all, c.announce.gold), (Some(Announce::Toast), Announce::Banner));
+        let c: Config = toml::from_str("[announce]\nstyle = \"classic\"\n").unwrap();
+        assert_eq!(c.announce.style, BannerStyle::Classic);
+        assert!(toml::from_str::<Config>("[announce]\nstyle = \"loud\"\n").is_err());
     }
 
     fn filter(toml_text: &str) -> PathFilter {

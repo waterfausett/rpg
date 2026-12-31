@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::Mutex;
 
-const SCHEMA_VERSION: &str = "5";
+const SCHEMA_VERSION: &str = "6";
 
 /// SQLite-backed store. Timestamps are stored as fixed-width RFC3339 UTC
 /// strings with millisecond precision, which sort lexicographically.
@@ -143,7 +143,7 @@ fn source_str(s: Source) -> &'static str {
     match s {
         Source::Git => "git",
         Source::Github => "github",
-        Source::Claude => "claude",
+        Source::Agent => "agent",
         Source::Quest => "quest",
         Source::Health => "health",
         Source::Phone => "phone",
@@ -166,6 +166,33 @@ fn event_from_row(r: &rusqlite::Row) -> rusqlite::Result<Event> {
         backfill: r.get::<_, i64>(5)? != 0,
         data: json_from(&r.get::<_, String>(6)?)?,
     })
+}
+
+/// Which stored events are in one repo: those from the folder `path`, and with `github`
+/// (`owner/name`, ignoring ASCII case, as GitHub does) also those from its worktrees and other
+/// clones. The path still matters then: events from before the repo had an origin only have that.
+#[derive(Debug, Clone, Copy)]
+pub struct RepoScope<'a> {
+    pub path: &'a str,
+    pub github: Option<&'a str>,
+}
+
+impl RepoScope<'_> {
+    /// The SQL condition, taking `path` and then `github` if there is one. Only the folder is
+    /// indexed: with `github` a query reads the kind's events in order until it has enough.
+    fn sql(&self) -> &'static str {
+        match self.github {
+            Some(_) => " AND (e.repo = ? OR json_extract(e.data, '$.github_repo') = ? COLLATE NOCASE)",
+            None => " AND e.repo = ?",
+        }
+    }
+}
+
+/// Only the folder.
+impl<'a> From<&'a str> for RepoScope<'a> {
+    fn from(path: &'a str) -> Self {
+        RepoScope { path, github: None }
+    }
 }
 
 impl Store {
@@ -268,7 +295,41 @@ impl Store {
             // events must also `DELETE FROM tallies`, since tallies only read events added since.
             conn.execute("UPDATE meta SET value='5' WHERE key='schema_version'", [])?;
         }
+        if version()? == "5" {
+            // v6: Claude Code sessions are agent sessions with provider `claude`.
+            let tx = conn.unchecked_transaction()?;
+            Self::upgrade_claude_sessions(&tx)?;
+            tx.execute("UPDATE meta SET value='6' WHERE key='schema_version'", [])?;
+            tx.commit()?;
+        }
+        // A pre-0.20 rpg (an old hook binary, say) can still write the legacy kinds into a v6
+        // database: pick those up on every open. Without any this is one indexed lookup.
+        let tx = conn.unchecked_transaction()?;
+        Self::upgrade_claude_sessions(&tx)?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Rewrite stored `claude_session_start`/`claude_session_end` events as agent session
+    /// events with `data.provider = "claude"` (source `agent`), keeping their ids, timestamps
+    /// and derived fields, so the XP, skill XP and unlocks that point at them stay as they are.
+    /// Idempotent. Tallies read only events added since they ran, so they restart when any
+    /// event changes kind.
+    fn upgrade_claude_sessions(conn: &Connection) -> Result<usize> {
+        let mut n = 0;
+        for (legacy, kind) in crate::event::LEGACY_KINDS {
+            n += conn.execute(
+                "UPDATE events SET kind=?1, source='agent',
+                    data=CASE WHEN json_valid(data) AND json_type(data)='object'
+                         THEN json_set(data, '$.provider', ?3) ELSE json_object('provider', ?3) END
+                 WHERE kind=?2",
+                params![kind.as_str(), legacy, crate::event::CLAUDE],
+            )?;
+        }
+        if n > 0 {
+            conn.execute("DELETE FROM tallies", [])?;
+        }
+        Ok(n)
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -339,37 +400,48 @@ impl Store {
     }
 
     /// Whether another event of `kind` (optionally in `repo`) exists besides `exclude_id`.
-    pub fn has_prior_event(&self, kind: EventKind, repo: Option<&str>, exclude_id: &str) -> Result<bool> {
-        let sql = if repo.is_some() {
-            "SELECT EXISTS(SELECT 1 FROM events WHERE kind=?1 AND repo=?3 AND id<>?2)"
-        } else {
-            "SELECT EXISTS(SELECT 1 FROM events WHERE kind=?1 AND id<>?2 AND ?3 IS NULL)"
-        };
-        let found: bool = self.conn().query_row(sql, params![kind.as_str(), exclude_id, repo], |r| r.get(0))?;
+    pub fn has_prior_event(&self, kind: EventKind, repo: Option<RepoScope>, exclude_id: &str) -> Result<bool> {
+        // The folder alone is an indexed lookup, and usually enough.
+        if let Some(r) = repo.filter(|r| r.github.is_some()) {
+            if self.has_prior_event(kind, Some(r.path.into()), exclude_id)? {
+                return Ok(true);
+            }
+        }
+        let mut sql = "SELECT 1 FROM events e WHERE e.kind = ? AND e.id <> ?".to_string();
+        let mut args = vec![kind.as_str(), exclude_id];
+        if let Some(r) = repo {
+            sql.push_str(r.sql());
+            args.push(r.path);
+            args.extend(r.github);
+        }
+        let found: bool =
+            self.conn().query_row(&format!("SELECT EXISTS({sql})"), rusqlite::params_from_iter(args), |r| r.get(0))?;
         Ok(found)
     }
 
-    /// Find the session-start event whose `data.session_id` matches.
-    pub fn find_session_start(&self, session_id: &str) -> Result<Option<Event>> {
+    /// The current launch only. A provider can resume a thread after it has already ended.
+    pub(crate) fn agent_starts(&self, provider: &str, session_id: &str, until: DateTime<Utc>) -> Result<Vec<Event>> {
         let sql = format!(
-            "SELECT {EVENT_COLS} FROM events e WHERE e.kind=?1 AND json_extract(e.data, '$.session_id')=?2 ORDER BY e.ts DESC LIMIT 1"
-        );
-        Ok(self
-            .conn()
-            .query_row(&sql, params![EventKind::ClaudeSessionStart.as_str(), session_id], event_from_row)
-            .optional()?)
-    }
-
-    /// Every session-start event whose `data.session_id` matches, oldest first. A session has
-    /// one start per launch: resuming or compacting it fires the hook again with the same id.
-    pub fn session_starts(&self, session_id: &str) -> Result<Vec<Event>> {
-        let sql = format!(
-            "SELECT {EVENT_COLS} FROM events e WHERE e.kind=?1 AND json_extract(e.data, '$.session_id')=?2 ORDER BY e.ts ASC, e.id ASC"
+            "SELECT {EVENT_COLS} FROM events e WHERE e.kind IN (?1, ?2)
+             AND json_extract(e.data, '$.provider') = ?3 AND json_extract(e.data, '$.session_id') = ?4
+             AND e.ts <= ?5 ORDER BY e.ts DESC, e.id DESC"
         );
         let conn = self.conn();
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![EventKind::ClaudeSessionStart.as_str(), session_id], event_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let rows = stmt.query_map(
+            params![EventKind::AgentSessionStart.as_str(), EventKind::AgentSessionEnd.as_str(), provider, session_id, ts_str(until)],
+            event_from_row,
+        )?;
+        let mut starts = Vec::new();
+        for row in rows {
+            let ev = row?;
+            if ev.kind == EventKind::AgentSessionEnd {
+                break;
+            }
+            starts.push(ev);
+        }
+        starts.reverse();
+        Ok(starts)
     }
 
     /// Events of the given kinds with `ts >= since`, oldest first (`ts ASC, id ASC`), backfill
@@ -420,7 +492,7 @@ impl Store {
     pub fn events_before(
         &self,
         kinds: &[EventKind],
-        repo: Option<&str>,
+        repo: Option<RepoScope>,
         before: Option<(DateTime<Utc>, &str)>,
         limit: u32,
     ) -> Result<Vec<Event>> {
@@ -431,8 +503,9 @@ impl Store {
         let mut args: Vec<rusqlite::types::Value> = kinds.iter().map(|k| k.as_str().to_string().into()).collect();
         let mut sql = format!("SELECT {EVENT_COLS} FROM events e WHERE e.kind IN ({marks})");
         if let Some(r) = repo {
-            sql.push_str(" AND e.repo = ?");
-            args.push(r.to_string().into());
+            sql.push_str(r.sql());
+            args.push(r.path.to_string().into());
+            args.extend(r.github.map(|g| g.to_string().into()));
         }
         if let Some((ts, id)) = before {
             sql.push_str(" AND (e.ts < ? OR (e.ts = ? AND e.id < ?))");
@@ -826,7 +899,7 @@ mod tests {
         let repos: Vec<_> = s.list_events(None, 10).unwrap().into_iter().map(|r| r.event.repo.unwrap()).collect();
         assert!(repos.contains(&"C:/work/rpg".to_string()), "{repos:?}");
         assert!(repos.contains(&"octo/widgets".to_string()), "{repos:?}");
-        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("5"));
+        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("6"));
     }
 
     #[test]
@@ -972,7 +1045,7 @@ mod tests {
         // Strictly before (ts, id) = (3, "d2"), newest first, ties broken by id descending.
         assert_eq!(ids(s.events_before(&[EventKind::Commit], None, Some((at(3), "d2")), 10).unwrap()), ["d1", "c", "b", "a"]);
         assert_eq!(ids(s.events_before(&[EventKind::Commit], None, Some((at(3), "d2")), 2).unwrap()), ["d1", "c"], "limit");
-        assert_eq!(ids(s.events_before(&[EventKind::Commit], Some("r"), Some((at(3), "d2")), 10).unwrap()), ["d1", "c", "a"]);
+        assert_eq!(ids(s.events_before(&[EventKind::Commit], Some("r".into()), Some((at(3), "d2")), 10).unwrap()), ["d1", "c", "a"]);
         assert_eq!(ids(s.events_before(&[EventKind::Commit], None, Some((at(0), "a")), 10).unwrap()), Vec::<String>::new());
         assert_eq!(ids(s.events_before(&[EventKind::Commit], None, None, 2).unwrap()), ["e", "d2"], "newest");
         assert_eq!(ids(s.events_before(&[EventKind::Commit, EventKind::Push], None, Some((at(3), "d1")), 2).unwrap()), ["p", "c"], "kinds");
@@ -985,7 +1058,7 @@ mod tests {
         s.insert_event(&ev("b", EventKind::Commit, now)).unwrap();
         s.insert_event(&ev("a", EventKind::Commit, now)).unwrap();
         s.insert_event(&ev("old", EventKind::Commit, now - chrono::Duration::days(2))).unwrap();
-        s.insert_event(&ev("s", EventKind::ClaudeSessionStart, now)).unwrap();
+        s.insert_event(&ev("s", EventKind::AgentSessionStart, now)).unwrap();
         let all = s.events_of(&[EventKind::Commit], None).unwrap();
         assert_eq!(all.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["old", "a", "b"]);
         let recent = s.events_of(&[EventKind::Commit], Some(now)).unwrap();
@@ -1045,18 +1118,14 @@ mod tests {
     fn xp_events_and_lookups() {
         let s = Store::open_in_memory().unwrap();
         let now = Utc::now();
-        let mut st = ev("s1", EventKind::ClaudeSessionStart, now);
-        st.data = serde_json::json!({"session_id": "abc"});
-        s.insert_event(&st).unwrap();
+        s.insert_event(&ev("s1", EventKind::AgentSessionStart, now)).unwrap();
         s.insert_event(&ev("c1", EventKind::Commit, now)).unwrap();
         s.add_xp("c1", 10, "commit", None, now).unwrap();
         s.add_xp("c1", 5, "bonus", None, now).unwrap();
         assert_eq!(s.total_xp().unwrap(), 15);
-        assert_eq!(s.find_session_start("abc").unwrap().unwrap().id, "s1");
-        assert!(s.find_session_start("zzz").unwrap().is_none());
-        assert!(s.has_prior_event(EventKind::Commit, Some("r"), "other").unwrap());
-        assert!(!s.has_prior_event(EventKind::Commit, Some("r"), "c1").unwrap());
-        assert!(!s.has_prior_event(EventKind::Commit, Some("x"), "other").unwrap());
+        assert!(s.has_prior_event(EventKind::Commit, Some("r".into()), "other").unwrap());
+        assert!(!s.has_prior_event(EventKind::Commit, Some("r".into()), "c1").unwrap());
+        assert!(!s.has_prior_event(EventKind::Commit, Some("x".into()), "other").unwrap());
         assert!(s.has_prior_event(EventKind::Commit, None, "other").unwrap());
         assert!(!s.has_prior_event(EventKind::Commit, None, "c1").unwrap());
         let rows = s.list_events(Some(EventKind::Commit), 10).unwrap();
@@ -1067,7 +1136,7 @@ mod tests {
         assert_eq!(xp_ids, ["c1"]);
         s.meta_set("k", "v").unwrap();
         assert_eq!(s.meta_get("k").unwrap().as_deref(), Some("v"));
-        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("5"));
+        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("6"));
         let id = s.insert_unlock(&nu("r1", now)).unwrap();
         s.set_unlock_flavor(id, "hi").unwrap();
         let u = s.list_unlocks().unwrap();
@@ -1134,9 +1203,104 @@ mod tests {
         s.insert_event(&ev("c1", EventKind::Commit, now)).unwrap();
         let g = &s.list_events(None, 10).unwrap()[0].gains;
         assert_eq!((g[0].tier.as_deref(), g[1].tier.as_deref()), (None, Some("silver")));
-        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("5"));
+        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("6"));
         let idx: i64 = s.conn().query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='idx_unlocks_name_ts'", [], |r| r.get(0)).unwrap();
         assert_eq!(idx, 0, "the name/ts index is only needed for the one-time backfill");
+    }
+
+    /// A v5 database holding Claude sessions under the legacy kinds, with the XP, skill XP,
+    /// unlock and tally they earned.
+    fn v5_with_claude_sessions(path: &Path) {
+        let s = Store::open(path).unwrap();
+        let (t, t_end) = (ts_str(Utc::now() - Duration::hours(4)), ts_str(Utc::now() - Duration::hours(1)));
+        s.exec_raw(&format!(
+            "INSERT INTO events(id, kind, ts, source, repo, backfill, data) VALUES
+                ('s1', 'claude_session_start', '{t}', 'claude', 'C:/w', 0, '{{\"session_id\":\"a\",\"cwd\":\"C:/w\",\"open_sessions\":1}}'),
+                ('e1', 'claude_session_end', '{t_end}', 'claude', 'C:/w', 0, '{{\"session_id\":\"a\",\"session_minutes\":200.0,\"resumed\":false}}'),
+                ('e0', 'claude_session_end', '{t}', 'claude', NULL, 0, '{{\"session_id\":\"orphan\"}}'),
+                ('c1', 'commit', '{t}', 'git', 'C:/w', 0, '{{}}');
+             UPDATE meta SET value='5' WHERE key='schema_version';"
+        ))
+        .unwrap();
+        s.add_xp("e1", 15, "Claude session", None, Utc::now()).unwrap();
+        let unlock = s
+            .insert_unlock(&NewUnlock { rule_id: "marathon".into(), name: "Marathon".into(), tier: "silver".into(), xp: 50,
+                context: serde_json::json!({}), ts: Utc::now() })
+            .unwrap();
+        s.add_xp("e1", 50, "Marathon", Some(unlock), Utc::now()).unwrap();
+        s.add_skill_xp("e1", "claude", "Claude Whispering", 10, Utc::now()).unwrap();
+        s.set_tally("claudes_favorite", "k", 4, "{\"count\":1}").unwrap();
+    }
+
+    fn events_table(s: &Store) -> Vec<(String, String, String, String)> {
+        let c = s.conn();
+        let mut st = c.prepare("SELECT id, kind, source, data FROM events ORDER BY id").unwrap();
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    #[test]
+    fn v5_claude_sessions_become_agent_sessions_and_keep_what_they_earned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rpg.db");
+        v5_with_claude_sessions(&path);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("6"));
+        let rows = s.list_events(None, 10).unwrap();
+        let by_id = |id: &str| rows.iter().find(|r| r.event.id == id).unwrap();
+        let (start, end) = (&by_id("s1").event, &by_id("e1").event);
+        assert_eq!((start.kind, start.source), (EventKind::AgentSessionStart, Source::Agent));
+        assert_eq!((end.kind, end.source), (EventKind::AgentSessionEnd, Source::Agent));
+        assert_eq!(start.data["provider"], "claude");
+        assert_eq!(start.data["open_sessions"], 1, "derived fields are kept");
+        assert_eq!(end.data["session_minutes"], 200.0);
+        assert_eq!(by_id("e0").event.data["provider"], "claude", "a stored end without a start stays");
+        assert_eq!(by_id("c1").event.kind, EventKind::Commit);
+        assert_eq!(by_id("e1").xp, 65);
+        assert_eq!(s.total_xp().unwrap(), 65);
+        assert_eq!(s.skill_totals().unwrap()[0].xp, 10);
+        assert_eq!(s.unlock_count("marathon").unwrap(), 1);
+        assert_eq!(s.count_live_events(EventKind::AgentSessionEnd).unwrap(), 2);
+        assert_eq!(s.agent_starts("claude", "a", Utc::now()).unwrap().len(), 0, "the session has ended");
+        assert_eq!(s.tally("claudes_favorite", "k").unwrap(), None, "tallies recount the rewritten events");
+    }
+
+    #[test]
+    fn claude_session_migration_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rpg.db");
+        v5_with_claude_sessions(&path);
+        let first = {
+            let s = Store::open(&path).unwrap();
+            s.set_tally("r", "k", 9, "{}").unwrap();
+            (events_table(&s), s.total_xp().unwrap())
+        };
+        // Running it again (as a forced v5) or reopening changes nothing, tallies included.
+        let s = Store::open(&path).unwrap();
+        assert_eq!((events_table(&s), s.total_xp().unwrap()), first);
+        s.meta_set("schema_version", "5").unwrap();
+        drop(s);
+        let s = Store::open(&path).unwrap();
+        assert_eq!((events_table(&s), s.total_xp().unwrap()), first);
+        assert_eq!(s.tally("r", "k").unwrap(), Some((9, "{}".to_string())));
+        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("6"));
+    }
+
+    #[test]
+    fn legacy_rows_written_after_the_migration_are_picked_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rpg.db");
+        drop(Store::open(&path).unwrap());
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "INSERT INTO events VALUES('x', 'claude_session_start', '2026-01-01T00:00:00.000Z', 'claude', NULL, 0, '{\"session_id\":\"s\"}')",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        let e = &s.list_events(None, 1).unwrap()[0].event;
+        assert_eq!((e.kind, e.data["provider"].as_str()), (EventKind::AgentSessionStart, Some("claude")));
     }
 
     fn nq(quest_id: &str, now: DateTime<Utc>) -> NewQuest {
@@ -1215,7 +1379,7 @@ mod tests {
             .unwrap();
         }
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("5"));
+        assert_eq!(s.meta_get("schema_version").unwrap().as_deref(), Some("6"));
         assert!(s.active_quest().unwrap().is_none());
     }
 }

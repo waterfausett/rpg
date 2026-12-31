@@ -72,7 +72,7 @@ mod tests {
     #[test]
     fn drain_normalizes_repo() {
         let dir = tempfile::tempdir().unwrap();
-        let ev = Event::new(EventKind::ClaudeSessionStart, Source::Claude, Some(r"c:\work\rpg".into()), serde_json::json!({}));
+        let ev = Event::new(EventKind::AgentSessionStart, Source::Agent, Some(r"c:\work\rpg".into()), serde_json::json!({}));
         write_event(dir.path(), &ev).unwrap();
         let got = drain(dir.path()).unwrap();
         assert_eq!(got.len(), 1);

@@ -31,12 +31,19 @@ pub fn open(app: &AppHandle) {
         .resizable(true)
         .visible(true)
         .focused(true)
+        .initialization_script(version_script())
         .build();
     if let Err(e) = built {
         if let Ok(paths) = rpg_core::paths::Paths::resolve() {
             log(&paths, &format!("settings window failed: {e}"));
         }
     }
+}
+
+/// Hands the page the app's version before its scripts run, so the sidebar tag needs no IPC
+/// (and still shows when config.toml is broken).
+fn version_script() -> String {
+    format!("window.__RPG_VERSION__ = {};", json!(env!("CARGO_PKG_VERSION")))
 }
 
 const TIERS: [Tier; 6] = [Tier::Bronze, Tier::Silver, Tier::Gold, Tier::Platinum, Tier::Legendary, Tier::Celestial];
@@ -92,6 +99,7 @@ pub fn snapshot(text: Option<&str>, sounds_root: &Path, files: &[PathBuf]) -> Va
         "invalid": null,
         "profile": { "name": cfg.profile.display_name() },
         "notifications": {
+            "style": a.style.as_str(),
             "dnd": a.dnd,
             "first_banner": a.first_banner,
             "all": a.all.map(announce),
@@ -312,6 +320,7 @@ mod tests {
         assert_eq!(slot(&s, "tier:silver")["fallback"], "none");
         assert_eq!(slot(&s, "tier:silver")["label"], "Silver");
         assert_eq!(s["notifications"]["tiers"]["bronze"], "toast");
+        assert_eq!(s["notifications"]["style"], "broadcast");
     }
 
     #[test]
@@ -367,6 +376,11 @@ chain_step = 0.25
         let a = slot(&s, "achievement");
         assert_eq!(a["pinned"], "gone.wav");
         assert_eq!(a["exists"], false);
+    }
+
+    #[test]
+    fn version_script_sets_the_package_version() {
+        assert_eq!(super::version_script(), format!("window.__RPG_VERSION__ = \"{}\";", env!("CARGO_PKG_VERSION")));
     }
 
     #[test]

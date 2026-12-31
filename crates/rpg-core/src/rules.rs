@@ -1,6 +1,6 @@
 //! Achievement rules as data: TOML files parsed into typed rules. A rule's `filter` says
 //! which events count and its `counter` what to do with them; `steps` are its tiers.
-use crate::event::EventKind;
+use crate::event::{resolve_kinds, EventKind, KindSpec};
 use crate::filters::{Filter, RawFilter};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -218,7 +218,7 @@ struct RawRule {
     xp: Option<u64>,
     fallback: String,
     hint: Option<String>,
-    trigger: Vec<EventKind>,
+    trigger: Vec<KindSpec>,
     filter: Option<RawFilter>,
     #[serde(default)]
     counter: Counter,
@@ -328,17 +328,19 @@ pub fn parse_rule(text: &str) -> Result<Rule, String> {
         return Err(format!("bad `id` `{}`: use only letters, digits, `_` and `-`", r.id));
     }
     let steps = steps(&mut r)?;
-    check_counter(&r.counter, &r.trigger)?;
-    let tally_key = format!("{:?}|{:?}|{:?}", r.trigger, r.filter, r.counter);
+    let (trigger, claude_only) = resolve_kinds(&r.trigger);
+    check_counter(&r.counter, &trigger)?;
+    let tally_key = format!("{:?}|{:?}|{:?}|{:?}", trigger, claude_only, r.filter, r.counter);
     let filter = Filter::try_from(r.filter.unwrap_or_default()).map_err(|e| format!("`filter`: {e}"))?;
-    filter.kinds_ok(&r.trigger).map_err(|e| format!("`filter`: {e}"))?;
+    filter.kinds_ok(&trigger).map_err(|e| format!("`filter`: {e}"))?;
+    let filter = filter.claude_only(claude_only);
     Ok(Rule {
         ladder: r.tier.is_none(),
         id: r.id,
         name: r.name,
         fallback: r.fallback,
         hint: r.hint,
-        trigger: r.trigger,
+        trigger,
         filter,
         counter: r.counter,
         steps,

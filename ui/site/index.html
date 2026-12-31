@@ -46,6 +46,7 @@
 
   <main>
     <section id="tab-character" class="panel">
+      <div class="activequest" hidden></div>
       <div class="totals attrs" id="totals"></div>
       <h2>Skills</h2>
       <ul class="skills" id="skills"></ul>
@@ -62,6 +63,7 @@
     <section id="tab-quests" class="panel" hidden>
       <p class="empty" id="questsoff" hidden>Quests are off. Turn them on from the tray's Quests item or the Settings window's Quests section.</p>
       <div id="questbody">
+        <div class="activequest" hidden></div>
         <div class="totals attrs chain" id="questtotals"></div>
         <h2>Log</h2>
         <ul class="qlog" id="questlog"></ul>
@@ -79,8 +81,8 @@
         <button class="chip" data-kind="pr_merged" aria-pressed="false">PRs merged</button>
         <button class="chip" data-kind="review_submitted" aria-pressed="false">Reviews</button>
         <button class="chip" data-kind="merge_conflict_resolved" aria-pressed="false">Merge conflicts</button>
-        <button class="chip" data-kind="claude_session_start" aria-pressed="false">Session starts</button>
-        <button class="chip" data-kind="claude_session_end" aria-pressed="false">Session ends</button>
+        <button class="chip" data-kind="agent_session_start" aria-pressed="false">Session starts</button>
+        <button class="chip" data-kind="agent_session_end" aria-pressed="false">Session ends</button>
       </div>
       <ul class="list" id="eventlog"></ul>
     </section>

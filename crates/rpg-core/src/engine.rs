@@ -2,7 +2,7 @@
 use crate::config::Config;
 use crate::counters::{evaluate, EvalCtx};
 use crate::enrich::FileAge;
-use crate::event::{Event, EventKind};
+use crate::event::{Event, EventKind, CLAUDE};
 use crate::quests::{self, state::QuestView};
 use crate::records::{self, RecordBroken};
 use crate::rested;
@@ -70,6 +70,8 @@ pub struct Outcome {
     pub skill_level_ups: Vec<SkillLevelUp>,
     /// Set when this event advanced or completed the active quest.
     pub quest: Option<QuestView>,
+    /// Why the event was discarded before it was stored (an unmatched session end), for the log.
+    pub dropped: Option<String>,
 }
 
 /// Process one event: record it, update records, award XP, evaluate rules.
@@ -105,18 +107,20 @@ pub(crate) fn in_tx<T>(store: &Store, f: impl FnOnce() -> Result<T>) -> Result<T
     }
 }
 
-/// The ledger reason for an event kind's base XP. Any other reason on an event's
-/// ledger entries is the name of an achievement it unlocked.
-pub fn base_label(kind: EventKind) -> Option<&'static str> {
-    match kind {
+/// The ledger reason for an event's base XP. Any other reason on an event's ledger entries is
+/// the name of an achievement it unlocked. Claude sessions keep the label they had as their
+/// own kind, so ledger rows from before 0.20 still read as base XP.
+pub fn base_label(ev: &Event) -> Option<&'static str> {
+    match ev.kind {
         EventKind::Commit => Some("commit"),
         EventKind::MergeConflictResolved => Some("merge conflict"),
         EventKind::Push => Some("push"),
         EventKind::PrOpened => Some("PR opened"),
         EventKind::PrMerged => Some("PR merged"),
         EventKind::ReviewSubmitted => Some("review"),
-        EventKind::ClaudeSessionStart => None,
-        EventKind::ClaudeSessionEnd => Some("Claude session"),
+        EventKind::AgentSessionStart => None,
+        EventKind::AgentSessionEnd if ev.data["provider"].as_str() == Some(CLAUDE) => Some("Claude session"),
+        EventKind::AgentSessionEnd => Some("Agent session"),
         EventKind::QuestCompleted | EventKind::QuestFailed => None,
         EventKind::StepsDaily | EventKind::StepsReached => Some("steps"),
         EventKind::Call => Some("call"),
@@ -177,7 +181,7 @@ fn base_xp(store: &Store, cfg: &Config, ev: &Event) -> Result<Option<(u64, &'sta
         EventKind::Photo => cfg.xp.per_photo,
         // Per minute, so a long hike earns more than a quick stretch.
         EventKind::Workout => ev.data["workout_minutes"].as_u64().unwrap_or(0) * cfg.xp.per_workout_minute,
-        EventKind::ClaudeSessionStart
+        EventKind::AgentSessionStart
         | EventKind::QuestCompleted
         | EventKind::QuestFailed
         | EventKind::ScreenDaily
@@ -191,18 +195,10 @@ fn base_xp(store: &Store, cfg: &Config, ev: &Event) -> Result<Option<(u64, &'sta
         | EventKind::Visit
         | EventKind::BatteryDaily
         | EventKind::Move => return Ok(None),
-        EventKind::ClaudeSessionEnd => {
-            let has_start = match ev.data["session_id"].as_str() {
-                Some(id) => store.find_session_start(id)?.is_some(),
-                None => false,
-            };
-            if !has_start {
-                return Ok(None);
-            }
-            cfg.xp.claude_session
-        }
+        // `derive` has already dropped ends without a start.
+        EventKind::AgentSessionEnd => cfg.xp.session(ev.data["provider"].as_str().unwrap_or_default()),
     };
-    Ok(base_label(ev.kind).map(|label| (amount, label)))
+    Ok(base_label(ev).map(|label| (amount, label)))
 }
 
 fn process_inner(
@@ -226,7 +222,10 @@ fn process_inner(
     // Derived fields (session length, concurrency) are persisted with the event so later
     // history scans and this event's own rules can filter on them.
     let mut derived = ev.clone();
-    crate::derive::derive(store, &mut derived)?;
+    if let Some(why) = crate::derive::derive(store, &mut derived)? {
+        out.dropped = Some(why);
+        return Ok(out);
+    }
     let ev = &derived;
     if !store.insert_event(ev)? {
         return Ok(out);
@@ -271,6 +270,28 @@ fn well_rested(store: &Store, cfg: &Config, ev: &Event, tz: FixedOffset, out: &m
         out.xp_gains.push(XpGain { amount: bonus, label: rested::LABEL.to_string(), achievement: None });
     }
     Ok(())
+}
+
+/// Accept `offer` at `now`. If the work done since its trigger already completes the quest, also
+/// returns the `quest_completed` event and its outcome. One transaction.
+pub fn accept_quest(
+    store: &Store,
+    rules: &Rules,
+    cfg: &Config,
+    offer: &quests::state::Offer,
+    now: DateTime<Utc>,
+    tz: FixedOffset,
+) -> Result<(QuestView, Option<(Event, Outcome)>)> {
+    in_tx(store, || {
+        let mut out = Outcome::default();
+        let before = store.total_xp()?;
+        let (view, completed) = quests::state::accept(store, rules, cfg, offer, now, tz, &mut out)?;
+        if let Some(ev) = &completed {
+            well_rested(store, cfg, ev, tz, &mut out)?;
+        }
+        finish(store, cfg, before, &mut out)?;
+        Ok((view, completed.map(|ev| (ev, out))))
+    })
 }
 
 /// Fail the active quest if its deadline is before `now`: mark it failed, reset the chain and
@@ -566,18 +587,129 @@ trigger = ["{kind}"]
         assert_eq!(last.xp_gains[0], XpGain { amount: 100, label: "PR merged".into(), achievement: None });
     }
 
+    fn claude(kind: EventKind, ts: &str, sid: &str) -> Event {
+        let mut e = mk(kind, ts, serde_json::json!({"provider": "claude", "session_id": sid}));
+        e.source = Source::Agent;
+        e
+    }
+
     #[test]
-    fn claude_session_end_without_start_gives_no_xp() {
+    fn claude_session_end_without_start_is_dropped() {
         let store = Store::open_in_memory().unwrap();
         let rules = Rules::default();
-        let end = mk(EventKind::ClaudeSessionEnd, "2026-01-01T10:00:00Z", serde_json::json!({"session_id": "s1"}));
-        assert!(run(&store, &rules, &end).xp_gains.is_empty());
+        let o = run(&store, &rules, &claude(EventKind::AgentSessionEnd, "2026-01-01T10:00:00Z", "s1"));
+        assert!(o.xp_gains.is_empty());
+        assert!(o.dropped.as_deref().is_some_and(|d| d.contains("s1")), "{:?}", o.dropped);
+        assert!(store.events_of(&[EventKind::AgentSessionEnd], None).unwrap().is_empty(), "not stored");
 
-        let start = mk(EventKind::ClaudeSessionStart, "2026-01-01T11:00:00Z", serde_json::json!({"session_id": "s2"}));
+        let start = claude(EventKind::AgentSessionStart, "2026-01-01T11:00:00Z", "s2");
         assert!(run(&store, &rules, &start).xp_gains.is_empty());
-        let end2 = mk(EventKind::ClaudeSessionEnd, "2026-01-01T12:00:00Z", serde_json::json!({"session_id": "s2"}));
-        let o = run(&store, &rules, &end2);
+        let o = run(&store, &rules, &claude(EventKind::AgentSessionEnd, "2026-01-01T12:00:00Z", "s2"));
+        assert_eq!(o.dropped, None);
         assert_eq!(o.xp_gains, vec![XpGain { amount: 15, label: "Claude session".into(), achievement: None }]);
+    }
+
+    #[test]
+    fn user_rules_on_legacy_claude_kinds_fire_on_claude_sessions_only() {
+        let store = Store::open_in_memory().unwrap();
+        let only = parse_rule(r#"id = "mine"
+name = "Mine"
+tier = "bronze"
+fallback = "f"
+trigger = ["claude_session_end"]
+filter = { session_minutes = { min = 1 } }
+counter = { type = "each" }
+repeatable = true"#)
+        .unwrap();
+        let mixed = parse_rule(r#"id = "mixed"
+name = "Mixed"
+tier = "bronze"
+fallback = "f"
+trigger = ["commit", "claude_session_end"]
+repeatable = true"#)
+        .unwrap();
+        let rules = Rules { list: vec![only, mixed], ..Default::default() };
+        let fired = |provider: &str, sid: &str, h: u32| {
+            let mut start = claude(EventKind::AgentSessionStart, &format!("2026-01-01T{h:02}:00:00Z"), sid);
+            start.data["provider"] = serde_json::json!(provider);
+            let mut end = start.clone();
+            (end.id, end.kind, end.ts) = (format!("{sid}-end"), EventKind::AgentSessionEnd, start.ts + Duration::minutes(5));
+            run(&store, &rules, &start);
+            let mut ids: Vec<String> = run(&store, &rules, &end).unlocks.into_iter().map(|u| u.rule_id).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(fired("claude", "a", 10), ["mine", "mixed"]);
+        assert!(fired("codex", "b", 11).is_empty());
+        let commit = mk(EventKind::Commit, "2026-01-01T12:00:00Z", serde_json::json!({}));
+        assert_eq!(run(&store, &rules, &commit).unlocks.iter().map(|u| u.rule_id.as_str()).collect::<Vec<_>>(), ["mixed"]);
+    }
+
+    #[test]
+    fn claude_session_xp_key_still_applies_to_claude_only() {
+        let store = Store::open_in_memory().unwrap();
+        let cfg: Config = toml::from_str("[xp]\nclaude_session = 40\nagent_session = 15").unwrap();
+        let rules = Rules::default();
+        let codex = |kind, ts| {
+            let mut e = claude(kind, ts, "c");
+            e.data["provider"] = serde_json::json!("codex");
+            process(&store, &rules, &cfg, &e, &[], tz()).unwrap()
+        };
+        codex(EventKind::AgentSessionStart, "2026-01-01T10:00:00Z");
+        assert_eq!(codex(EventKind::AgentSessionEnd, "2026-01-01T10:05:00Z").xp_gains[0].amount, 15);
+        process(&store, &rules, &cfg, &claude(EventKind::AgentSessionStart, "2026-01-01T11:00:00Z", "s"), &[], tz()).unwrap();
+        let o = process(&store, &rules, &cfg, &claude(EventKind::AgentSessionEnd, "2026-01-01T11:05:00Z", "s"), &[], tz()).unwrap();
+        assert_eq!(o.xp_gains, vec![XpGain { amount: 40, label: "Claude session".into(), achievement: None }]);
+    }
+
+    #[test]
+    fn migrated_claude_start_pairs_with_a_new_end() {
+        // A session started before the upgrade (stored as claude_session_start) and ending after it.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rpg.db");
+        Store::open(&path)
+            .unwrap()
+            .exec_raw(
+                "INSERT INTO events VALUES('s', 'claude_session_start', '2026-01-01T10:00:00.000Z', 'claude', NULL, 0,
+                    '{\"session_id\":\"old\",\"source\":\"startup\"}');
+                 UPDATE meta SET value='5' WHERE key='schema_version';",
+            )
+            .unwrap();
+        let store = Store::open(&path).unwrap();
+        let o = run(&store, &Rules::default(), &claude(EventKind::AgentSessionEnd, "2026-01-01T13:00:00Z", "old"));
+        assert_eq!(o.xp_gains[0].amount, 15);
+        let end = &store.events_of(&[EventKind::AgentSessionEnd], None).unwrap()[0];
+        assert_eq!(end.data["session_minutes"], 180.0);
+    }
+
+    #[test]
+    fn agent_ends_match_one_open_launch_per_provider() {
+        use EventKind::{AgentSessionEnd as End, AgentSessionStart as Start};
+        let store = Store::open_in_memory().unwrap();
+        let cfg: Config = toml::from_str("[xp]\nagent_session = 23").unwrap();
+        let rules = skills(&[r#"id = "agent"
+name = "Agent"
+events = ["agent_session_end"]"#]);
+        let send = |kind, minute: u32, provider: &str, source: &str| {
+            let mut e = mk(kind, &format!("2026-01-01T10:{minute:02}:00Z"), serde_json::json!({
+                "session_id": "shared", "provider": provider, "source": source
+            }));
+            e.source = Source::Agent;
+            process(&store, &rules, &cfg, &e, &[], tz()).unwrap()
+        };
+        assert_eq!(send(Start, 0, "codex", "startup").total_xp, 0);
+        assert_eq!(send(End, 1, "other", "").total_xp, 0);
+        send(Start, 2, "codex", "compact");
+        assert_eq!(send(End, 5, "codex", "").total_xp, 23);
+        assert_eq!(send(End, 6, "codex", "").total_xp, 23);
+        send(Start, 10, "codex", "resume");
+        assert_eq!(send(End, 12, "codex", "").total_xp, 46);
+        assert_eq!(store.skill_xp("agent").unwrap(), 20);
+        let ends = store.events_of(&[End], None).unwrap();
+        assert_eq!(ends.len(), 2);
+        assert_eq!(ends[0].data["session_minutes"], 5.0);
+        assert_eq!(ends[1].data["session_minutes"], 2.0);
+        assert_eq!(ends[1].data["resumed"], true);
     }
 
     #[test]
@@ -647,11 +779,17 @@ events = [\"claude_session_start\", \"claude_session_end\"]
         let e = commit_with("2026-01-01T11:00:00Z", &["a.rs"]);
         assert_eq!(run(&store, &rules, &e).skill_gains.len(), 1);
         assert!(run(&store, &rules, &e).skill_gains.is_empty(), "duplicate event");
-        let start = mk(EventKind::ClaudeSessionStart, "2026-01-01T12:00:00Z", serde_json::json!({"session_id": "s"}));
+        let start = claude(EventKind::AgentSessionStart, "2026-01-01T12:00:00Z", "s");
         assert!(run(&store, &rules, &start).skill_gains.is_empty(), "session starts earn nothing");
-        let orphan = mk(EventKind::ClaudeSessionEnd, "2026-01-01T13:00:00Z", serde_json::json!({"session_id": "x"}));
+        let orphan = claude(EventKind::AgentSessionEnd, "2026-01-01T13:00:00Z", "x");
         assert!(run(&store, &rules, &orphan).skill_gains.is_empty());
-        let end = mk(EventKind::ClaudeSessionEnd, "2026-01-01T14:00:00Z", serde_json::json!({"session_id": "s"}));
+        let mut codex_start = claude(EventKind::AgentSessionStart, "2026-01-01T13:30:00Z", "k");
+        codex_start.data["provider"] = serde_json::json!("codex");
+        let mut codex_end = codex_start.clone();
+        (codex_end.id, codex_end.kind, codex_end.ts) = ("ck".into(), EventKind::AgentSessionEnd, at("2026-01-01T13:40:00Z"));
+        run(&store, &rules, &codex_start);
+        assert!(run(&store, &rules, &codex_end).skill_gains.is_empty(), "the legacy names are Claude only");
+        let end = claude(EventKind::AgentSessionEnd, "2026-01-01T14:00:00Z", "s");
         assert_eq!(run(&store, &rules, &end).skill_gains.len(), 1);
     }
 
@@ -988,7 +1126,7 @@ at = 2", 50)],
         let o = run(&store, &rules, &day("2026-01-02", 10_000));
         assert_eq!(o.unlocks.len(), 1, "two 10k days in a row");
         assert_eq!(o.unlocks[0].rule_id, "ten_k_streak");
-        assert_eq!(base_label(EventKind::StepsDaily), Some("steps"));
+        assert_eq!(base_label(&mk(EventKind::StepsDaily, "2026-01-02T00:00:00Z", serde_json::json!({}))), Some("steps"));
     }
 
     #[test]
@@ -1013,7 +1151,7 @@ at = 2", 50)],
         assert_eq!(store.total_xp().unwrap(), 30);
         // A day already totalled, read again, doesn't pay twice.
         assert!(run(&store, &rules, &reached("2026-01-02", 3_000)).xp_gains.is_empty());
-        assert_eq!(base_label(EventKind::StepsReached), Some("steps"));
+        assert_eq!(base_label(&mk(EventKind::StepsReached, "2026-01-02T00:00:00Z", serde_json::json!({}))), Some("steps"));
     }
 
     #[test]
@@ -1060,6 +1198,6 @@ at = 2", 50)],
         let rules = Rules::default();
         let o = run(&store, &rules, &mk(EventKind::QuestCompleted, "2026-01-02T00:00:00Z", serde_json::json!({})));
         assert!(o.xp_gains.is_empty());
-        assert_eq!(base_label(EventKind::QuestFailed), None);
+        assert_eq!(base_label(&mk(EventKind::QuestFailed, "2026-01-02T00:00:00Z", serde_json::json!({}))), None);
     }
 }
