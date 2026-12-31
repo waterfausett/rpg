@@ -1,0 +1,11 @@
+id = "mover_and_shaker"
+name = "Mover and Shaker"
+trigger = ["move"]
+counter = { type = "lifetime", distinct = "motion" }
+tiers = [
+  { tier = "bronze", at = 2 },
+  { tier = "silver", at = 3 },
+  { tier = "gold", at = 4 },
+]
+hint = "Different ways of getting around (walking, running, cycling, driving), all time."
+fallback = "Another way of getting from A to B. Feet, wheels, pedals: you've tried them."

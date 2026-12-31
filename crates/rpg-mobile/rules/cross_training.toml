@@ -1,0 +1,12 @@
+id = "cross_training"
+name = "Cross Training"
+trigger = ["workout"]
+filter = { workout_minutes = { min = 10 }, not = { workout = ["other"] } }
+counter = { type = "lifetime", distinct = "workout" }
+tiers = [
+  { tier = "bronze", at = 3 },
+  { tier = "silver", at = 5 },
+  { tier = "gold", at = 8 },
+]
+hint = "Different kinds of workout, all time. Running, cycling, yoga, swimming..."
+fallback = "Another kind of workout added to the repertoire. A jack of all trades, sore in new places."

@@ -1,0 +1,12 @@
+id = "iron_will"
+name = "Iron Will"
+trigger = ["workout"]
+counter = { type = "lifetime", sum = "workout_minutes" }
+tiers = [
+  { tier = "bronze", at = 600 },
+  { tier = "silver", at = 3000 },
+  { tier = "gold", at = 12000 },
+  { tier = "platinum", at = 30000 },
+]
+hint = "Minutes spent working out, all time."
+fallback = "Hours and hours of working out, added up. That's a lot of time spent voluntarily being out of breath."

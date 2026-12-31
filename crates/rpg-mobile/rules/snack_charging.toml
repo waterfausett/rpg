@@ -1,0 +1,8 @@
+id = "snack_charging"
+name = "Snack Charging"
+tier = "bronze"
+trigger = ["battery_daily"]
+filter = { charges = { min = 5 } }
+counter = { type = "each" }
+hint = "Little and often."
+fallback = "Plugged in five or more times in one day. Why have one big meal when you can graze?"

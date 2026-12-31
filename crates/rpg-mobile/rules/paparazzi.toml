@@ -1,0 +1,8 @@
+id = "paparazzi"
+name = "Paparazzi"
+tier = "silver"
+trigger = ["photos_daily"]
+filter = { photos = { min = 50 } }
+counter = { type = "each" }
+hint = "Fifty shots in one day. Bursts count once."
+fallback = "Fifty photos in one day. Somewhere, a celebrity is wearing sunglasses indoors because of you."

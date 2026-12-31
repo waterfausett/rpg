@@ -1,0 +1,8 @@
+id = "couch_co_op"
+name = "Couch Co-op"
+tier = "bronze"
+trigger = ["steps_daily"]
+filter = { steps = { max = 1000 } }
+counter = { type = "each" }
+hint = "Some days the quest log can wait."
+fallback = "Under a thousand steps all day. A tactical rest. The dungeon will still be there tomorrow."

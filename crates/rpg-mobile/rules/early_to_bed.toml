@@ -1,0 +1,12 @@
+id = "early_to_bed"
+name = "Early to Bed"
+trigger = ["sleep_daily"]
+filter = { bedtime = { max = 23 } }
+counter = { type = "streak_days" }
+tiers = [
+  { tier = "bronze", at = 3 },
+  { tier = "silver", at = 7 },
+  { tier = "gold", at = 30 },
+]
+hint = "Asleep by 11 pm, night after night."
+fallback = "Asleep before eleven again. The tavern bard played the last song to an empty room, and you do not regret it."

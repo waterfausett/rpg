@@ -1,0 +1,12 @@
+id = "scroll_detox"
+name = "Scroll Detox"
+tier = "silver"
+trigger = ["screen_daily"]
+filter = { category_minutes = { scroll = { min = 45 } } }
+chance = 0.4
+cooldown_hours = 48
+minutes = 1440
+xp = 150
+steps = [{ kind = "screen_daily", filter = { category_minutes = { scroll = { max = 20 } } }, label = "20 minutes or less in scrolling apps today" }]
+hint = "Twenty minutes of feeds, tops, today."
+fallback = "The feeds had you for a while yesterday. Today: twenty minutes, then the scroll wheel rests."

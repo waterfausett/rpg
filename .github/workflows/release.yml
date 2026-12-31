@@ -3,6 +3,8 @@
 # A pull request that touches the release setup runs the builds as a dry run (no release).
 # So does a manual run, for a test build of any branch: `gh workflow run release.yml --ref <branch>`;
 # the installers are the run's artifacts.
+# The Android APK is built and attached only when the Android app changed since the previous
+# release tag (always on a manual or pull request run).
 name: Release
 
 on:
@@ -14,6 +16,7 @@ on:
       - .github/workflows/release.yml
       - crates/rpg-app/tauri.conf.json
       - crates/rpg-app/tauri.release.conf.json
+      - crates/rpg-mobile/gen/android/app/build.gradle.kts
 
 permissions:
   contents: write
@@ -90,9 +93,120 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # Did anything the Android app is built from change since the previous release tag?
+  # Cargo.toml and Cargo.lock aren't counted: every release bumps the version in both.
+  android-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.diff.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          prev=$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_REF_NAME^" 2>/dev/null || true)
+          if [ -z "$prev" ]; then
+            echo "No earlier release tag: building."
+            echo "build=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          paths=(crates/rpg-mobile crates/tauri-plugin-phone crates/rpg-core ui/mobile .github/workflows/release.yml)
+          if git diff --quiet "$prev" HEAD -- "${paths[@]}"; then
+            echo "Android app unchanged since $prev: skipping the APK."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Android app changed since $prev:"
+            git diff --stat "$prev" HEAD -- "${paths[@]}" | tail -1
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  android:
+    needs: android-changes
+    if: needs.android-changes.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: 27.1.12297006
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install the NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install tauri-cli
+        run: command -v cargo-tauri || cargo install tauri-cli --version "^2" --locked
+
+      # The upload key signs every release, so an installed app updates in place. Without
+      # the secrets (a fork's pull request) the APK is unsigned, which still checks the build;
+      # a tag needs them.
+      - name: Signing key
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE" ]; then
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              echo "::error::the ANDROID_KEYSTORE secret is missing"; exit 1
+            fi
+            echo "::warning::no ANDROID_KEYSTORE secret: the APK is unsigned"; exit 0
+          fi
+          echo "$ANDROID_KEYSTORE" | base64 --decode > "$RUNNER_TEMP/upload.jks"
+          {
+            echo "storeFile=$RUNNER_TEMP/upload.jks"
+            echo "keyAlias=$ANDROID_KEY_ALIAS"
+            echo "password=$ANDROID_KEY_PASSWORD"
+          } > crates/rpg-mobile/gen/android/keystore.properties
+
+      # On Android, Tauri takes the version (versionName, and versionCode as
+      # major*1000000 + minor*1000 + patch) only from a `version` in its config, not from
+      # Cargo.toml, so hand it the workspace version. Without it every APK is 1.0, code 1.
+      - name: Build APK
+        working-directory: crates/rpg-mobile
+        run: |
+          set -euo pipefail
+          v=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rpg-mobile") | .version')
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          jq -n --arg v "$v" '{version: $v}' > "$RUNNER_TEMP/version.json"
+          cargo tauri android build --apk --target aarch64 --config "$RUNNER_TEMP/version.json"
+          cat gen/android/app/tauri.properties
+
+      - name: Collect APK
+        run: |
+          set -euo pipefail
+          v=$VERSION
+          apks=$(find crates/rpg-mobile/gen/android/app/build/outputs/apk -name '*-release*.apk')
+          [ "$(echo "$apks" | wc -l)" = 1 ] && [ -n "$apks" ] || { echo "::error::expected one APK, got: $apks"; exit 1; }
+          mkdir dist
+          cp "$apks" "dist/rpg_${v}_android-arm64.apk"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-Android
+          path: dist/
+          if-no-files-found: error
+
   publish:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    # Runs when android was skipped (no changes), not when it failed.
+    if: startsWith(github.ref, 'refs/tags/') && !failure() && !cancelled()
+    needs: [build, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

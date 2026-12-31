@@ -1,0 +1,8 @@
+id = "night_owl"
+name = "Night Owl"
+tier = "bronze"
+trigger = ["sleep_daily"]
+filter = { bedtime = { min = 26 } }
+counter = { type = "each" }
+hint = "Some nights the dungeon calls."
+fallback = "Asleep after two in the morning. Whatever you were doing, the owls respect it. Nobody else does."

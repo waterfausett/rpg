@@ -1,0 +1,13 @@
+id = "well_rested"
+name = "Well Rested"
+trigger = ["sleep_daily"]
+filter = { sleep_minutes = { min = 420 } }
+counter = { type = "lifetime" }
+tiers = [
+  { tier = "bronze", at = 7 },
+  { tier = "silver", at = 30 },
+  { tier = "gold", at = 100 },
+  { tier = "platinum", at = 365 },
+]
+hint = "Seven hours of actual sleep in a night."
+fallback = "Another night of seven hours or more. Your hit points are fully restored. The inn thanks you for your patronage."

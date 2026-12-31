@@ -1,0 +1,8 @@
+id = "endurance"
+name = "Endurance"
+tier = "gold"
+trigger = ["workout"]
+filter = { workout_minutes = { min = 120 } }
+counter = { type = "each" }
+hint = "A long one. A really long one."
+fallback = "Two hours or more in a single workout. Snacks were surely involved."

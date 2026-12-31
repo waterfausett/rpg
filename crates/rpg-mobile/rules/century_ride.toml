@@ -1,0 +1,8 @@
+id = "century_ride"
+name = "Century Ride"
+tier = "gold"
+trigger = ["workout"]
+filter = { workout = ["cycling"], distance_km = { min = 100 } }
+counter = { type = "each" }
+hint = "A big round number, on two wheels."
+fallback = "A hundred kilometres on the bike in one ride. The saddle will remember this."

@@ -1,0 +1,13 @@
+id = "pedal_power"
+name = "Pedal Power"
+trigger = ["move"]
+filter = { motion = ["cycling"], move_minutes = { min = 10 } }
+counter = { type = "lifetime" }
+tiers = [
+  { tier = "bronze", at = 1 },
+  { tier = "silver", at = 10 },
+  { tier = "gold", at = 50 },
+  { tier = "platinum", at = 200 },
+]
+hint = "Bike rides of 10 minutes or more, all time (as the phone detects them)."
+fallback = "Another ride done. Two wheels, one rider, zero parking problems."

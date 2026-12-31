@@ -1,0 +1,8 @@
+id = "first_one_in"
+name = "First One In"
+tier = "silver"
+trigger = ["visit"]
+filter = { place = ["work"], hours = { start = 5, end = 7 } }
+counter = { type = "each" }
+hint = "The lights were still off when you got there."
+fallback = "At work before seven. The parking lot was all yours."

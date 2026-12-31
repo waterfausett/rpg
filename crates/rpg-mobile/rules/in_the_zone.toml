@@ -1,0 +1,8 @@
+id = "in_the_zone"
+name = "In the Zone"
+tier = "silver"
+trigger = ["device_session"]
+filter = { device = ["headphones"], device_minutes = { min = 180 } }
+counter = { type = "each" }
+hint = "Headphones on. World off. For a long while."
+fallback = "Three hours or more with the headphones on in one go. Whatever was playing, it was doing its job."

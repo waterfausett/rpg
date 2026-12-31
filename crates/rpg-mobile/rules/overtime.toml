@@ -1,0 +1,8 @@
+id = "overtime"
+name = "Overtime"
+tier = "silver"
+trigger = ["visit"]
+filter = { place = ["work"], visit_minutes = { min = 600 } }
+counter = { type = "each" }
+hint = "Some days the work just doesn't end."
+fallback = "Ten hours or more at work in one go. Somewhere, a calendar invite titled 'quick sync' is to blame."

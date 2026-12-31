@@ -1,0 +1,12 @@
+id = "odometer"
+name = "Odometer"
+trigger = ["steps_daily"]
+counter = { type = "lifetime", sum = "steps" }
+tiers = [
+  { tier = "bronze", at = 100000 },
+  { tier = "silver", at = 1000000 },
+  { tier = "gold", at = 5000000 },
+  { tier = "platinum", at = 10000000 },
+]
+hint = "Every step counts. Literally. Something is counting."
+fallback = "The lifetime step count rolled past another milestone. That is a lot of walking for someone with a perfectly good couch."

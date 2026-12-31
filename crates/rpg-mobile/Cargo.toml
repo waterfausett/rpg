@@ -1,0 +1,38 @@
+[package]
+name = "rpg-mobile"
+version.workspace = true
+edition = "2021"
+description = "rpg for Android: exp and achievements for your daily steps."
+publish = false
+
+[lib]
+# `_lib` keeps the library's name apart from the desktop dev binary's.
+name = "rpg_mobile_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "rpg-mobile"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+chrono = "0.4"
+include_dir = "0.7"
+rpg-core = { path = "../rpg-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-phone = { path = "../tauri-plugin-phone" }
+toml = "0.8"
+toml_edit = "0.25"
+fastrand = "2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Background sync calls the engine from Kotlin (see src/jni_bridge.rs). Same version as Tauri's.
+jni = "0.21"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,12 @@
+id = "shutterbug"
+name = "Shutterbug"
+trigger = ["photo"]
+counter = { type = "lifetime" }
+tiers = [
+  { tier = "bronze", at = 25 },
+  { tier = "silver", at = 250 },
+  { tier = "gold", at = 1000 },
+  { tier = "platinum", at = 5000 },
+]
+hint = "Photos taken with the camera, all time."
+fallback = "Another stack of photos for the camera roll. Most are of the same sunset. All of them count."

@@ -1,0 +1,12 @@
+id = "marathon_call"
+name = "Marathon Call"
+trigger = ["call"]
+filter = { call_minutes = { min = 60 } }
+counter = { type = "lifetime" }
+tiers = [
+  { tier = "bronze", at = 1 },
+  { tier = "silver", at = 5 },
+  { tier = "gold", at = 20 },
+]
+hint = "One call, an hour or longer."
+fallback = "An hour on one call. Your ear is warm, your arm is tired, and somebody got caught all the way up."

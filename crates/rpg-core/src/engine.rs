@@ -5,6 +5,7 @@ use crate::enrich::FileAge;
 use crate::event::{Event, EventKind, CLAUDE};
 use crate::quests::{self, state::QuestView};
 use crate::records::{self, RecordBroken};
+use crate::rested;
 use crate::rules::{Announce, Counter, Rule, Rules, Tier};
 use crate::store::{NewUnlock, Store};
 use crate::xp::level_for;
@@ -121,10 +122,25 @@ pub fn base_label(ev: &Event) -> Option<&'static str> {
         EventKind::AgentSessionEnd if ev.data["provider"].as_str() == Some(CLAUDE) => Some("Claude session"),
         EventKind::AgentSessionEnd => Some("Agent session"),
         EventKind::QuestCompleted | EventKind::QuestFailed => None,
+        EventKind::StepsDaily | EventKind::StepsReached => Some("steps"),
+        EventKind::Call => Some("call"),
+        EventKind::Photo => Some("photo"),
+        EventKind::Workout => Some("workout"),
+        EventKind::ScreenDaily
+        | EventKind::CallsDaily
+        | EventKind::SleepDaily
+        | EventKind::PhoneBreak
+        | EventKind::Morning
+        | EventKind::Night
+        | EventKind::PhotosDaily
+        | EventKind::DeviceSession
+        | EventKind::Visit
+        | EventKind::BatteryDaily
+        | EventKind::Move => None,
     }
 }
 
-fn base_xp(cfg: &Config, ev: &Event) -> Option<(u64, &'static str)> {
+fn base_xp(store: &Store, cfg: &Config, ev: &Event) -> Result<Option<(u64, &'static str)>> {
     let amount = match ev.kind {
         EventKind::Commit => cfg.xp.commit,
         // The concluding commit already earned its XP; only the achievements pay out.
@@ -133,11 +149,56 @@ fn base_xp(cfg: &Config, ev: &Event) -> Option<(u64, &'static str)> {
         EventKind::PrOpened => cfg.xp.pr_opened,
         EventKind::PrMerged => cfg.xp.pr_merged,
         EventKind::ReviewSubmitted => cfg.xp.review,
-        EventKind::AgentSessionStart | EventKind::QuestCompleted | EventKind::QuestFailed => return None,
+        EventKind::StepsDaily => {
+            // What the day's thousands (`steps_reached`) haven't paid already.
+            let full = ev.data["steps"].as_u64().unwrap_or(0) / 1000 * cfg.xp.per_1000_steps;
+            let mut paid = 0;
+            if let Some(date) = ev.data["date"].as_str() {
+                for r in store.events_with_field(&[EventKind::StepsReached], "date", date)? {
+                    paid += store.event_xp(&r.id, "steps")?;
+                }
+            }
+            full.saturating_sub(paid)
+        }
+        // Each thousand pays as it's reached, unless its day's total is already in (an older
+        // day read again).
+        EventKind::StepsReached => {
+            let steps = ev.data["steps"].as_u64().unwrap_or(0);
+            let day_in = match ev.data["date"].as_str() {
+                Some(date) => !store.events_with_field(&[EventKind::StepsDaily], "date", date)?.is_empty(),
+                None => true,
+            };
+            if steps == 0 || !steps.is_multiple_of(1000) || day_in {
+                0
+            } else {
+                cfg.xp.per_1000_steps
+            }
+        }
+        // A call under a minute (a pocket dial, a voicemail greeting) earns nothing.
+        EventKind::Call if ev.data["call_minutes"].as_u64().unwrap_or(0) >= 1 => cfg.xp.per_call,
+        EventKind::Call => 0,
+        // A burst is already one `photo` (rpg-mobile groups them into shots).
+        EventKind::Photo => cfg.xp.per_photo,
+        // Per minute, so a long hike earns more than a quick stretch.
+        EventKind::Workout => ev.data["workout_minutes"].as_u64().unwrap_or(0) * cfg.xp.per_workout_minute,
+        EventKind::AgentSessionStart
+        | EventKind::QuestCompleted
+        | EventKind::QuestFailed
+        | EventKind::ScreenDaily
+        | EventKind::CallsDaily
+        | EventKind::SleepDaily
+        | EventKind::PhoneBreak
+        | EventKind::Morning
+        | EventKind::Night
+        | EventKind::PhotosDaily
+        | EventKind::DeviceSession
+        | EventKind::Visit
+        | EventKind::BatteryDaily
+        | EventKind::Move => return Ok(None),
         // `derive` has already dropped ends without a start.
         EventKind::AgentSessionEnd => cfg.xp.session(ev.data["provider"].as_str().unwrap_or_default()),
     };
-    base_label(ev).map(|label| (amount, label))
+    Ok(base_label(ev).map(|label| (amount, label)))
 }
 
 fn process_inner(
@@ -176,7 +237,7 @@ fn process_inner(
 
     // Skills only count events that count toward the character (not session starts or
     // session ends with no start).
-    if let Some((amount, label)) = base_xp(cfg, ev) {
+    if let Some((amount, label)) = base_xp(store, cfg, ev)? {
         if amount > 0 {
             store.add_xp(&ev.id, amount, label, None, ev.ts)?;
             out.xp_gains.push(XpGain { amount, label: label.to_string(), achievement: None });
@@ -188,9 +249,27 @@ fn process_inner(
     if !ev.kind.is_quest() {
         quests::state::advance(store, rules, cfg, ev, tz, &mut out)?;
     }
+    well_rested(store, cfg, ev, tz, &mut out)?;
 
     finish(store, cfg, before, &mut out)?;
     Ok(out)
+}
+
+/// On a well-rested day (see [`rested`]), the extra exp on top of what `ev` earned.
+fn well_rested(store: &Store, cfg: &Config, ev: &Event, tz: FixedOffset, out: &mut Outcome) -> Result<()> {
+    let earned: u64 = out.xp_gains.iter().map(|g| g.amount).sum();
+    if earned == 0 {
+        return Ok(());
+    }
+    let Some(m) = rested::multiplier(store, cfg, ev.ts.with_timezone(&tz).date_naive(), tz)? else {
+        return Ok(());
+    };
+    let bonus = rested::bonus(earned, m);
+    if bonus > 0 {
+        store.add_xp(&ev.id, bonus, rested::LABEL, None, ev.ts)?;
+        out.xp_gains.push(XpGain { amount: bonus, label: rested::LABEL.to_string(), achievement: None });
+    }
+    Ok(())
 }
 
 /// Accept `offer` at `now`. If the work done since its trigger already completes the quest, also
@@ -207,6 +286,9 @@ pub fn accept_quest(
         let mut out = Outcome::default();
         let before = store.total_xp()?;
         let (view, completed) = quests::state::accept(store, rules, cfg, offer, now, tz, &mut out)?;
+        if let Some(ev) = &completed {
+            well_rested(store, cfg, ev, tz, &mut out)?;
+        }
         finish(store, cfg, before, &mut out)?;
         Ok((view, completed.map(|ev| (ev, out))))
     })
@@ -228,9 +310,34 @@ pub fn expire_quest(
         }
         let mut out = Outcome::default();
         let before = store.total_xp()?;
-        let (ev, view) = quests::state::fail(store, rules, cfg, &row, tz, &mut out)?;
+        let (ev, view) = quests::state::fail(store, rules, cfg, &row, row.deadline, tz, &mut out)?;
         finish(store, cfg, before, &mut out)?;
         Ok(Some((ev, out, view)))
+    })
+}
+
+/// Fail the active quest now if `ev` puts it out of reach: a record of a "stay under" step's
+/// kind, in the quest's time, already over its limit. `ev` may be a record still being added to
+/// (today's screen time so far), stamped with the time it will have; it isn't stored. The
+/// failure is at `ev`'s time or `now`, whichever is earlier. One transaction.
+pub fn break_quest(
+    store: &Store,
+    rules: &Rules,
+    cfg: &Config,
+    ev: &Event,
+    now: DateTime<Utc>,
+    tz: FixedOffset,
+) -> Result<Option<(Event, Outcome, QuestView)>> {
+    in_tx(store, || {
+        let Some(row) = store.active_quest()? else { return Ok(None) };
+        if !quests::state::out_of_reach(&row, ev) {
+            return Ok(None);
+        }
+        let mut out = Outcome::default();
+        let before = store.total_xp()?;
+        let (qev, view) = quests::state::fail(store, rules, cfg, &row, ev.ts.min(now), tz, &mut out)?;
+        finish(store, cfg, before, &mut out)?;
+        Ok(Some((qev, out, view)))
     })
 }
 
@@ -1000,6 +1107,89 @@ tiers=[{tier=\"bronze\",at=100,xp=5},{tier=\"silver\",at=1000,xp=50},{tier=\"gol
         assert!(o.unlocks.is_empty());
         assert_eq!(store.unlock_count("committed.bronze").unwrap(), 1);
         assert_eq!(store.unlock_count("committed.silver").unwrap(), 1);
+    }
+
+    #[test]
+    fn steps_earn_xp_per_full_thousand_and_unlock_a_streak() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = Rules {
+            list: vec![rule("ten_k_streak", EventKind::StepsDaily, "filter = { steps = { min = 10000 } }
+counter = { type = \"streak_days\" }
+at = 2", 50)],
+            ..Rules::default()
+        };
+        let day = |d: &str, steps: u64| mk(EventKind::StepsDaily, &format!("{d}T23:59:59Z"), serde_json::json!({"date": d, "steps": steps}));
+        let o = run(&store, &rules, &day("2026-01-01", 12_345));
+        assert_eq!(o.xp_gains[0].amount, 120, "10 per full 1000");
+        assert_eq!(o.xp_gains[0].label, "steps");
+        assert!(o.unlocks.is_empty());
+        let o = run(&store, &rules, &day("2026-01-02", 10_000));
+        assert_eq!(o.unlocks.len(), 1, "two 10k days in a row");
+        assert_eq!(o.unlocks[0].rule_id, "ten_k_streak");
+        assert_eq!(base_label(&mk(EventKind::StepsDaily, "2026-01-02T00:00:00Z", serde_json::json!({}))), Some("steps"));
+    }
+
+    #[test]
+    fn steps_pay_as_each_thousand_is_reached() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = Rules::default();
+        let reached = |d: &str, steps: u64| {
+            let mut ev = mk(EventKind::StepsReached, &format!("{d}T15:00:00Z"), serde_json::json!({ "date": d, "steps": steps }));
+            ev.id = format!("reached-{d}-{steps}");
+            ev
+        };
+        let total = |d: &str, steps: u64| {
+            let mut ev = mk(EventKind::StepsDaily, &format!("{d}T23:59:59Z"), serde_json::json!({ "date": d, "steps": steps }));
+            ev.id = format!("steps-{d}");
+            ev
+        };
+        assert_eq!(run(&store, &rules, &reached("2026-01-02", 1_000)).xp_gains[0].amount, 10);
+        assert!(run(&store, &rules, &reached("2026-01-02", 7_500)).xp_gains.is_empty(), "not a thousand");
+        run(&store, &rules, &reached("2026-01-02", 2_000));
+        // The day's total pays only the rest: 3,400 steps is 30, 20 of it paid.
+        assert_eq!(run(&store, &rules, &total("2026-01-02", 3_400)).xp_gains[0].amount, 10);
+        assert_eq!(store.total_xp().unwrap(), 30);
+        // A day already totalled, read again, doesn't pay twice.
+        assert!(run(&store, &rules, &reached("2026-01-02", 3_000)).xp_gains.is_empty());
+        assert_eq!(base_label(&mk(EventKind::StepsReached, "2026-01-02T00:00:00Z", serde_json::json!({}))), Some("steps"));
+    }
+
+    #[test]
+    fn calls_of_a_minute_or_more_earn_xp() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = Rules::default();
+        let call = |id: &str, minutes: u64| {
+            let mut ev = mk(EventKind::Call, "2026-01-02T18:00:00Z", serde_json::json!({ "call_minutes": minutes }));
+            ev.id = id.into();
+            ev
+        };
+        let o = run(&store, &rules, &call("call-1", 4));
+        assert_eq!(o.xp_gains, vec![XpGain { amount: 15, label: "call".into(), achievement: None }]);
+        assert!(run(&store, &rules, &call("call-2", 0)).xp_gains.is_empty(), "under half a minute");
+    }
+
+    #[test]
+    fn a_well_rested_day_multiplies_its_exp() {
+        let store = Store::open_in_memory().unwrap();
+        let rules = Rules {
+            list: vec![rule("walker", EventKind::StepsDaily, "filter = { steps = { min = 10000 } }", 100)],
+            ..Rules::default()
+        };
+        let mut night = mk(EventKind::Night, "2026-01-02T04:00:00Z", serde_json::json!({ "late_minutes": 0 }));
+        night.id = "night-2026-01-01".into();
+        assert!(run(&store, &rules, &night).xp_gains.is_empty(), "nothing to multiply");
+        let day = |d: &str| {
+            let mut ev = mk(EventKind::StepsDaily, &format!("{d}T23:59:59Z"), serde_json::json!({ "date": d, "steps": 12_000 }));
+            ev.id = format!("steps-{d}");
+            ev
+        };
+        // 120 for the steps and 100 for the achievement, then a quarter of that again.
+        let o = run(&store, &rules, &day("2026-01-02"));
+        assert_eq!(o.xp_gains.last().unwrap(), &XpGain { amount: 55, label: "Well Rested".into(), achievement: None });
+        assert_eq!(o.total_xp, 275);
+        // The next day had no good night: no bonus.
+        let o = run(&store, &rules, &day("2026-01-03"));
+        assert!(o.xp_gains.iter().all(|g| g.label != "Well Rested"));
     }
 
     #[test]

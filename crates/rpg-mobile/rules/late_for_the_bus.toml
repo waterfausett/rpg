@@ -1,0 +1,8 @@
+id = "late_for_the_bus"
+name = "Late for the Bus"
+tier = "bronze"
+trigger = ["move"]
+filter = { motion = ["running"], move_minutes = { min = 1, max = 2 } }
+counter = { type = "each" }
+hint = "Not every run is a workout."
+fallback = "A run of a minute or two. Did you make it? Either way, that counts as cardio."

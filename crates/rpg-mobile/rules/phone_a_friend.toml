@@ -1,0 +1,12 @@
+id = "phone_a_friend"
+name = "Phone a Friend"
+trigger = ["calls_daily"]
+filter = { calls = { min = 1 } }
+counter = { type = "streak_days" }
+tiers = [
+  { tier = "bronze", at = 3 },
+  { tier = "silver", at = 7 },
+  { tier = "gold", at = 30 },
+]
+hint = "A call that connects, every day."
+fallback = "A call every day, without a break. Somebody out there is glad you rang."

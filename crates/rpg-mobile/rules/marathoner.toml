@@ -1,0 +1,8 @@
+id = "marathoner"
+name = "Marathoner"
+tier = "legendary"
+trigger = ["workout"]
+filter = { workout = ["running"], distance_km = { min = 42.195 } }
+counter = { type = "each" }
+hint = "The one Pheidippides is famous for."
+fallback = "Forty-two kilometres and change, in a single run. The original messenger died at the end of this. You got an achievement."
